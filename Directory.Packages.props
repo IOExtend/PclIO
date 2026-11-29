@@ -11,7 +11,7 @@
 
   <ItemGroup>
     <!-- The scene adapter depends on the stable IOScene line; the upper bound keeps out the next breaking line. -->
-    <PackageVersion Include="IOScene" Version="[0.1.0, 0.2.0-0.0)" />
+    <PackageVersion Include="IOScene" Version="[0.1.2, 0.2.0-0.0)" />
   </ItemGroup>
 
   <ItemGroup>
