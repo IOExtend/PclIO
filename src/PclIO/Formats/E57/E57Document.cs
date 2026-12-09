@@ -733,7 +733,10 @@ public sealed class E57Scan : PclScan
     /// <param name="options">Read options, or null for <see cref="PclReadOptions.Default"/>.</param>
     /// <exception cref="NotSupportedException">The point encoding is not decoded (see <see cref="E57Document"/>).</exception>
     /// <exception cref="InvalidDataException">A page checksum, packet or section header is invalid, or the data ends early.</exception>
-    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
         if (PointCount == 0 || FileOffset == 0) yield break;
