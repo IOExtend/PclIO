@@ -436,7 +436,10 @@ public sealed class PntsScan : PclScan
     };
 
     /// <inheritdoc />
-    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
         long targetCount = options.MaxPoints ?? PointCount;
