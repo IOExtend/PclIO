@@ -3,6 +3,8 @@
 - name: Guides
   href: public-api.md
   items:
+    - name: Format support
+      href: format-support.md
     - name: Public API
       href: public-api.md
     - name: Scene adapter
