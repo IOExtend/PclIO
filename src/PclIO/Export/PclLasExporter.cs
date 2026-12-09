@@ -11,6 +11,7 @@ namespace PclIO.Export;
 /// The header needs the point count and bounds before the first record, so the source is enumerated twice
 /// (<see cref="PclDocument.ReadAllPoints"/> is re-enumerable): pass one computes count and bounds, pass two writes
 /// the records. Memory use does not depend on the number of points. The output stream does not need to be seekable.
+/// The export rejects scales and offsets that produce non-finite coordinates after quantization.
 /// Points with non-finite coordinates are skipped. Intensity is clamped to 0..1 and stored as 16 bit;
 /// a point without intensity is written with full intensity, a point without colour is written white
 /// (the format has no "missing" value). Return number is always 1 of 1; normals are not exported.
@@ -110,6 +111,18 @@ public static class PclLasExporter
             (bounds.Max.Z - offsetZ) / scale > int.MaxValue || (bounds.Min.Z - offsetZ) / scale < int.MinValue)
             throw new NotSupportedException($"The coordinates do not fit int32 with LAS {(is14 ? "1.4" : "1.2")} and the configured scale and offset.");
 
+        // LAS bounds describe the decoded point records, not the unquantized source positions.
+        // Positive scale makes quantization monotonic, so only the six extrema need to be rounded.
+        PclBounds encodedBounds = count == 0 ? bounds : new PclBounds(
+            new PclVector3(Decode(Quantize(bounds.Min.X, offsetX, scale), offsetX, scale),
+                Decode(Quantize(bounds.Min.Y, offsetY, scale), offsetY, scale),
+                Decode(Quantize(bounds.Min.Z, offsetZ, scale), offsetZ, scale)),
+            new PclVector3(Decode(Quantize(bounds.Max.X, offsetX, scale), offsetX, scale),
+                Decode(Quantize(bounds.Max.Y, offsetY, scale), offsetY, scale),
+                Decode(Quantize(bounds.Max.Z, offsetZ, scale), offsetZ, scale)));
+        if (!ExportValues.IsFinite(encodedBounds.Min) || !ExportValues.IsFinite(encodedBounds.Max))
+            throw new NotSupportedException("The quantized LAS coordinates are not finite with the configured scale and offset.");
+
         // The GeoTIFF record is the coordinate system carrier of LAS 1.2. LAS 1.4 point formats 6 and above require
         // WKT, which the exporter does not produce, so a 1.4 file is written without a coordinate system record.
         byte[] vlrs = (!is14 && lasOptions.WriteCoordinateSystem) ? CoordinateSystemVlr(doc.CoordinateSystem) : [];
@@ -139,12 +152,12 @@ public static class PclLasExporter
         BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(163, 8), offsetY);
         BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(171, 8), offsetZ);
 
-        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(179, 8), bounds.Max.X);
-        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(187, 8), bounds.Min.X);
-        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(195, 8), bounds.Max.Y);
-        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(203, 8), bounds.Min.Y);
-        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(211, 8), bounds.Max.Z);
-        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(219, 8), bounds.Min.Z);
+        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(179, 8), encodedBounds.Max.X);
+        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(187, 8), encodedBounds.Min.X);
+        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(195, 8), encodedBounds.Max.Y);
+        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(203, 8), encodedBounds.Min.Y);
+        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(211, 8), encodedBounds.Max.Z);
+        BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(219, 8), encodedBounds.Min.Z);
 
         if (is14)
         {
@@ -166,9 +179,9 @@ public static class PclLasExporter
                 throw new InvalidOperationException("The point source changed between the two export passes.");
 
             var rec = buf.AsSpan(used, recordSize);
-            BinaryPrimitives.WriteInt32LittleEndian(rec[..4], checked((int)Math.Round((pt.Position.X - offsetX) / scale)));
-            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(4, 4), checked((int)Math.Round((pt.Position.Y - offsetY) / scale)));
-            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(8, 4), checked((int)Math.Round((pt.Position.Z - offsetZ) / scale)));
+            BinaryPrimitives.WriteInt32LittleEndian(rec[..4], Quantize(pt.Position.X, offsetX, scale));
+            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(4, 4), Quantize(pt.Position.Y, offsetY, scale));
+            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(8, 4), Quantize(pt.Position.Z, offsetZ, scale));
 
             float intensity = ExportValues.Intensity01(pt.Intensity) ?? 1.0f;
             BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(12, 2), (ushort)MathF.Round(intensity * 65535f));
@@ -223,6 +236,11 @@ public static class PclLasExporter
 
         return written;
     }
+
+    private static int Quantize(double value, double offset, double scale) =>
+        checked((int)Math.Round((value - offset) / scale));
+
+    private static double Decode(int value, double offset, double scale) => offset + value * scale;
 
     // A variable length record holds the whole GeoTIFF key directory, so its size is fixed.
     private const int VlrSize = 54 + 24;
