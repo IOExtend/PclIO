@@ -433,7 +433,10 @@ public sealed class FaroScan : PclScan
     /// carries a warning for them. Returns with a range outside 0.1 m to 350 m are not returned.
     /// </remarks>
     /// <exception cref="InvalidDataException">The data streams are missing, oversized or malformed.</exception>
-    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
         return _isOle2 ? ReadContainerPoints(options) : ReadFolderPoints(options);
