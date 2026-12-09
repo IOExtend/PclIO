@@ -224,6 +224,89 @@ public sealed class ExportTests
         Assert.Equal(3.0, Double(219));
     }
 
+    [Theory]
+    [InlineData(LasVersion.V12, 2)]
+    [InlineData(LasVersion.V14, 6)]
+    [InlineData(LasVersion.V14, 7)]
+    [InlineData(LasVersion.V14, 8)]
+    public void Las_Header_Bounds_Match_Quantized_Records(LasVersion version, int format)
+    {
+        PclPoint[] points = [At(-0.00149, 0.00251, -0.00151), At(0.00151, -0.00249, 0.00149)];
+        int pass = 0;
+        using var doc = new FakeDocument(() => { pass++; return points; });
+        using var ms = new NonSeekableOutput();
+        Assert.Equal(2, PclLasExporter.Export(doc, ms, null,
+            new PclLasOptions { Version = version, PointFormat = format, Offset = PclVector3.Zero }));
+        Assert.Equal(2, pass);
+        byte[] bytes = ms.ToArray();
+
+        AssertLasBounds(bytes, [-1, 3, -2], [2, -2, 1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Las_Bounds_Use_Selected_Offset(bool explicitOffset)
+    {
+        using var doc = FakeDocument.Of(At(10.0002, 20.0031, -30.0028), At(10.0038, 20.0002, -30.0002));
+        var las = new PclLasOptions { Offset = explicitOffset ? new PclVector3(10, 20, -30) : null };
+        byte[] bytes = Las(doc, las);
+        if (explicitOffset)
+            AssertLasBounds(bytes, [0, 3, -3], [4, 0, 0]);
+        else
+            AssertLasBounds(bytes, [0, 3, 0], [4, 0, 3]);
+    }
+
+    [Theory]
+    [InlineData(LasVersion.V12, 2)]
+    [InlineData(LasVersion.V14, 7)]
+    public void Las_Empty_Cloud_Keeps_Zero_Bounds_With_Explicit_Offset(LasVersion version, int format)
+    {
+        using var doc = FakeDocument.Of();
+        byte[] bytes = Las(doc, new PclLasOptions { Version = version, PointFormat = format, Offset = new PclVector3(0.0003, 1.0003, -2.0003) });
+        for (int i = 0; i < 6; i++)
+            Assert.Equal(0.0, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(179 + i * 8, 8)));
+        Assert.Equal(bytes.Length, (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4)));
+    }
+
+    private static void AssertLasBounds(byte[] bytes, int[] first, int[] second)
+    {
+        int start = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4)));
+        int stride = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(105, 2));
+        Assert.Equal(start + 2 * stride, bytes.Length);
+        double Double(int at) => BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(at, 8));
+        var positions = new double[2, 3];
+
+        for (int axis = 0; axis < 3; axis++)
+        {
+            double scale = Double(131 + axis * 8);
+            double offset = Double(155 + axis * 8);
+            int a = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(start + axis * 4, 4));
+            int b = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(start + stride + axis * 4, 4));
+            Assert.Equal(first[axis], a);
+            Assert.Equal(second[axis], b);
+            positions[0, axis] = offset + a * scale;
+            positions[1, axis] = offset + b * scale;
+            Assert.Equal(Math.Max(positions[0, axis], positions[1, axis]), Double(179 + axis * 16));
+            Assert.Equal(Math.Min(positions[0, axis], positions[1, axis]), Double(187 + axis * 16));
+        }
+
+        using var directory = new TempDirectory();
+        string path = directory.Write("bounds.las", bytes);
+        using var loaded = PclFile.Open(path);
+        var points = loaded.ReadAllPoints().ToArray();
+        Assert.Equal(2, points.Length);
+        for (int i = 0; i < points.Length; i++)
+            Assert.Equal(new PclVector3(positions[i, 0], positions[i, 1], positions[i, 2]), points[i].Position);
+    }
+
+    private sealed class NonSeekableOutput : MemoryStream
+    {
+        public override bool CanSeek => false;
+        public override long Seek(long offset, SeekOrigin loc) => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    }
+
     [Fact]
     public void Las_Records_Hold_Scaled_Coordinates_Intensity_And_Colour()
     {
