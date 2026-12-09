@@ -31,7 +31,7 @@ public static class Program
     private const long DefaultPointsLimit = 1000;
 
     private static readonly string[] PointsFormats = ["xyz", "pts", "json"];
-    private static readonly string[] ExportFormats = ["las", "xyz", "pts", "json", "scene"];
+    private static readonly string[] ExportFormats = ["las", "xyz", "pts", "ply", "json", "scene"];
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -57,7 +57,7 @@ public static class Program
           pclio info <file> [--json]
           pclio scans <file> [--json]
           pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--format <xyz|pts|json>] [--no-transform]
-          pclio export <input> <output> [--format <las|xyz|pts|json|scene>] [--limit <n>] [--step <s>] [--no-transform] [--force]
+          pclio export <input> <output> [--format <las|xyz|pts|ply|json|scene>] [--limit <n>] [--step <s>] [--no-transform] [--ply-ascii] [--force]
           pclio <input> [--json]               same as 'info'
           pclio <input> <output> [options]     same as 'export'
           pclio --help | -h
@@ -100,22 +100,24 @@ public static class Program
           las    ASPRS LAS 1.2, point data record format 2 (XYZ, intensity, RGB)
           xyz    ASCII lines "X Y Z", followed by "R G B" when the point has a colour, otherwise by the intensity when it has one
           pts    ASCII: a line with the point count, then "X Y Z intensity R G B" per point
+          ply    PLY 1.0 vertices (binary little endian, or ASCII with --ply-ascii); optional RGBA, intensity, normals
           json   export: metadata and scans; with --limit also the first n points (--step and --no-transform are rejected)
                  points: one JSON object per line with x, y, z, intensity, r, g, b (null when the point lacks a value)
           scene  IOScene scene JSON (also inferred from the extension .scene.json): one element per scan, point geometry
                  in metres, scan properties as text. Per-point colour, intensity and classification are not part of
                  IOScene 0.1.0 and are reported on standard error. At most 1,000,000 points unless --limit is given;
                  --no-transform is rejected. Conversion notes and warnings go to standard error.
-          las, xyz, pts and the json export skip points with a NaN or infinite coordinate; the count is reported on
+          las, xyz, pts, ply and the json export skip points with a NaN or infinite coordinate; the count is reported on
           standard error. 'points --format json' writes every point; such coordinates appear as the strings "NaN",
           "Infinity" and "-Infinity".
-          No output format stores normals, except scene, which keeps them when every point of a scan has one.
+          PLY stores normals when present; scene keeps them when every point of a scan has one.
 
         Options:
           --scan <id>       points only: read one scan by 0-based index, id or name (default: all scans)
           --limit <n>       Maximum number of points, an integer >= 1 (points: default 1000; export: default all)
           --step <s>        Subsampling step, an integer >= 1 (default 1)
           --no-transform    Return coordinates as stored, without the scan transform
+          --ply-ascii       export PLY as ASCII instead of binary little endian
           --force           export only: replace an existing output file
           --json            info and scans: print JSON
           -h, --help        Show this help and exit
@@ -419,12 +421,15 @@ public static class Program
 
     private static int RunExport(string command, string[] args, TextWriter stdout, TextWriter stderr)
     {
-        var parsed = Parse(command, args, ["--format", "--limit", "--step"], ["--no-transform", "--force"]);
+        var parsed = Parse(command, args, ["--format", "--limit", "--step"], ["--no-transform", "--force", "--ply-ascii"]);
         ExpectPositionals(command, parsed, 2, "<input> <output>");
 
         string outputArg = parsed.Positionals[1];
         string format = ParseFormat(parsed, ExportFormats) ?? FormatFromExtension(outputArg);
         var options = BuildOptions(parsed, defaultLimit: null);
+
+        if (parsed.Flags.Contains("--ply-ascii") && format != "ply")
+            throw Usage("--ply-ascii is only supported with --format ply");
 
         if (format == "json")
         {
@@ -481,6 +486,16 @@ public static class Program
                 count = WriteThroughTempFile(output, stderr, force, fs =>
                 {
                     long n = PclLasExporter.Export(doc, fs, options, out long s);
+                    skipped = s;
+                    return n;
+                });
+                break;
+            case "ply":
+                label = "PLY";
+                var encoding = parsed.Flags.Contains("--ply-ascii") ? PclPlyEncoding.Ascii : PclPlyEncoding.BinaryLittleEndian;
+                count = WriteThroughTempFile(output, stderr, force, fs =>
+                {
+                    long n = PclPlyExporter.Export(doc, fs, options, encoding, out long s);
                     skipped = s;
                     return n;
                 });
