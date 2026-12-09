@@ -136,11 +136,12 @@ is empty, rooted, contains invalid characters or resolves outside the folder is 
 |---|---|
 | `PclLasExporter` / `PclLasOptions` / `LasVersion` | `Export(doc, stream, options, lasOptions)` writes ASPRS LAS 1.2 (point format 2) or 1.4 (point formats 6 to 8), with a configurable scale (default 1 mm) and offset (default the minimum of the data). A projected `EPSG:NNNN` coordinate system of the source is written as a GeoTIFF record for LAS 1.2 when asked; LAS 1.4 requires WKT, which the exporter does not produce, so a 1.4 file carries no coordinate system record. Returns the number of points written. |
 | `PclXyzExporter` | `Export(doc, writer, options)` writes `X Y Z R G B`, or `X Y Z I`, or `X Y Z` per point. |
+| `PclPlyExporter` / `PclPlyEncoding` | `Export(doc, stream, options, encoding)` writes PLY 1.0 vertices (binary little endian by default or ASCII). Double XYZ and normals, optional RGBA and raw float intensity; absent entries in a present channel are white, zero intensity or zero normal. Channels absent from all points are omitted. |
 | `PclPtsExporter` | `Export(doc, writer, options)` writes the point count, then `X Y Z Intensity R G B` per point. |
 | `PclJsonExporter` | `Export(doc, writer, indented, maxPoints)` writes metadata, scans and, when `maxPoints` is above zero, sample points. |
 
 Each exporter has an overload with `out long skippedPoints`, the number of points skipped because a coordinate was NaN or infinite.
-Output is culture independent; XYZ and PTS end lines with `\n`, and JSON uses the line ends of the platform. LAS and PTS read the source twice; the others stream it once. Normals are not exported.
+Output is culture independent; XYZ, PTS and ASCII PLY end lines with `\n`, and JSON uses the line ends of the platform. LAS, PTS and PLY read the source twice; the others stream it once. Only PLY preserves optional normals.
 
 ## Scene adapter
 
