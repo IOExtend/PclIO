@@ -452,7 +452,10 @@ public sealed class PtxScan : PclScan
     internal void SetName(string name) => _name = name;
 
     /// <inheritdoc />
-    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
         long targetCount = options.MaxPoints ?? long.MaxValue;
