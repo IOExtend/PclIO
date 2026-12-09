@@ -360,7 +360,10 @@ public sealed class LasScan : PclScan
     /// the point stream has no independent blocks to select or decode in parallel.
     /// </remarks>
     /// <exception cref="InvalidDataException">The point data is truncated.</exception>
-    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
         long targetCount = options.MaxPoints ?? PointCount;
