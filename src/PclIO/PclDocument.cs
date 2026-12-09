@@ -89,7 +89,7 @@ public abstract class PclDocument : IDisposable
         {
             foreach (var pt in scan.ReadPoints(options))
             {
-                yield return pt;
+                yield return options.HasPointFilter ? pt with { Index = (ulong)yielded } : pt;
                 yielded++;
                 if (options.MaxPoints.HasValue && yielded >= options.MaxPoints.Value)
                     yield break;
