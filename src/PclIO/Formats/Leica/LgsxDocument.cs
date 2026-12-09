@@ -737,7 +737,10 @@ public sealed class LgsxScan : PclScan
     /// <param name="options">Read options; null uses defaults.</param>
     /// <exception cref="InvalidDataException">The point data is malformed, declares oversized data or is incomplete in strict mode.</exception>
     /// <exception cref="NotSupportedException">The container uses an unsupported legacy point encoding.</exception>
-    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
         if (_entry == null) yield break;
