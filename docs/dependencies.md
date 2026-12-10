@@ -13,7 +13,7 @@ Build settings shared by every project live in `Directory.Build.props`; the SDK 
 The engine (`PclIO`) and the command line tool (`PclIO.Cli`) depend on the .NET base class library only (`System.IO.Compression`,
 `System.Xml`, `System.Text.Json`) and reference no native code and no package. A test checks that neither project file references a package.
 
-The scene adapter (`PclIO.Scene`) is the only shipped project with a package dependency: `IOScene` `[0.1.0, 0.2.0-0.0)`, the neutral
+The scene adapter (`PclIO.Scene`) is the only shipped project with a package dependency: `IOScene` `[0.1.2, 0.2.0-0.0)`, the neutral
 scene contract of the IOExtend ecosystem. The upper bound keeps out the next breaking line; the adapter pins the engine as an exact
 `[X.Y.Z]` dependency because both ship on one tag. The CLI references the adapter as a project, so the tool carries IOScene too.
 
@@ -32,7 +32,8 @@ The 11.x line is not used because it pulls `System.IO.Hashing` 11, which does no
 
 ## Test packages
 
-Pinned to exact versions: Microsoft.NET.Test.Sdk 18.12.0, xunit 2.9.3 and xunit.runner.visualstudio 4.0.1.
+Pinned to exact versions: Microsoft.NET.Test.Sdk 18.12.0, xunit 2.9.3, xunit.runner.visualstudio 4.0.2 and ZstdSharp.Port 0.9.1
+(used as a reference in decoder benchmarks).
 The test project references the library and the CLI project; the adapter test project (`PclIO.Scene.Tests`) references the adapter
 and links the temporary-directory helper of the main test project.
 
