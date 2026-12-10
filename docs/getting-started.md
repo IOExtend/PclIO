@@ -22,11 +22,12 @@ pclio scans scan.e57
 pclio points scan.e57 --limit 20 --format xyz
 pclio export scan.e57 scan.xyz --step 10
 pclio export scan.e57 scan.ply --ply-ascii
+pclio export scan.e57 scan.pcd --pcd-ascii
 pclio export scan.e57 scan.json --limit 100 --force
 pclio export scan.e57 scan.scene.json --limit 100000
 ```
 
-The output format of `export` comes from `--format` or from the extension of the output file (`.las`, `.xyz`, `.pts`, `.ply`, `.json`,
+The output format of `export` comes from `--format` or from the extension of the output file (`.las`, `.xyz`, `.pts`, `.ply`, `.pcd`, `.json`,
 `.scene.json`); any other extension needs `--format`. The output is written to a temporary file next to the target and moved into place when
 it is complete. Export refuses to write to the input (compared after following links and junctions; hard links are not detected),
 to a path inside an input folder, to a missing folder or to a directory, and refuses to replace an existing file unless `--force`
@@ -114,9 +115,10 @@ file that exceeds a limit is rejected with `InvalidDataException`, with the exce
   and Leica padding entries. A scan can therefore yield fewer points than `PointCount`. The rules and the limits on file sizes
   and counts are listed in the repository README.
 - `SubsampleStep` is applied inside each format's internal blocks, so the spacing is approximate; `MaxPoints` limits one read call. Leica scans additionally accept `Blocks` (a file-order range of the scan's blocks) and `MaxDegreeOfParallelism` (above 1 decodes the selected blocks in parallel, keeping file order with consecutive `Index` values).
-- LAS, PTS and PLY export read the source twice; memory does not depend on the number of points. LAS and PTS write a point without intensity with full
+- LAS, PTS, PLY and PCD export read the source twice; memory does not depend on the number of points. LAS and PTS write a point without intensity with full
   intensity and one without colour as white. LAS uses a 1 mm scale by default, so the extent of each axis must fit 32-bit integers at the configured scale.
 - PLY writes optional normals and raw float intensity; default binary little endian, or ASCII with `--ply-ascii`. A channel present on some vertices gets white colour, zero intensity or a zero vector for missing entries.
+- PCD writes float32 XYZ and normals by default for viewer compatibility, plus packed unsigned RGB and raw float intensity when present. Use `--pcd-ascii` for text output and `--pcd-double` for float64 XYZ and normals. The output is unorganised with identity VIEWPOINT. Binary compressed output is not supported.
 - Rotation values of a `PclTransform` are stored for information and are not applied by `TransformPoint`.
 
 The supported surface is listed in [Public API](public-api.md); every type is in the [API reference](api/PclIO.yml).
