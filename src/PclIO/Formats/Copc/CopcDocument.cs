@@ -111,6 +111,10 @@ public sealed class CopcDocument : PclDocument
     /// <summary>Opens a COPC file and reads its header, COPC metadata and octree hierarchy.</summary>
     /// <param name="path">Path of the COPC file (.copc.laz or .laz).</param>
     /// <param name="options">Read options (accepted for symmetry).</param>
+    /// <remarks>
+    /// For point formats 6 to 8 only the first point of each octree node can be read; a warning in
+    /// <see cref="PclDocument.Warnings"/> gives the number of stored points that reads leave out.
+    /// </remarks>
     /// <exception cref="FileNotFoundException">The file does not exist.</exception>
     /// <exception cref="InvalidDataException">The file is malformed, truncated, or has corrupted hierarchy pages.</exception>
     /// <exception cref="NotSupportedException">The LAS version or compression feature is not supported.</exception>
@@ -217,6 +221,20 @@ public sealed class CopcDocument : PclDocument
             pointCount);
 
         if (crs != null) doc._metadata["CoordinateSystem"] = crs;
+
+        // Only the first point of each node is read for formats above 3 (see CopcScan); say how many points that leaves out.
+        if (pointFormat > 3)
+        {
+            long stored = 0, notRead = 0;
+            foreach (var node in nodes)
+            {
+                if (node.PointCount <= 0) continue;
+                stored += node.PointCount;
+                notRead += node.PointCount - 1L;
+            }
+            if (notRead > 0) doc._warnings.Add(CopcScan.LayeredNodeMessage(pointFormat, notRead, stored));
+        }
+
         return doc;
     }
 

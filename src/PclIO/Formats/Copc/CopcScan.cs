@@ -61,10 +61,25 @@ public sealed class CopcScan : PclScan
     }
 
     /// <summary>Streams points across the octree nodes of this scan.</summary>
+    /// <remarks>
+    /// Point formats 6 to 8 are stored with the layered LAZ compressor, which this reader does not decode: only the first
+    /// point of each octree node is returned, so fewer points are read than <see cref="PointCount"/> declares. The document
+    /// reports how many points are not read in <see cref="PclDocument.Warnings"/>. With <see cref="PclReadOptions.Strict"/>
+    /// the read throws <see cref="InvalidDataException"/> when it reaches a node with more than one point instead.
+    /// </remarks>
+    /// <exception cref="InvalidDataException">The point data is malformed, or a node is read incompletely in strict mode.</exception>
     public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
     {
         return ReadPointsFromNodes(_nodes, options);
     }
+
+    /// <summary>
+    /// Describes the points a read of point format 6 to 8 leaves out: the reader returns only the first point of each
+    /// octree node because the layered compressor is not decoded.
+    /// </summary>
+    internal static string LayeredNodeMessage(int pointFormat, long notRead, long stored) =>
+        $"COPC point format {pointFormat} is stored with the layered LAZ compressor, which is not decoded: " +
+        $"only the first point of each octree node is read, so {notRead} of {stored} stored points are not read.";
 
     /// <summary>Streams points from the specified octree nodes.</summary>
     internal IEnumerable<PclPoint> ReadPointsFromNodes(IEnumerable<CopcNode> nodes, PclReadOptions? options = null) =>
@@ -92,6 +107,8 @@ public sealed class CopcScan : PclScan
         foreach (var node in nodes)
         {
             if (node.PointCount <= 0) continue;
+            if (!isClassicFormat && node.PointCount > 1 && options.Strict)
+                throw new InvalidDataException(LayeredNodeMessage(_pointFormat, node.PointCount - 1L, node.PointCount));
             if (node.ByteSize > MaxChunkMemory)
                 throw FormatError.Corrupted($"COPC chunk byte size {node.ByteSize} exceeds memory limit.");
             if (node.Offset + (ulong)node.ByteSize > (ulong)fileLength)
@@ -161,6 +178,9 @@ public sealed class CopcScan : PclScan
                 }
             }
             globalPointIndex++;
+
+            // Formats 6 to 8 use the layered compressor, which is not decoded: the rest of the node is not read. The
+            // document reports this as a warning when it is opened, and strict reads fail above.
 
             // Decompress remaining points if classic LASzip compression (formats 0..3)
             if (isClassicFormat && node.PointCount > 1)

@@ -28,8 +28,8 @@ The placement column describes positions returned with `ApplyTransform = true` (
 | `Tiles3d` | .pnts, .glb, tileset.json, dataset folder | Yes | Optional | Optional | Optional | Optional (PNTS) | RTC centre, node and accumulated tile matrices | PNTS version 1 and glTF 2.0 binary POINTS primitives; not a triangle mesh reader. |
 | `Potree` | cloud.js, metadata.json, .hrc, .bin, dataset folder | Yes | Optional | Optional | Optional | Optional | Stored coordinate scale and offset (integer layout) | Supported Potree 1.x and 2.x attribute layouts. |
 | `Laz` | .laz | Yes | Optional | Yes | — | Yes | Header scale + offset | LAS versions 1.0–1.4, formats 0–3, compressors 1 and 2; layered compressor 3, waveform packets and EVLRs not read. |
-| `Copc` | .copc.laz, COPC .laz | Yes | Optional | Yes | — | Yes | Header scale + offset | LAS 1.4; formats 0–3 decompressed, formats 6–8 anchor points only per octree node, not complete point data. |
-| `Ept` | ept.json, tiles in EPT dataset | Yes | Optional | Optional | Optional | Optional | Schema scale + offset | Binary and Zstandard schema fields; LASzip tiles subject to LAZ decoder limits. |
+| `Copc` | .copc.laz, COPC .laz | Yes | Optional | Yes | — | Yes | Header scale + offset | LAS 1.4; formats 0–3 decompressed, formats 6–8 anchor points only per octree node, not complete point data: a warning gives the number of points not read, and `Strict` reads fail. |
+| `Ept` | ept.json, tiles in EPT dataset | Yes | Optional | Optional | Optional | Optional | Schema scale + offset | Binary and Zstandard schema fields; LASzip tiles subject to LAZ decoder limits: a tile with point format 6 or above fails with `NotSupportedException` naming the tile. |
 | `LeicaPtg` | binary .ptg or ASCII scan index | Yes | Optional | Optional | — | — | Stored matrix (row-vector convention converted) | Header version 1 and known keys only; invalid grid cells skipped. |
 | `CcBin` | .bin (CCB2) | Yes | Optional | Optional | Optional | — | Matrix, global scale and shift | Supported point cloud entities and scalar intensity; packed normals in versions 41, 42 and 50. |
 

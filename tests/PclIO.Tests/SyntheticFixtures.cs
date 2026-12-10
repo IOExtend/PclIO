@@ -966,7 +966,8 @@ internal static class SyntheticFixtures
         bool cyclicHierarchy = false,
         bool corruptVlrSize = false,
         bool truncateData = false,
-        bool nonFiniteCoordinates = false)
+        bool nonFiniteCoordinates = false,
+        int nodePointCount = 1)
     {
         byte[] hdr = new byte[375];
         "LASF"u8.CopyTo(hdr);
@@ -979,10 +980,10 @@ internal static class SyntheticFixtures
         BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(96, 4), offsetToPoints);
         BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(100, 4), 1);
         hdr[104] = (byte)(pointFormat | 0x80);
-        ushort recordLen = (ushort)(pointFormat == 7 ? 36 : 26);
+        ushort recordLen = (ushort)(pointFormat switch { 6 => 30, 7 => 36, 8 => 38, _ => 26 });
         BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(105, 2), recordLen);
-        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(107, 4), 1);
-        BinaryPrimitives.WriteUInt64LittleEndian(hdr.AsSpan(247, 8), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(107, 4), (uint)nodePointCount);
+        BinaryPrimitives.WriteUInt64LittleEndian(hdr.AsSpan(247, 8), (ulong)nodePointCount);
 
         BinaryPrimitives.WriteDoubleLittleEndian(hdr.AsSpan(131, 8), 0.01);
         BinaryPrimitives.WriteDoubleLittleEndian(hdr.AsSpan(139, 8), 0.01);
@@ -1036,7 +1037,8 @@ internal static class SyntheticFixtures
             BinaryPrimitives.WriteInt32LittleEndian(hierPage.AsSpan(12, 4), 0);
             BinaryPrimitives.WriteUInt64LittleEndian(hierPage.AsSpan(16, 8), chunkOffset);
             BinaryPrimitives.WriteInt32LittleEndian(hierPage.AsSpan(24, 4), recordLen);
-            BinaryPrimitives.WriteInt32LittleEndian(hierPage.AsSpan(28, 4), 1);
+            // A count above 1 declares more points than the chunk holds; only the anchor point of formats 6-8 is read.
+            BinaryPrimitives.WriteInt32LittleEndian(hierPage.AsSpan(28, 4), nodePointCount);
         }
 
         // Point chunk (recordLen bytes)
@@ -1050,12 +1052,15 @@ internal static class SyntheticFixtures
         BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(12, 2), (ushort)(intensity * 65535));
 
         color ??= new PclColor(200, 100, 50);
-        if (pointFormat == 7)
+        if (pointFormat >= 6)
         {
             pt0[16] = classification;
-            BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(30, 2), (ushort)(color.Value.R * 257));
-            BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(32, 2), (ushort)(color.Value.G * 257));
-            BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(34, 2), (ushort)(color.Value.B * 257));
+            if (pointFormat >= 7)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(30, 2), (ushort)(color.Value.R * 257));
+                BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(32, 2), (ushort)(color.Value.G * 257));
+                BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(34, 2), (ushort)(color.Value.B * 257));
+            }
         }
         else
         {

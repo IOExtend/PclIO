@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Read the coordinate system WKT from the extended variable length records after the point data in LAS 1.4 and 1.5;
   an extended record area that does not fit the file is ignored and the points still read.
 
+### Changed
+
+- COPC files with point formats 6 to 8, whose nodes are read only up to their anchor point, now report the number of
+  stored points that are not read as a document warning, and a read with `PclReadOptions.Strict` throws
+  `InvalidDataException` instead of returning the anchor points.
+- An EPT LASzip tile with LAS point format 6 or above fails with a `NotSupportedException` that names the tile and
+  its point format.
+
 ## [0.1.3] - 2026-11-26
 
 ### Added
