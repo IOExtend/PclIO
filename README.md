@@ -2,13 +2,13 @@
   <img src="docs/images/pclio-banner.png" alt="PclIO" width="640">
 </p>
 
-PclIO is a .NET library and command line tool that reads point cloud files from several scanner and project formats and exports the points to LAS, XYZ, PTS, PLY and JSON, without the software that wrote the files. The `PclIO.Scene` adapter turns a cloud into an [IOScene](https://github.com/IOExtend/IOScene) scene for viewers and coordination tools.
+PclIO is a .NET library and command line tool that reads point cloud files from several scanner and project formats and exports the points to LAS, XYZ, PTS, PLY, PCD and JSON, without the software that wrote the files. The `PclIO.Scene` adapter turns a cloud into an [IOScene](https://github.com/IOExtend/IOScene) scene for viewers and coordination tools.
 
 ## What it does
 
 - Detects the format of a file or folder from its content, extension or layout (`PclFile.DetectKind`).
 - Opens a file as a `PclDocument` with its scans, bounds, transforms, metadata and warnings, and streams the points (`ReadAllPoints`, `PclScan.ReadPoints`) with a point limit, a subsampling step and an optional scan transform. Leica scans additionally read a block range with opt-in parallel decoding.
-- Exports to ASPRS LAS 1.2 (point format 2) and 1.4 (point formats 6 to 8), ASCII XYZ, ASCII PTS, PLY and JSON.
+- Exports to ASPRS LAS 1.2 (point format 2) and 1.4 (point formats 6 to 8), ASCII XYZ, ASCII PTS, PLY, PCD and JSON.
 - Converts a document into an IOScene `SceneDocument` in metres (`PclIO.Scene`, see [scene adapter](docs/scene.md)).
 - Ships the command line tool `pclio` with `info`, `scans`, `points` and `export`.
 
@@ -172,9 +172,10 @@ outside the file is fetched.
 | XYZ | `PclXyzExporter` | `X Y Z R G B` when the point has a colour, else `X Y Z I` when it has an intensity, else `X Y Z`. |
 | PTS | `PclPtsExporter` | A line with the point count, then `X Y Z Intensity R G B` per point. |
 | PLY | `PclPlyExporter` | Binary little endian by default, or ASCII with `--ply-ascii`; double XYZ and normals, optional RGBA and raw intensity. |
+| PCD | `PclPcdExporter` | PCD 0.7 binary little endian by default or ASCII with `--pcd-ascii`; double XYZ and normals, optional packed unsigned RGB and raw intensity. Alpha, classification and scan boundaries are not preserved; VIEWPOINT is identity. |
 | JSON | `PclJsonExporter` | Metadata and scans; sample points only when a point limit above zero is given. |
 
-XYZ, PTS and ASCII PLY output is culture independent (`.` decimal separator) and ends lines with `\n`. JSON output is culture independent; its line ends are those of the platform. Points with a NaN or infinite coordinate are skipped; the overloads with `out long skippedPoints` report how many, and the command line prints `warning: skipped N points with a NaN or infinite coordinate` on standard error when N is not zero. The exception is `pclio points --format json`, which skips nothing and writes such a coordinate as the string `"NaN"`, `"Infinity"` or `"-Infinity"`. Text files written by `export` are UTF-8 without a BOM; `info`, `scans` and `points` write to the console with the platform's own line ends and encoding, and control characters in names and messages are printed as `\uXXXX`.
+XYZ, PTS and ASCII PLY/PCD output is culture independent (`.` decimal separator) and ends lines with `\n`. JSON output is culture independent; its line ends are those of the platform. Points with a NaN or infinite coordinate are skipped; the overloads with `out long skippedPoints` report how many, and the command line prints `warning: skipped N points with a NaN or infinite coordinate` on standard error when N is not zero. The exception is `pclio points --format json`, which skips nothing and writes such a coordinate as the string `"NaN"`, `"Infinity"` or `"-Infinity"`. Text files written by `export` are UTF-8 without a BOM; `info`, `scans` and `points` write to the console with the platform's own line ends and encoding, and control characters in names and messages are printed as `\uXXXX`.
 
 ## Scene adapter
 
@@ -196,7 +197,7 @@ The command line writes the same scene: `pclio export site.e57 site.scene.json`.
 pclio info <file> [--json]
 pclio scans <file> [--json]
 pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform]
-pclio export <input> <output> [--format <las|xyz|pts|ply|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--ply-ascii] [--force]
+pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--ply-ascii] [--pcd-ascii] [--force]
 pclio <input> [--json]               same as 'info'
 pclio <input> <output> [options]     same as 'export'
 ```
@@ -204,7 +205,7 @@ pclio <input> <output> [options]     same as 'export'
 - `info` prints the format, file size, scans, point count, bounds, coordinate system, metadata and warnings.
 - `scans` lists the scans with their point counts, channels, bounds and translation.
 - `points` prints points to standard output, at most 1000 unless `--limit` is given. `--scan` selects one scan by 0-based index, id or name. `--format xyz` and `--format pts` print the same lines as the exporters (PTS starts with its count line); `--format json` prints one JSON object per line.
-- `export` writes a file. The format comes from `--format` or from the output extension (`.las`, `.xyz`, `.pts`, `.ply`, `.json`, `.scene.json`); any other extension needs `--format`. The output is written to a temporary file next to the target and moved into place when complete. Export refuses to write to the input (compared after following links and junctions, and on Windows by file identity, so the verbatim and device prefixes and administrative shares are caught too; hard links are not detected elsewhere), to a path inside an input folder, to a missing folder or to a directory, and refuses to replace an existing file unless `--force` is given.
+- `export` writes a file. The format comes from `--format` or from the output extension (`.las`, `.xyz`, `.pts`, `.ply`, `.pcd`, `.json`, `.scene.json`); any other extension needs `--format`. The output is written to a temporary file next to the target and moved into place when complete. Export refuses to write to the input (compared after following links and junctions, and on Windows by file identity, so the verbatim and device prefixes and administrative shares are caught too; hard links are not detected elsewhere), to a path inside an input folder, to a missing folder or to a directory, and refuses to replace an existing file unless `--force` is given.
 - `--limit` and `--step` take integers of at least 1. `--no-transform` returns coordinates as stored. A JSON export rejects `--step` and `--no-transform`, and `--limit` for it is the number of sample points. A scene export rejects `--no-transform`, keeps at most 1,000,000 points unless `--limit` is given, and prints the conversion diagnostics on standard error.
 - `--help`, `-h` and `help`, and `--version`, `-v` and `version`, print and exit with code 0.
 
@@ -261,11 +262,12 @@ See the [public API](docs/public-api.md) for the supported surface and [dependen
 - Readers limit the sizes and counts that a file declares; the numbers are listed under Limits. A file that exceeds a limit is rejected, with the exceptions described there. Some readers drop points that fail a plausibility rule; see Data filters.
 - `SubsampleStep` is applied inside each format's internal blocks, so the spacing is approximate. `MaxPoints` limits one read call.
 - `Bounds` crops to an inclusive box in the returned coordinate system (`ApplyTransform` selects local versus placed points). `Classification` selects one byte class code; points with no class are excluded. With either filter, the limit counts matching points after the existing subsampling, and output indices are consecutive. Readers stream and discard decoded non-matches; these general filters do not prune nodes or blocks. The separate COPC and EPT node queries can restrict node reads.
-- CLI example: `pclio points scan.las --bounds 0,0,0,10,10,10 --class 2 --limit 100`. Filters also work with LAS, XYZ, PTS and PLY export; JSON metadata and scene exports reject these options.
+- CLI example: `pclio points scan.las --bounds 0,0,0,10,10,10 --class 2 --limit 100`. Filters also work with LAS, XYZ, PTS, PLY and PCD export; JSON metadata and scene exports reject these options.
 - `Blocks` selects the blocks of a scan in file order and is honoured only by the Leica reader; other readers read the whole scan and ignore it. `MaxDegreeOfParallelism` above 1 decodes the selected Leica blocks in parallel and still yields the points in file order; other readers read sequentially and ignore it. Sequential Leica decoding holds one block at a time, while the parallel read holds the decoded points of the selected blocks. The default is 1: sequential streaming.
 - A scan transform is scale and translation, or a 4x4 matrix when the format gives one. Rotation values of a `PclTransform` are stored for information and are not applied by `TransformPoint`.
-- LAS, PTS and PLY export read the source twice (the header needs the count), so the source must be re-enumerable; memory does not depend on the number of points. LAS and PTS write a point without intensity with full intensity and one without colour as white, because these formats have no "missing" value. LAS stores coordinates with the configured scale (1 mm by default), so the extent of each axis must fit 32-bit integers at that scale; the default offset is the minimum of the data.
+- LAS, PTS, PLY and PCD export read the source twice (the header needs the count), so the source must be re-enumerable; memory does not depend on the number of points. LAS and PTS write a point without intensity with full intensity and one without colour as white, because these formats have no "missing" value. LAS stores coordinates with the configured scale (1 mm by default), so the extent of each axis must fit 32-bit integers at that scale; the default offset is the minimum of the data.
 - PLY exports normals when present. Its shared vertex schema fills missing colour with opaque white, intensity with zero, and normals with a zero vector; absent channels are omitted. XYZ and normals use double precision, and intensity is not normalised. Classification and scan placement metadata are not written separately.
+- PCD follows the same missing-channel defaults, but writes RGB without alpha in a packed unsigned 32-bit field and merges scans into a single unorganised cloud with identity VIEWPOINT. Binary compressed PCD is read-only.
 - There is no support for writing or modifying scan files.
 
 ## Build from source and tests
