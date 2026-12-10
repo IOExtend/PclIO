@@ -699,7 +699,7 @@ internal static class SyntheticFixtures
 
     /// <summary>A synthetic LAS file with one scan.</summary>
     /// <param name="points">Points to store; empty writes a header with no records.</param>
-    /// <param name="versionMinor">Minor version: 0 to 4 for 1.0 to 1.4.</param>
+    /// <param name="versionMinor">Minor version: 0 to 5 for 1.0 to 1.5.</param>
     /// <param name="pointFormat">Point data format; 0 to 10 carry points, anything else needs empty points.</param>
     /// <param name="scale">Metres per stored unit, on every axis.</param>
     /// <param name="offset">Coordinate offset, or null for the minimum of the points.</param>
@@ -708,17 +708,25 @@ internal static class SyntheticFixtures
     /// <param name="recordLengthOverride">Record length to declare instead of the written one.</param>
     /// <param name="legacyCountOverride">Legacy point count to declare instead of the written one.</param>
     /// <param name="extendedCountOverride">Extended 1.4 point count to declare instead of the written one.</param>
+    /// <param name="evlrs">Extended variable length records to store after the point data (1.4 and 1.5).</param>
+    /// <param name="globalEncoding">Global encoding bit field of the header.</param>
+    /// <param name="gpsTimeRange">Minimum and maximum GPS time for the 1.5 header, or null for zero.</param>
+    /// <param name="timeOffset">Time offset of the 1.5 header.</param>
+    /// <param name="headerSizeOverride">Header size to declare instead of the written one.</param>
     public static byte[] CreateSyntheticLas(IReadOnlyList<LasSamplePoint>? points = null, int versionMinor = 2,
         int pointFormat = 2, double scale = 0.001, (double X, double Y, double Z)? offset = null,
         IReadOnlyList<(string UserId, ushort RecordId, byte[] Data)>? vlrs = null, int extraBytesPerRecord = 0,
-        int? recordLengthOverride = null, uint? legacyCountOverride = null, ulong? extendedCountOverride = null)
+        int? recordLengthOverride = null, uint? legacyCountOverride = null, ulong? extendedCountOverride = null,
+        IReadOnlyList<(string UserId, ushort RecordId, byte[] Data)>? evlrs = null, ushort globalEncoding = 0,
+        (double Min, double Max)? gpsTimeRange = null, ushort timeOffset = 0, int? headerSizeOverride = null)
     {
         points ??= [new(1, 2, 3, 0.25f, new PclColor(10, 20, 30), 5), new(-4.5, 5.25, 6.125, 0.5f, null, 2)];
         if ((pointFormat < 0 || pointFormat > 10) && points.Count > 0)
             throw new ArgumentException("Only point formats 0 to 10 can hold points.", nameof(pointFormat));
 
-        bool is14 = versionMinor == 4;
-        int headerSize = is14 ? 375 : 227;
+        bool is14 = versionMinor >= 4;
+        int writtenHeaderSize = versionMinor >= 5 ? 393 : is14 ? 375 : 227;
+        int headerSize = headerSizeOverride ?? writtenHeaderSize;
         int baseSize = pointFormat is >= 0 and <= 10 ? LasBaseRecordSize(pointFormat) : 0;
         int recordLength = recordLengthOverride ?? (baseSize + extraBytesPerRecord);
 
@@ -734,13 +742,14 @@ internal static class SyntheticFixtures
             vlrBytes.Add([.. header, .. data]);
         }
 
-        uint pointDataOffset = (uint)(headerSize + vlrBytes.Sum(b => b.Length));
+        uint pointDataOffset = (uint)(writtenHeaderSize + vlrBytes.Sum(b => b.Length));
         double offsetX = offset?.X ?? (points.Count > 0 ? points.Min(p => p.X) : 0);
         double offsetY = offset?.Y ?? (points.Count > 0 ? points.Min(p => p.Y) : 0);
         double offsetZ = offset?.Z ?? (points.Count > 0 ? points.Min(p => p.Z) : 0);
 
-        byte[] headerBuf = new byte[headerSize];
+        byte[] headerBuf = new byte[writtenHeaderSize];
         "LASF"u8.CopyTo(headerBuf);
+        BinaryPrimitives.WriteUInt16LittleEndian(headerBuf.AsSpan(6, 2), globalEncoding);
         headerBuf[24] = 1;
         headerBuf[25] = (byte)versionMinor;
         Encoding.ASCII.GetBytes("PclIO synthetic").CopyTo(headerBuf, 26);
@@ -774,21 +783,35 @@ internal static class SyntheticFixtures
         BinaryPrimitives.WriteDoubleLittleEndian(headerBuf.AsSpan(211, 8), maxZ);
         BinaryPrimitives.WriteDoubleLittleEndian(headerBuf.AsSpan(219, 8), minZ);
 
+        bool legacy = pointFormat is >= 0 and <= 5;
+        // A declared length below the base size cannot hold the format; records are still written whole so that
+        // the file is otherwise valid and the open path rejects the declared length.
+        int writtenLength = Math.Max(recordLength, baseSize);
+
         if (is14)
         {
             ulong extended = extendedCountOverride ?? (ulong)points.Count;
             BinaryPrimitives.WriteUInt64LittleEndian(headerBuf.AsSpan(247, 8), extended);
             BinaryPrimitives.WriteUInt64LittleEndian(headerBuf.AsSpan(255, 8), extended);
+            if (evlrs is { Count: > 0 })
+            {
+                ulong evlrStart = pointDataOffset + ((ulong)points.Count * (ulong)writtenLength);
+                BinaryPrimitives.WriteUInt64LittleEndian(headerBuf.AsSpan(235, 8), evlrStart);
+                BinaryPrimitives.WriteUInt32LittleEndian(headerBuf.AsSpan(243, 4), (uint)evlrs.Count);
+            }
+        }
+
+        if (versionMinor >= 5)
+        {
+            BinaryPrimitives.WriteDoubleLittleEndian(headerBuf.AsSpan(375, 8), gpsTimeRange?.Max ?? 0);
+            BinaryPrimitives.WriteDoubleLittleEndian(headerBuf.AsSpan(383, 8), gpsTimeRange?.Min ?? 0);
+            BinaryPrimitives.WriteUInt16LittleEndian(headerBuf.AsSpan(391, 2), timeOffset);
         }
 
         using var ms = new MemoryStream();
         ms.Write(headerBuf);
         foreach (byte[] vlr in vlrBytes) ms.Write(vlr);
 
-        bool legacy = pointFormat is >= 0 and <= 5;
-        // A declared length below the base size cannot hold the format; records are still written whole so that
-        // the file is otherwise valid and the open path rejects the declared length.
-        int writtenLength = Math.Max(recordLength, baseSize);
         foreach (var p in points)
         {
             byte[] record = new byte[writtenLength];
@@ -823,6 +846,18 @@ internal static class SyntheticFixtures
             }
 
             ms.Write(record);
+        }
+
+        foreach (var (userId, recordId, data) in evlrs ?? [])
+        {
+            byte[] header = new byte[60];
+            byte[] userBytes = Encoding.ASCII.GetBytes(userId);
+            Array.Copy(userBytes, 0, header, 2, Math.Min(userBytes.Length, 16));
+            BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(18, 2), recordId);
+            BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(20, 8), (ulong)data.Length);
+            Encoding.ASCII.GetBytes("PclIO test").CopyTo(header, 28);
+            ms.Write(header);
+            ms.Write(data);
         }
 
         return ms.ToArray();
