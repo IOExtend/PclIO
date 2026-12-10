@@ -2848,6 +2848,17 @@ public sealed class FormatTests
         Assert.Equal("EPSG:3857", las14.CoordinateSystem);
     }
 
+    [Fact]
+    public void Las15_Leaves_The_Crs_Unknown_Without_Wkt()
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas(LasPoints, versionMinor: 5, pointFormat: 6,
+            legacyCountOverride: 0, globalEncoding: 0x10, vlrs: [SyntheticFixtures.LasEpsgVlr(3857)]);
+        using var doc = LasDocument.Open(dir.Write("no-wkt.las", bytes));
+
+        Assert.Null(doc.CoordinateSystem);
+    }
+
     [Theory]
     [InlineData(4)]
     [InlineData(5)]
@@ -2862,6 +2873,23 @@ public sealed class FormatTests
         Assert.Equal(wkt, doc.CoordinateSystem);
         // The records after the point data do not change what is read as points.
         Assert.Equal(LasPoints.Count, doc.Scans[0].ReadPoints(NoTransform).Count());
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void Las_Point_Records_End_Before_The_First_Extended_Record(int versionMinor)
+    {
+        const string wkt = "GEOGCS[\"synthetic\"]";
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas([new LasSamplePoint(1, 2, 3)],
+            versionMinor: versionMinor, pointFormat: 6, legacyCountOverride: 0, extendedCountOverride: 2,
+            globalEncoding: 0x10, evlrs: [SyntheticFixtures.LasWktVlr(wkt)]);
+        using var doc = LasDocument.Open(dir.Write("short-points.las", bytes));
+
+        Assert.Equal(wkt, doc.CoordinateSystem);
+        Assert.Equal(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints(NoTransform with { MaxPoints = 1 })).Position);
+        Assert.Throws<InvalidDataException>(() => doc.ReadAllPoints(NoTransform).ToArray());
     }
 
     [Fact]

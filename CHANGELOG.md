@@ -10,9 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Read ASPRS LAS 1.5 (R00, August 2025): point formats 6 to 10 with the 393-byte header; the GPS time encoding,
-  time offset and minimum and maximum GPS time of the header are reported in the metadata, and the WKT
-  coordinate system is preferred over a GeoTIFF key directory as 1.5 requires. Point formats 0 to 5, which 1.5 no
-  longer defines, are rejected with a clear message.
+  time offset and minimum and maximum GPS time of the header are reported in the metadata. The coordinate system
+  is read from WKT as 1.5 requires. Point formats 0 to 5, which 1.5 no longer defines, are rejected with a clear message.
 - Read the coordinate system WKT from the extended variable length records after the point data in LAS 1.4 and 1.5;
   an extended record area that does not fit the file is ignored and the points still read.
 

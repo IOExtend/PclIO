@@ -81,7 +81,7 @@ drop points that fail a plausibility rule (see the README), so a scan can yield 
 | FARO | The number of valid returns, which is counted on the first access by reading the distance data of the scan; `FaroScan.GridSize` is the size of the scan grid (rows times columns). For a folder scan the grid size is limited by the size of the data stream, and `FaroScan.RecordSize` is the size of one sample in bytes. |
 | PinPoint | A manifest with a scan position list: declared by the manifest, else derived from the data file, else 0 (not known). A manifest with a data object list: derived from the data file the object refers to, else 0 (not known); locations that share one file each report its full count. |
 | EdgeWise | A `.c3db` database node: the count the database declares. A `.c3ptx` file: computed by walking the cluster headers when the file is opened. |
-| LAS | The header count (the extended 1.4 count when it states one). It is not checked against the point data until the points are read; a truncated read fails then. |
+| LAS | The header count (the extended count in 1.4 and 1.5 when stated). Point reads stop at a valid extended record boundary and fail if the requested records are truncated. |
 | PCD | WIDTH times HEIGHT, validated against POINTS when the file is opened. Points with non-finite coordinates are skipped, so a read can yield fewer points. |
 | PLY | The vertex count the header declares. It is not checked against the vertex data until the vertices are read; a truncated read fails then. Vertices with non-finite coordinates are skipped, so a read can yield fewer points. |
 | PTS | The count declared by the header line, or counted by scanning lines for headerless files. Points with non-finite coordinates are skipped. |

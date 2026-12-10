@@ -151,16 +151,16 @@ public sealed class LasDocument : PclDocument
         var bounds = ReadBounds(header);
 
         var vlrs = ReadVlrs(fs, headerSize, pointDataOffset, vlrCount);
+        long? pointDataEnd = null;
         if (minor >= 4)
         {
             ulong evlrStart = Bytes.ReadUInt64LE(header.AsSpan(235, 8));
             uint evlrCount = Bytes.ReadUInt32LE(header.AsSpan(243, 4));
-            ReadEvlrs(fs, pointDataOffset, evlrStart, evlrCount, vlrs);
+            pointDataEnd = ReadEvlrs(fs, pointDataOffset, evlrStart, evlrCount, vlrs);
         }
 
-        // LAS 1.5 describes the coordinate system in WKT only, so a WKT record wins there; older versions keep
-        // the GeoTIFF key directory first.
-        string? coordinateSystem = FindCoordinateSystem(vlrs, preferWkt: minor >= 5);
+        // LAS 1.5 requires WKT. Older versions keep the GeoTIFF key directory first.
+        string? coordinateSystem = minor >= 5 ? FindWkt(vlrs) : FindEpsg(vlrs) ?? FindWkt(vlrs);
 
         var document = new LasDocument(path, fileLength, $"1.{minor}", pointFormat);
         if (coordinateSystem != null)
@@ -177,7 +177,7 @@ public sealed class LasDocument : PclDocument
         if (minor >= 5) AddTimeMetadata(document._metadata, header);
 
         string name = Path.GetFileNameWithoutExtension(path);
-        document._scans.Add(new LasScan("0", name, pointCount, bounds, path, pointDataOffset,
+        document._scans.Add(new LasScan("0", name, pointCount, bounds, path, pointDataOffset, pointDataEnd,
             pointFormat, recordLength, new PclVector3(scaleX, scaleY, scaleZ), new PclVector3(offsetX, offsetY, offsetZ)));
         return document;
     }
@@ -299,22 +299,22 @@ public sealed class LasDocument : PclDocument
         return vlrs;
     }
 
-    // Reads the coordinate system records among the extended variable length records after the point data and
-    // adds them to the list. These records are optional and a reader that ignores them still reads the points, so
-    // an area that does not fit the file ends the walk instead of failing the open.
-    private static void ReadEvlrs(FileStream fs, uint pointDataOffset, ulong start, uint count, List<Vlr> records)
+    // Adds the WKT records and returns the point data boundary once the first EVLR fits inside the file.
+    // A malformed optional record ends the walk without failing the open.
+    private static long? ReadEvlrs(FileStream fs, uint pointDataOffset, ulong start, uint count, List<Vlr> records)
     {
-        if (count == 0 || count > MaxVlrs) return;
+        if (count == 0 || count > MaxVlrs) return null;
         long fileLength = fs.Length;
-        if (start < pointDataOffset || start > (ulong)fileLength) return;
+        if (start < pointDataOffset || start > (ulong)fileLength) return null;
 
         long position = (long)start;
+        long? pointDataEnd = null;
         long keptBytes = records.Sum(r => (long)r.Data.Length);
         byte[] header = new byte[EvlrHeaderSize];
 
         for (uint i = 0; i < count; i++)
         {
-            if (position > fileLength - EvlrHeaderSize) return;
+            if (position > fileLength - EvlrHeaderSize) break;
             fs.Position = position;
             fs.ReadExactly(header);
             position += EvlrHeaderSize;
@@ -322,7 +322,8 @@ public sealed class LasDocument : PclDocument
             string userId = ReadFixedAscii(header.AsSpan(2, 16));
             int recordId = Bytes.ReadUInt16LE(header.AsSpan(18, 2));
             ulong dataLength = Bytes.ReadUInt64LE(header.AsSpan(20, 8));
-            if (dataLength > (ulong)(fileLength - position)) return;
+            if (dataLength > (ulong)(fileLength - position)) break;
+            pointDataEnd ??= (long)start;
 
             if (userId.Equals("LASF_Projection", StringComparison.Ordinal) && recordId == 2112 &&
                 dataLength <= MaxVlrDataBytes && keptBytes + (long)dataLength <= MaxVlrTotalBytes)
@@ -335,15 +336,8 @@ public sealed class LasDocument : PclDocument
 
             position += (long)dataLength;
         }
-    }
 
-    // The coordinate system of the file: an EPSG code from a GeoTIFF key directory when it names one, else the
-    // OGC WKT when a WKT record holds one; with preferWkt the WKT is looked for first. Anything else leaves the
-    // coordinate system unknown.
-    private static string? FindCoordinateSystem(List<Vlr> vlrs, bool preferWkt)
-    {
-        if (preferWkt) return FindWkt(vlrs) ?? FindEpsg(vlrs);
-        return FindEpsg(vlrs) ?? FindWkt(vlrs);
+        return pointDataEnd;
     }
 
     private static string? FindEpsg(List<Vlr> vlrs)
@@ -432,13 +426,14 @@ public sealed class LasScan : PclScan
     public override bool HasNormals => false;
 
     private readonly long _pointDataOffset;
+    private readonly long? _pointDataEnd;
     private readonly int _pointFormat;
     private readonly int _recordLength;
     private readonly PclVector3 _scale;
     private readonly PclVector3 _offset;
 
     internal LasScan(string id, string name, long pointCount, PclBounds bounds, string filePath,
-        uint pointDataOffset, int pointFormat, int recordLength, PclVector3 scale, PclVector3 offset)
+        uint pointDataOffset, long? pointDataEnd, int pointFormat, int recordLength, PclVector3 scale, PclVector3 offset)
     {
         Id = id;
         Name = name;
@@ -446,6 +441,7 @@ public sealed class LasScan : PclScan
         Bounds = bounds;
         FilePath = filePath;
         _pointDataOffset = pointDataOffset;
+        _pointDataEnd = pointDataEnd;
         _pointFormat = pointFormat;
         _recordLength = recordLength;
         _scale = scale;
@@ -475,7 +471,7 @@ public sealed class LasScan : PclScan
         bool colored = HasColors;
 
         using var fs = File.OpenRead(FilePath);
-        long fileLength = fs.Length;
+        long pointDataEnd = Math.Min(fs.Length, _pointDataEnd ?? long.MaxValue);
 
         int recordsPerChunk = Math.Max(1, MaxChunkBytes / _recordLength);
         byte[] chunk = new byte[recordsPerChunk * _recordLength];
@@ -485,7 +481,7 @@ public sealed class LasScan : PclScan
         {
             int want = (int)Math.Min(recordsPerChunk, targetCount - start);
             long byteOffset = _pointDataOffset + (start * (long)_recordLength);
-            if (byteOffset < 0 || want > (fileLength - byteOffset) / _recordLength)
+            if (byteOffset < 0 || want > (pointDataEnd - byteOffset) / _recordLength)
                 throw FormatError.Truncated("point records");
 
             fs.Position = byteOffset;
