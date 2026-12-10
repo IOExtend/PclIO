@@ -194,7 +194,10 @@ public sealed class EdgeWiseScan : PclScan
     /// whose default keeps the long-standing assumption of the reader (32768 units = 0.128 m). Only positions are returned.
     /// </remarks>
     /// <exception cref="InvalidDataException">The cluster file is truncated or malformed.</exception>
-    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
 

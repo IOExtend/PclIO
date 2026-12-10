@@ -24,6 +24,40 @@ public sealed record PclReadOptions
         }
     }
 
+    /// <summary>Inclusive crop box in the coordinate system selected by <see cref="ApplyTransform"/>.
+    /// Null disables cropping; an empty box matches no points.</summary>
+    public PclBounds? Bounds { get; init; }
+
+    /// <summary>Only points with this classification code are returned. Null disables the filter.
+    /// Points without classification do not match an explicit code.</summary>
+    public byte? Classification { get; init; }
+
+    private bool HasPointFilter => Bounds.HasValue || Classification.HasValue;
+
+    // Preserve the existing fast path and reader-specific decimation. For filtered reads the raw
+    // limit must be removed: rejected points must not consume the caller's output budget.
+    internal static IEnumerable<PclPoint> ReadFiltered(
+        PclReadOptions? options, Func<PclReadOptions, IEnumerable<PclPoint>> read)
+    {
+        options ??= Default;
+        return options.HasPointFilter ? Filter(options, read) : read(options);
+    }
+
+    private static IEnumerable<PclPoint> Filter(
+        PclReadOptions options, Func<PclReadOptions, IEnumerable<PclPoint>> read)
+    {
+        if (options.MaxPoints == 0 || options.Bounds is { IsEmpty: true }) yield break;
+        long count = 0;
+        var rawOptions = options with { MaxPoints = null, Bounds = null, Classification = null };
+        foreach (var point in read(rawOptions))
+        {
+            if (options.Bounds is { } bounds && !bounds.Contains(point.Position)) continue;
+            if (options.Classification is { } code && point.Classification != code) continue;
+            yield return point with { Index = (ulong)count++ };
+            if (count == options.MaxPoints) yield break;
+        }
+    }
+
     private readonly double? _maxCoordinateMagnitude = 5000.0;
 
     /// <summary>
@@ -62,7 +96,7 @@ public sealed record PclReadOptions
 
     /// <summary>
     /// Whether to apply each scan's <see cref="PclScan.Transform"/> to point positions: scale and translation,
-    /// or the 4x4 matrix when the format supplies one. Rotation values are not applied.
+    /// or the 4x4 matrix when the format supplies one. Rotation is applied when encoded in the matrix.
     /// </summary>
     public bool ApplyTransform { get; init; } = true;
 

@@ -331,7 +331,10 @@ public sealed class RcpScan : PclScan
     /// it is applied to the points instead of the transform of the scan file; when the project states no transform, the
     /// transform of the scan file is used. Yields nothing when the file was not found (the document records a warning).
     /// </summary>
-    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
         if (RcsFilePath == null) yield break;

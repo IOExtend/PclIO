@@ -192,8 +192,8 @@ The command line writes the same scene: `pclio export site.e57 site.scene.json`.
 ```text
 pclio info <file> [--json]
 pclio scans <file> [--json]
-pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--format <xyz|pts|json>] [--no-transform]
-pclio export <input> <output> [--format <las|xyz|pts|json|scene>] [--limit <n>] [--step <s>] [--no-transform] [--force]
+pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform]
+pclio export <input> <output> [--format <las|xyz|pts|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--force]
 pclio <input> [--json]               same as 'info'
 pclio <input> <output> [options]     same as 'export'
 ```
@@ -257,6 +257,8 @@ See the [public API](docs/public-api.md) for the supported surface and [dependen
 - The decoders other than E57 cover only the file layouts they were written for. Files written by other software versions can be rejected.
 - Readers limit the sizes and counts that a file declares; the numbers are listed under Limits. A file that exceeds a limit is rejected, with the exceptions described there. Some readers drop points that fail a plausibility rule; see Data filters.
 - `SubsampleStep` is applied inside each format's internal blocks, so the spacing is approximate. `MaxPoints` limits one read call.
+- `Bounds` crops to an inclusive box in the returned coordinate system (`ApplyTransform` selects local versus placed points). `Classification` selects one byte class code; points with no class are excluded. With either filter, the limit counts matching points after the existing subsampling, and output indices are consecutive. Readers stream and discard decoded non-matches; these general filters do not prune nodes or blocks. The separate COPC and EPT node queries can restrict node reads.
+- CLI example: `pclio points scan.las --bounds 0,0,0,10,10,10 --class 2 --limit 100`. Filters also work with LAS, XYZ and PTS export; JSON metadata and scene exports reject them rather than silently ignore them.
 - `Blocks` selects the blocks of a scan in file order and is honoured only by the Leica reader; other readers read the whole scan and ignore it. `MaxDegreeOfParallelism` above 1 decodes the selected Leica blocks in parallel and still yields the points in file order; other readers read sequentially and ignore it. Sequential Leica decoding holds one block at a time, while the parallel read holds the decoded points of the selected blocks. The default is 1: sequential streaming.
 - A scan transform is scale and translation, or a 4x4 matrix when the format gives one. Rotation values of a `PclTransform` are stored for information and are not applied by `TransformPoint`.
 - LAS and PTS export read the source twice (the header needs the count), so the source must be re-enumerable; memory does not depend on the number of points. A point without intensity is written with full intensity and a point without colour as white, because these formats have no "missing" value. LAS stores coordinates with the configured scale (1 mm by default), so the extent of each axis must fit 32-bit integers at that scale; the default offset is the minimum of the data.

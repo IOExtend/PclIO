@@ -241,7 +241,10 @@ public sealed class RcsScan : PclScan
     public override bool HasIntensities => _document.HasIntensityData;
 
     /// <summary>Streams the stored points in leaf order after validating the section and leaf ranges.</summary>
-    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         if (!CanReadPoints)
             throw FormatError.Unsupported($"RCS container version {_document.MajorVersion}.{_document.MinorVersion}; point decoding supports 3.2.");

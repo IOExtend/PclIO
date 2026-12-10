@@ -76,12 +76,15 @@ public abstract class PclDocument : IDisposable
 
     /// <summary>
     /// Streams the points of all scans in order. <see cref="PclReadOptions.MaxPoints"/> limits the total
-    /// across all scans.
+    /// across all scans. When a bounds or classification filter is set, the limit counts matches and
+    /// their indices are consecutive across scans.
     /// </summary>
     /// <param name="options">Read options, or null for <see cref="PclReadOptions.Default"/>.</param>
-    public virtual IEnumerable<PclPoint> ReadAllPoints(PclReadOptions? options = null)
+    public virtual IEnumerable<PclPoint> ReadAllPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadAllPointsCore);
+
+    private IEnumerable<PclPoint> ReadAllPointsCore(PclReadOptions options)
     {
-        options ??= PclReadOptions.Default;
         if (options.MaxPoints == 0) yield break;
 
         long yielded = 0;

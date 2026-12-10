@@ -54,7 +54,10 @@ public sealed class LazScan : PclScan
     }
 
     /// <summary>Streams the points decompressed from the LAZ chunks.</summary>
-    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
         long targetCount = options.MaxPoints ?? PointCount;

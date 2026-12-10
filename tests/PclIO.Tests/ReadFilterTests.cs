@@ -1,0 +1,147 @@
+using PclIO.CommandLine;
+using PclIO.Formats.Copc;
+using PclIO.Formats.Ept;
+using Xunit;
+
+namespace PclIO.Tests;
+
+public sealed class ReadFilterTests
+{
+    [Fact]
+    public void Document_Filters_Before_Limit_When_Scan_Does_Not_Apply_Options()
+    {
+        using var doc = FakeDocument.Of(
+            new PclPoint(new(0, 0, 0), Classification: 2),
+            new PclPoint(new(10, 0, 0), Classification: 1),
+            new PclPoint(new(10, 0, 0), Classification: 2, Index: 42));
+        var options = new PclReadOptions
+        {
+            Bounds = new(new(10, 0, 0), new(10, 0, 0)),
+            Classification = 2,
+            MaxPoints = 1
+        };
+
+        var point = Assert.Single(doc.ReadAllPoints(options));
+        Assert.Equal(10, point.X);
+        Assert.Equal((byte)2, point.Classification);
+        Assert.Equal(0UL, point.Index);
+    }
+
+    [Fact]
+    public void Las_Crop_And_Class_Apply_Before_Limit()
+    {
+        using var dir = new TempDirectory();
+        var path = dir.Write("filter.las", SyntheticFixtures.CreateSyntheticLas(
+            [new(0, 0, 0, Classification: 2), new(10, 20, 30, Classification: 5),
+             new(11, 21, 31, Classification: 2), new(12, 22, 32, Classification: 2)]));
+        using var doc = PclFile.Open(path);
+        var options = new PclReadOptions
+        {
+            Bounds = new(new(10, 20, 30), new(12, 22, 32)),
+            Classification = 2,
+            MaxPoints = 1
+        };
+        var point = Assert.Single(doc.Scans[0].ReadPoints(options));
+        Assert.Equal(new PclVector3(11, 21, 31), point.Position);
+        Assert.Equal(0UL, point.Index);
+        var all = doc.ReadAllPoints(options with { MaxPoints = null }).ToArray();
+        Assert.Equal(new ulong[] { 0, 1 }, all.Select(p => p.Index));
+        Assert.Equal(12, all[1].X);
+        Assert.Equal(4, doc.ReadAllPoints().Count());
+        Assert.Empty(doc.ReadAllPoints(options with { MaxPoints = 0 }));
+        Assert.Empty(doc.ReadAllPoints(options with { Bounds = PclBounds.Empty }));
+    }
+
+    [Fact]
+    public void E57_Bounds_Follow_Rotated_Translated_Pose()
+    {
+        using var dir = new TempDirectory();
+        var pose = E57Spec.DefaultPose.Replace(">1</w>", ">0.7071067811865476</w>")
+            .Replace(">0</z></rotation>", ">0.7071067811865476</z></rotation>");
+        var path = dir.Write("pose.e57", new E57Spec
+        {
+            PoseXml = pose,
+            Points = [new(0, 0, 0, 1, 2, 3, 4), new(2, 0, 0, 5, 6, 7, 8)]
+        }.Build());
+        using var doc = PclFile.Open(path);
+        var options = new PclReadOptions { Bounds = new(new(1.49, 4.49, 3.49), new(1.51, 4.51, 3.51)), MaxPoints = 1 };
+        var point = Assert.Single(doc.ReadAllPoints(options));
+        Assert.Equal(4.5, point.Y, 6);
+        Assert.Empty(doc.ReadAllPoints(options with { ApplyTransform = false }));
+        Assert.Single(doc.ReadAllPoints(options with { ApplyTransform = false, Bounds = new(new(2, 0, 0), new(2, 0, 0)) }));
+        Assert.Empty(doc.ReadAllPoints(options with { Classification = 2 }));
+    }
+
+    [Fact]
+    public void MultiScan_Crop_Respects_Global_Limit_And_Index()
+    {
+        using var dir = new TempDirectory();
+        double[] matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        PtxSampleScan Scan(PtxSamplePoint[] points) =>
+            new(points.Length, 1, new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(0, 0, 1), matrix, points, 4);
+        var path = dir.Write("multi.ptx", SyntheticFixtures.CreateSyntheticMultiScanPtx(
+            [Scan([new(1, 1, 1), new(10, 10, 10)]), Scan([new(2, 2, 2), new(11, 11, 11), new(12, 12, 12)])]));
+        using var doc = PclFile.Open(path);
+        var points = doc.ReadAllPoints(new PclReadOptions { Bounds = new(new(10, 10, 10), new(12, 12, 12)), MaxPoints = 2 }).ToArray();
+        Assert.Equal(new double[] { 10, 11 }, points.Select(p => p.X));
+        Assert.Equal(new ulong[] { 0, 1 }, points.Select(p => p.Index));
+    }
+
+    [Fact]
+    public void Rcp_Filters_After_Project_Transform_Not_Child_Scan_Transform()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("site.rcp", SyntheticFixtures.CreateSyntheticRcpZip());
+        dir.Write(Path.Combine("site Support", "scan1.rcs"), SyntheticFixtures.CreateSyntheticRcsWithPoints(
+            [new(100, 200, 300, 128, 10, 20, 30), new(1000, 2000, 3000, 128, 10, 20, 30)], (0, 0, 0)));
+        using var doc = PclFile.Open(path);
+        var options = new PclReadOptions { Bounds = new(new(11.49, 22.49, 7.99), new(11.51, 22.51, 8.01)), MaxPoints = 1 };
+        Assert.Equal(11.5, Assert.Single(doc.ReadAllPoints(options)).X, 6);
+        Assert.Empty(doc.ReadAllPoints(options with { ApplyTransform = false }));
+    }
+
+    [Fact]
+    public void Copc_Explicit_Node_Query_Also_Respects_Filters()
+    {
+        using var dir = new TempDirectory();
+        using var doc = CopcDocument.Open(dir.Write("test.copc.laz", SyntheticFixtures.CreateSyntheticCopc(classification: 2)));
+        var options = new PclReadOptions { Classification = 2, Bounds = new(new(9, 19, 29), new(11, 21, 31)), MaxPoints = 1 };
+        Assert.Single(doc.ReadPoints(doc.Nodes[0], options));
+        Assert.Empty(doc.ReadPoints(doc.Nodes[0], options with { Classification = 5 }));
+        Assert.Empty(doc.ReadPoints(doc.Nodes[0], options with { Bounds = new(new(0, 0, 0), new(1, 1, 1)) }));
+    }
+
+    [Fact]
+    public void Ept_Explicit_Node_Query_Filters_Before_Limit()
+    {
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, extension) = SyntheticFixtures.CreateSyntheticEpt(
+            [new(10, 10, 10, Classification: 1), new(20, 20, 20, Classification: 2)], dataType: "binary");
+        string path = dir.WriteText("ept.json", manifest);
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{extension}", data);
+        using var doc = EptDocument.Open(path);
+        var options = new PclReadOptions { Classification = 2, MaxPoints = 1 };
+        Assert.Equal(20, Assert.Single(doc.ReadPoints(doc.Nodes[0], options)).X, 6);
+    }
+
+    [Fact]
+    public void Cli_Crop_Before_Limit_And_Reject_Invalid_Bounds()
+    {
+        using var dir = new TempDirectory();
+        var path = dir.Write("filter.las", SyntheticFixtures.CreateSyntheticLas(
+            [new(0, 0, 0, Classification: 2), new(10, 20, 30, Classification: 2)]));
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int exit = Program.Run(["points", path, "--bounds", "10,20,30,10,20,30", "--class", "2", "--limit", "1", "--format", "json"], stdout, stderr);
+        Assert.Equal(Program.ExitOk, exit);
+        using var point = System.Text.Json.JsonDocument.Parse(stdout.ToString());
+        Assert.Equal(10, point.RootElement.GetProperty("x").GetDouble());
+        Assert.NotEqual(Program.ExitOk, Program.Run(["points", path, "--bounds", "10,0,0,0,0,0"], new StringWriter(), new StringWriter()));
+        string output = Path.Combine(Path.GetDirectoryName(path)!, "cropped.las");
+        Assert.Equal(Program.ExitOk, Program.Run(["export", path, output, "--bounds", "10,20,30,10,20,30", "--class", "2", "--limit", "1"], new StringWriter(), new StringWriter()));
+        using var exported = PclFile.Open(output);
+        Assert.Equal(10, Assert.Single(exported.ReadAllPoints()).X);
+        Assert.NotEqual(Program.ExitOk, Program.Run(["export", path, output + ".json", "--class", "2"], new StringWriter(), new StringWriter()));
+    }
+}

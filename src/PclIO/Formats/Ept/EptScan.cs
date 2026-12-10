@@ -64,7 +64,10 @@ public sealed class EptScan : PclScan
     }
 
     /// <summary>Streams points from the specified octree nodes.</summary>
-    internal IEnumerable<PclPoint> ReadPointsFromNodes(IEnumerable<EptNode> nodes, PclReadOptions? options = null)
+    internal IEnumerable<PclPoint> ReadPointsFromNodes(IEnumerable<EptNode> nodes, PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, raw => ReadPointsFromNodesCore(nodes, raw));
+
+    private IEnumerable<PclPoint> ReadPointsFromNodesCore(IEnumerable<EptNode> nodes, PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
         long targetCount = options.MaxPoints ?? PointCount;

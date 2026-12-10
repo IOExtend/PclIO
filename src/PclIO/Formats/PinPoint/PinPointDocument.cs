@@ -487,7 +487,10 @@ public sealed class PinPointScan : PclScan
     /// <exception cref="InvalidDataException">The point data file is damaged.</exception>
     /// <exception cref="NotSupportedException">The point data file has no recognised channel layout, or uses a feature of the
     /// sectioned layout that is not supported.</exception>
-    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+    public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
         if (BinFilePath == null) yield break;

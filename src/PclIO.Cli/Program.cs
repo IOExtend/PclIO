@@ -56,8 +56,8 @@ public static class Program
         Usage:
           pclio info <file> [--json]
           pclio scans <file> [--json]
-          pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--format <xyz|pts|json>] [--no-transform]
-          pclio export <input> <output> [--format <las|xyz|pts|json|scene>] [--limit <n>] [--step <s>] [--no-transform] [--force]
+          pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform]
+          pclio export <input> <output> [--format <las|xyz|pts|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--force]
           pclio <input> [--json]               same as 'info'
           pclio <input> <output> [options]     same as 'export'
           pclio --help | -h
@@ -115,6 +115,9 @@ public static class Program
           --scan <id>       points only: read one scan by 0-based index, id or name (default: all scans)
           --limit <n>       Maximum number of points, an integer >= 1 (points: default 1000; export: default all)
           --step <s>        Subsampling step, an integer >= 1 (default 1)
+          --bounds <box>    Inclusive minX,minY,minZ,maxX,maxY,maxZ in output coordinates
+          --class <n>       Classification code 0-255 (unclassified points do not match)
+                            Filters: points and LAS/XYZ/PTS export; not JSON/scene export
           --no-transform    Return coordinates as stored, without the scan transform
           --force           export only: replace an existing output file
           --json            info and scans: print JSON
@@ -370,7 +373,7 @@ public static class Program
 
     private static int RunPoints(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        var parsed = Parse("points", args, ["--scan", "--limit", "--step", "--format"], ["--no-transform"]);
+        var parsed = Parse("points", args, ["--scan", "--limit", "--step", "--format", "--bounds", "--class"], ["--no-transform"]);
         ExpectPositionals("points", parsed, 1, "<file>");
         string format = ParseFormat(parsed, PointsFormats) ?? "xyz";
         var options = BuildOptions(parsed, DefaultPointsLimit);
@@ -419,12 +422,15 @@ public static class Program
 
     private static int RunExport(string command, string[] args, TextWriter stdout, TextWriter stderr)
     {
-        var parsed = Parse(command, args, ["--format", "--limit", "--step"], ["--no-transform", "--force"]);
+        var parsed = Parse(command, args, ["--format", "--limit", "--step", "--bounds", "--class"], ["--no-transform", "--force"]);
         ExpectPositionals(command, parsed, 2, "<input> <output>");
 
         string outputArg = parsed.Positionals[1];
         string format = ParseFormat(parsed, ExportFormats) ?? FormatFromExtension(outputArg);
         var options = BuildOptions(parsed, defaultLimit: null);
+
+        if (format is "json" or "scene" && (options.Bounds.HasValue || options.Classification.HasValue))
+            throw Usage("--bounds and --class are not supported with --format json or scene");
 
         if (format == "json")
         {
@@ -633,7 +639,32 @@ public static class Program
         MaxPoints = ParseCount(parsed, "--limit", long.MaxValue) ?? defaultLimit,
         SubsampleStep = (int)(ParseCount(parsed, "--step", int.MaxValue) ?? 1),
         ApplyTransform = !parsed.Flags.Contains("--no-transform"),
+        Bounds = ParseBounds(parsed),
+        Classification = ParseClass(parsed),
     };
+
+    private static PclBounds? ParseBounds(ParsedArgs parsed)
+    {
+        if (!parsed.Values.TryGetValue("--bounds", out string? text)) return null;
+        var fields = text.Split(',');
+        var values = new double[6];
+        if (fields.Length != 6)
+            throw Usage("--bounds expects minX,minY,minZ,maxX,maxY,maxZ");
+        for (int i = 0; i < values.Length; i++)
+            if (!double.TryParse(fields[i], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]) || !double.IsFinite(values[i]))
+                throw Usage("--bounds coordinates must be finite numbers");
+        var box = new PclBounds(new(values[0], values[1], values[2]), new(values[3], values[4], values[5]));
+        if (box.IsEmpty) throw Usage("--bounds minima must not exceed maxima");
+        return box;
+    }
+
+    private static byte? ParseClass(ParsedArgs parsed)
+    {
+        if (!parsed.Values.TryGetValue("--class", out string? text)) return null;
+        if (!byte.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out byte value))
+            throw Usage("--class expects an integer from 0 to 255");
+        return value;
+    }
 
     private static long? ParseCount(ParsedArgs parsed, string option, long max)
     {
