@@ -8,11 +8,11 @@ title: PclIO
   <img src="images/pclio-logo.png" alt="PclIO" width="128">
 </p>
 
-PclIO is a .NET library and command line tool that reads point cloud files from several scanner and project formats and exports the points to LAS, XYZ, PTS and JSON, without the software that wrote the files.
+PclIO is a .NET library and command line tool that reads point cloud files from several scanner and project formats and exports the points to LAS, XYZ, PTS, PLY and JSON, without the software that wrote the files.
 
 - Detects the format of a file or folder from its content, extension or layout.
 - Opens a file as a document with its scans, bounds, transforms, metadata and warnings, and streams the points with a point limit, a subsampling step and an optional scan transform.
-- Exports to ASPRS LAS 1.2 (point format 2), ASCII XYZ, ASCII PTS and JSON.
+- Exports to ASPRS LAS 1.2 (point format 2), ASCII XYZ, ASCII PTS, PLY and JSON.
 - Converts a document into an IOScene scene for viewers and coordination tools (`PclIO.Scene`).
 - Ships the command line tool `pclio` with `info`, `scans`, `points` and `export`.
 
