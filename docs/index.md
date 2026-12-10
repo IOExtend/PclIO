@@ -21,6 +21,7 @@ The library targets .NET 8 and .NET 10, is managed code with no dependencies on 
 ## Where to go next
 
 - [Getting started](getting-started.md): install the tool or the package, the supported formats, exit codes and a first export.
+- [Format support](format-support.md): detected kinds, channels, placement and reader limitations.
 - [Public API](public-api.md): the supported surface of the library.
 - [Scene adapter](scene.md): a point cloud as an IOScene scene, its diagnostics and limits.
 - [Dependencies](dependencies.md): packages and build settings.

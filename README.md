@@ -40,6 +40,8 @@ The library targets .NET 8 and .NET 10. It is managed code with no dependencies 
 
 ## Supported formats
 
+See the [format support matrix](docs/format-support.md) for channels, placement and reader limitations at a glance.
+
 | Format | Extensions | Support level |
 | --- | --- | --- |
 | ASTM E57 | `.e57` | Points decoded for a defined subset: uncompressed bit-packed streams with single or double precision Cartesian coordinates or scaled-integer coordinates (raw value times scale plus offset), or spherical range, azimuth and elevation converted to Cartesian points, with 8-bit colour and 8-bit intensity, or colour with a wider Integer range from zero and intensity as a wider Integer, a Float or a scaled integer. Pose translation and rotation are applied. Only plain bit-packing is decoded: a scan whose codecs vector names another codec lists normally and fails when its points are read, and the message names it. Per-point validity flags skip invalid points and clear invalid channels when their streams hold one flag byte per record; other shapes are not interpreted. Registered image blobs can be read explicitly through the format API. Page checksums are verified. |
