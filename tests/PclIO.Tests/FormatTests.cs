@@ -2718,13 +2718,169 @@ public sealed class FormatTests
     {
         using var dir = new TempDirectory();
         byte[] bytes = SyntheticFixtures.CreateSyntheticLas(LasPoints, versionMinor: 2);
-        bytes[25] = 5;
+        bytes[25] = 6;
 
         Assert.Throws<NotSupportedException>(() => LasDocument.Open(dir.Write("future.las", bytes)));
 
         byte[] major = SyntheticFixtures.CreateSyntheticLas(LasPoints);
         major[24] = 2;
         Assert.Throws<NotSupportedException>(() => LasDocument.Open(dir.Write("major.las", major)));
+    }
+
+    [Theory]
+    [InlineData(6, false)]
+    [InlineData(7, true)]
+    [InlineData(8, true)]
+    [InlineData(9, false)]
+    [InlineData(10, true)]
+    public void Las15_Point_Formats_Six_To_Ten_Are_Read(int pointFormat, bool colored)
+    {
+        var points = new[]
+        {
+            new LasSamplePoint(1, 2, 3, 0.5f, new PclColor(10, 20, 30), 7),
+            new LasSamplePoint(-4.5, 5.25, 6.125, 0.25f, new PclColor(40, 50, 60), 2),
+        };
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas(points, versionMinor: 5, pointFormat: pointFormat,
+            legacyCountOverride: 0);
+        using var doc = LasDocument.Open(dir.Write("sample.las", bytes));
+
+        Assert.Equal("1.5", doc.Version);
+        Assert.Equal(pointFormat, doc.PointFormat);
+        var scan = Assert.Single(doc.Scans);
+        // 1.5 leaves the legacy count at zero for these formats, so the extended count decides.
+        Assert.Equal(2, scan.PointCount);
+        Assert.Equal(colored, scan.HasColors);
+
+        var read = scan.ReadPoints(NoTransform).ToList();
+        Assert.Equal(2, read.Count);
+        AssertNear(new PclVector3(1, 2, 3), read[0].Position);
+        AssertNear(new PclVector3(-4.5, 5.25, 6.125), read[1].Position);
+        Assert.Equal((byte)7, read[0].Classification);
+        Assert.Equal((byte)2, read[1].Classification);
+        Assert.Equal(colored ? new PclColor(40, 50, 60) : null, read[1].Color);
+    }
+
+    [Fact]
+    public void Las15_Reports_The_Gps_Time_Encoding_Offset_And_Range()
+    {
+        using var dir = new TempDirectory();
+        // Bit 0 (GPS time type) and bit 6 (time offset flag) together select offset GPS time; bit 4 marks WKT.
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas(LasPoints, versionMinor: 5, pointFormat: 6,
+            globalEncoding: 0x51, gpsTimeRange: (12.5, 3600.25), timeOffset: 1400);
+        using var doc = LasDocument.Open(dir.Write("sample.las", bytes));
+
+        Assert.Equal("Offset GPS time", doc.Metadata["GpsTimeEncoding"]);
+        Assert.Equal("1400", doc.Metadata["TimeOffset"]);
+        Assert.Equal("12.5", doc.Metadata["MinGpsTime"]);
+        Assert.Equal("3600.25", doc.Metadata["MaxGpsTime"]);
+    }
+
+    [Theory]
+    [InlineData((ushort)0x00, "GPS week time")]
+    [InlineData((ushort)0x11, "Adjusted standard GPS time")]
+    [InlineData((ushort)0x40, null)]
+    public void Las15_Gps_Time_Encoding_Follows_The_Global_Encoding_Bits(ushort globalEncoding, string? expected)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas(LasPoints, versionMinor: 5, pointFormat: 6,
+            globalEncoding: globalEncoding, timeOffset: 1000);
+        using var doc = LasDocument.Open(dir.Write("sample.las", bytes));
+
+        // The time offset flag without the GPS time type bit is invalid, so no encoding is stated for it, and the
+        // offset is reported only when the file uses offset GPS time.
+        Assert.Equal(expected, doc.Metadata.TryGetValue("GpsTimeEncoding", out string? encoding) ? encoding : null);
+        Assert.False(doc.Metadata.ContainsKey("TimeOffset"));
+        // Zero in both time fields means the writer stated no range.
+        Assert.False(doc.Metadata.ContainsKey("MinGpsTime"));
+        Assert.False(doc.Metadata.ContainsKey("MaxGpsTime"));
+    }
+
+    [Fact]
+    public void Las14_Reports_No_Gps_Time_Fields()
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas(LasPoints, versionMinor: 4, pointFormat: 6, globalEncoding: 0x11);
+        using var doc = LasDocument.Open(dir.Write("sample.las", bytes));
+
+        Assert.False(doc.Metadata.ContainsKey("GpsTimeEncoding"));
+        Assert.False(doc.Metadata.ContainsKey("MinGpsTime"));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void Las15_Legacy_Point_Formats_Are_Rejected(int pointFormat)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas(LasPoints, versionMinor: 5, pointFormat: pointFormat);
+
+        var error = Assert.Throws<NotSupportedException>(() => LasDocument.Open(dir.Write("sample.las", bytes)));
+        Assert.Contains("6 to 10", error.Message);
+    }
+
+    [Fact]
+    public void Las15_Header_Smaller_Than_Its_Size_Is_Rejected()
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas(LasPoints, versionMinor: 5, pointFormat: 6, headerSizeOverride: 375);
+
+        Assert.Throws<InvalidDataException>(() => LasDocument.Open(dir.Write("sample.las", bytes)));
+    }
+
+    [Fact]
+    public void Las15_Prefers_The_Wkt_Record_And_Las14_Keeps_The_Epsg_Code()
+    {
+        const string wkt = "PROJCS[\"synthetic\"]";
+        var records = new[] { SyntheticFixtures.LasEpsgVlr(3857), SyntheticFixtures.LasWktVlr(wkt) };
+        using var dir = new TempDirectory();
+
+        using var las15 = LasDocument.Open(dir.Write("v15.las",
+            SyntheticFixtures.CreateSyntheticLas(LasPoints, versionMinor: 5, pointFormat: 6, vlrs: records)));
+        Assert.Equal(wkt, las15.CoordinateSystem);
+
+        using var las14 = LasDocument.Open(dir.Write("v14.las",
+            SyntheticFixtures.CreateSyntheticLas(LasPoints, versionMinor: 4, pointFormat: 6, vlrs: records)));
+        Assert.Equal("EPSG:3857", las14.CoordinateSystem);
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void Las_Reads_The_Wkt_From_An_Extended_Record(int versionMinor)
+    {
+        const string wkt = "GEOGCS[\"synthetic\"]";
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas(LasPoints, versionMinor: versionMinor, pointFormat: 6,
+            evlrs: [("PclIO", 1, new byte[10]), SyntheticFixtures.LasWktVlr(wkt)]);
+        using var doc = LasDocument.Open(dir.Write("sample.las", bytes));
+
+        Assert.Equal(wkt, doc.CoordinateSystem);
+        // The records after the point data do not change what is read as points.
+        Assert.Equal(LasPoints.Count, doc.Scans[0].ReadPoints(NoTransform).Count());
+    }
+
+    [Fact]
+    public void Las_Extended_Records_Outside_The_File_Are_Ignored()
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas(LasPoints, versionMinor: 4, pointFormat: 6,
+            evlrs: [SyntheticFixtures.LasWktVlr("GEOGCS[\"synthetic\"]")]);
+        // The declared record length runs past the end of the file.
+        long evlrStart = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(235, 8));
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan((int)evlrStart + 20, 8), ulong.MaxValue);
+        using var doc = LasDocument.Open(dir.Write("long.las", bytes));
+        Assert.Null(doc.CoordinateSystem);
+        Assert.Equal(LasPoints.Count, doc.Scans[0].ReadPoints(NoTransform).Count());
+
+        // A start past the end of the file is ignored as well.
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(235, 8), (ulong)bytes.Length + 100);
+        using var far = LasDocument.Open(dir.Write("far.las", bytes));
+        Assert.Null(far.CoordinateSystem);
     }
 
     [Theory]

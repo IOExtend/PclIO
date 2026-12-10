@@ -92,7 +92,7 @@ reading), `NotSupportedException` (unrecognised format or unsupported feature) o
 | FARO scan | `.fls`, or a FARO scan folder | Experimental. Single-file distance mode 26 reconstructs both halves of the scan grid. A folder scan is read with an assumed layout and carries a warning. |
 | PinPoint project | `.srf`, `.smf`, or a folder with `ScanProject.json` or `.smf`/`.srf` files | Experimental; manifest plus point data files in one of two layouts (named channels, or sections with Snappy-compressed channels); a data file in neither layout is not read. |
 | EdgeWise | `.c3db`, `.c3ptx` | Experimental; positions only, with a coordinate scale that is an assumption of the reader. |
-| LAS | `.las` | Versions 1.0 to 1.4 with point formats 0 to 10; positions, intensity, classification and RGB for the colour formats. |
+| LAS | `.las` | Versions 1.0 to 1.5 with point formats 0 to 10 (6 to 10 in 1.5); positions, intensity, classification and RGB for the colour formats. |
 | PCD | `.pcd` | ASCII, binary and binary compressed (LZF) data; positions, colour, intensity and normals from the declared fields. |
 | PLY | `.ply` | ASCII and binary little and big endian; vertices with positions, 8-bit colour, intensity and normals by conventional names. Faces are ignored. |
 

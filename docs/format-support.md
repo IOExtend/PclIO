@@ -18,7 +18,7 @@ The placement column describes positions returned with `ApplyTransform = true` (
 | `FaroFls` | .fls or scan folder | Yes | Optional | Optional | — | — | Range grid projection; no separate registered project pose promised | Single-file distance mode 26; folder sample layout inferred if necessary; valid returns only. |
 | `PinPoint` | .srf, .smf, project folder | Yes | Optional | Optional | Optional | — | Manifest matrix | Named channels or supported numbered Snappy sections; grid indices not interpreted. Optional filter flags; default coordinate magnitude limit 5000 in file units. |
 | `EdgeWise` | .c3db, .c3ptx | Yes | — | — | — | — | Cluster centre + scaled offsets | Positions only; default offset scale 0.128 / 32768 m per unit (configurable). |
-| `Las` | .las | Yes | Optional | Yes | — | Yes | Header scale + offset | Versions 1.0–1.4, point formats 0–10; GPS time, returns, NIR, waveforms and extra bytes not decoded. |
+| `Las` | .las | Yes | Optional | Yes | — | Yes | Header scale + offset | Versions 1.0–1.5, point formats 0–10 (6–10 in 1.5); WKT also from extended records; 1.5 header GPS time fields in metadata; per-point GPS time, returns, NIR, waveforms and extra bytes not decoded. |
 | `Pcd` | .pcd | Yes | Optional | Optional | Optional | — | VIEWPOINT metadata only | PCD 0.7 ASCII, binary and binary compressed (LZF); only supported field shapes converted. |
 | `Ply` | .ply | Yes | Optional | Optional | Optional | — | No scan pose | ASCII and binary in both byte orders; faces and other elements ignored; colour must be 8-bit. |
 | `Pts` | .pts | Yes | Optional | Optional | Optional | — | No scan pose | ASCII layouts with 3, 4, 6, 7, 8, 9 or 10 columns; optional count. |
