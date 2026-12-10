@@ -6115,6 +6115,56 @@ public sealed class FormatTests
         Assert.Equal((byte)3, pt.Classification);
     }
 
+    [Theory]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    public void Copc_Layered_Point_Formats_Report_The_Points_That_Are_Not_Read(int pointFormat)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticCopc(
+            x: 15.0, y: 25.0, z: 35.0, classification: 3, pointFormat: pointFormat, nodePointCount: 3);
+        string path = dir.Write($"format{pointFormat}.copc.laz", bytes);
+
+        using var doc = CopcDocument.Open(path);
+        Assert.Equal(3, doc.TotalPointCount);
+        string warning = Assert.Single(doc.Warnings);
+        Assert.Contains($"point format {pointFormat}", warning);
+        Assert.Contains("2 of 3 stored points are not read", warning);
+
+        // Without strict mode the anchor point of the node is still returned.
+        var pt = Assert.Single(doc.ReadAllPoints());
+        AssertNear(new PclVector3(15, 25, 35), pt.Position);
+        Assert.Equal((byte)3, pt.Classification);
+
+        var strict = new PclReadOptions { Strict = true };
+        var ex = Assert.Throws<InvalidDataException>(() => doc.ReadAllPoints(strict).ToList());
+        Assert.Contains("2 of 3 stored points are not read", ex.Message);
+        Assert.Throws<InvalidDataException>(() => doc.ReadPoints(doc.Nodes[0], strict).ToList());
+    }
+
+    [Fact]
+    public void Copc_Layered_Point_Format_With_Single_Point_Nodes_Has_No_Warning()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("single.copc.laz", SyntheticFixtures.CreateSyntheticCopc(pointFormat: 7));
+
+        using var doc = CopcDocument.Open(path);
+        Assert.Empty(doc.Warnings);
+        Assert.Single(doc.ReadAllPoints(new PclReadOptions { Strict = true }));
+    }
+
+    [Fact]
+    public void Copc_Classic_Point_Format_Has_No_Warning()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("classic.copc.laz", SyntheticFixtures.CreateSyntheticCopc(pointFormat: 2));
+
+        using var doc = CopcDocument.Open(path);
+        Assert.Empty(doc.Warnings);
+        Assert.Single(doc.ReadAllPoints(new PclReadOptions { Strict = true }));
+    }
+
     [Fact]
     public void Copc_FindNodes_And_ReadPoints_By_Bounds()
     {
@@ -6283,6 +6333,23 @@ public sealed class FormatTests
         Assert.Equal(5.0, readPoints[0].X, 0.01);
         Assert.Equal(10.0, readPoints[0].Y, 0.01);
         Assert.Equal(15.0, readPoints[0].Z, 0.01);
+    }
+
+    [Fact]
+    public void Ept_Laszip_Tile_With_Layered_Point_Format_Fails_And_Names_The_Tile()
+    {
+        using var dir = new TempDirectory();
+        var points = new EptSamplePoint[] { new(5.0, 10.0, 15.0, Classification: 1) };
+        var (manifest, hier, data, ext) = SyntheticFixtures.CreateSyntheticEpt(points, dataType: "laszip");
+        data[104] = 6 | 0x80; // LAS point format 6, compressed
+        string eptPath = dir.WriteText("ept.json", manifest);
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hier);
+        dir.Write($"ept-data/0-0-0-0.{ext}", data);
+
+        using var doc = EptDocument.Open(eptPath);
+        var ex = Assert.Throws<NotSupportedException>(() => doc.ReadAllPoints().ToList());
+        Assert.Contains("EPT tile 0-0-0-0", ex.Message);
+        Assert.Contains("point format 6", ex.Message);
     }
 
     [Fact]

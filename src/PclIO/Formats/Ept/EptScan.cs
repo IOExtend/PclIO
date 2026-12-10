@@ -58,6 +58,9 @@ public sealed class EptScan : PclScan
     }
 
     /// <inheritdoc />
+    /// <exception cref="NotSupportedException">
+    /// A LASzip tile stores LAS point format 6 or above (layered compressor), or uses another unsupported LAZ feature.
+    /// </exception>
     public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
     {
         return ReadPointsFromNodes(_nodes, options);
@@ -115,6 +118,7 @@ public sealed class EptScan : PclScan
 
             if (_dataType == "laszip")
             {
+                ThrowIfLayeredTile(node);
                 using var lazDoc = LazDocument.Open(node.DataPath);
                 foreach (var p in lazDoc.ReadAllPoints())
                 {
@@ -218,6 +222,29 @@ public sealed class EptScan : PclScan
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// A LASzip tile with LAS point format 6 or above needs the layered compressor, which is not decoded. The tile fails
+    /// with a message that names it, instead of a bare LAZ error, and no part of it is returned as if it were complete.
+    /// </summary>
+    private static void ThrowIfLayeredTile(EptNode node)
+    {
+        // The point data format byte sits at offset 104 of every LAS header; the two high bits mark compression.
+        const int PointFormatOffset = 104;
+        byte[] header = new byte[PointFormatOffset + 1];
+        using (var fs = File.OpenRead(node.DataPath!))
+        {
+            if (fs.Length < header.Length) return; // LazDocument reports the truncated header.
+            fs.ReadExactly(header);
+        }
+
+        if (!header.AsSpan(0, 4).SequenceEqual("LASF"u8)) return;
+        int pointFormat = header[PointFormatOffset] & 0x3F;
+        if (pointFormat > 3)
+            throw FormatError.Unsupported(
+                $"EPT tile {node.Key} stores LAS point format {pointFormat} with the layered LAZ compressor, which is not " +
+                "decoded; its points cannot be read.");
     }
 
     private static double ReadDimValue(ReadOnlySpan<byte> span, EptDimension dim)
