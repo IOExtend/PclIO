@@ -13,6 +13,118 @@ public sealed class KindDetectionTests
         return PclFile.DetectKind(ms, name);
     }
 
+    // Detection identifies a likely reader, not full file validity. Keep these rows
+    // explicit as new enum values are introduced; specialized tests below cover variants.
+    private static readonly (PclFileKind Kind, string Name)[] Formats =
+    [
+        (PclFileKind.E57, "sample.e57"),
+        (PclFileKind.RecapProject, "project.rcp"),
+        (PclFileKind.RecapScan, "scan.rcs"),
+        (PclFileKind.LeicaLgsx, "site.lgsx"),
+        (PclFileKind.LeicaLgs, "site.lgs"),
+        (PclFileKind.FaroFls, "scanner.fls"),
+        (PclFileKind.PinPoint, "project.smf"),
+        (PclFileKind.EdgeWise, "database.c3db"),
+        (PclFileKind.Las, "sample.las"),
+        (PclFileKind.Pcd, "sample.pcd"),
+        (PclFileKind.Ply, "sample.ply"),
+        (PclFileKind.Pts, "sample.pts"),
+        (PclFileKind.Ptx, "sample.ptx"),
+        (PclFileKind.Xyz, "sample.xyz"),
+        (PclFileKind.Sbf, "sample.sbf"),
+        (PclFileKind.Tiles3d, "sample.pnts"),
+        (PclFileKind.Potree, "cloud.js"),
+        (PclFileKind.Laz, "sample.laz"),
+        (PclFileKind.Copc, "sample.copc.laz"),
+        (PclFileKind.Ept, "ept.json"),
+        (PclFileKind.LeicaPtg, "scan.ptg"),
+        (PclFileKind.CcBin, "scan.bin"),
+    ];
+
+    public static TheoryData<PclFileKind, string> FormatMatrix
+    {
+        get
+        {
+            var data = new TheoryData<PclFileKind, string>();
+            foreach (var (kind, name) in Formats)
+                data.Add(kind, name);
+            return data;
+        }
+    }
+
+    [Fact]
+    public void Matrix_Covers_Every_Known_Format()
+    {
+        Assert.Equal(Enum.GetValues<PclFileKind>().Where(kind => kind != PclFileKind.Unknown).OrderBy(kind => kind),
+            Formats.Select(row => row.Kind).Distinct().OrderBy(kind => kind));
+    }
+
+    private static byte[] MatrixFixture(PclFileKind kind) => kind switch
+    {
+        PclFileKind.E57 => SyntheticFixtures.CreateSyntheticE57(),
+        PclFileKind.RecapProject => SyntheticFixtures.CreateSyntheticRcpZip(),
+        PclFileKind.RecapScan => SyntheticFixtures.CreateSyntheticRcs(),
+        PclFileKind.LeicaLgsx => SyntheticFixtures.CreateSyntheticLgsx(containerMarker: (byte)'X'),
+        PclFileKind.LeicaLgs => SyntheticFixtures.CreateSyntheticLgsx(containerMarker: (byte)'*'),
+        PclFileKind.FaroFls => SyntheticFixtures.CreateSyntheticFlsContainer(),
+        PclFileKind.PinPoint => SyntheticFixtures.CreateSyntheticPinPointSmf(),
+        PclFileKind.EdgeWise => System.Text.Encoding.UTF8.GetBytes(SyntheticFixtures.CreateSyntheticC3db()),
+        PclFileKind.Las => SyntheticFixtures.CreateSyntheticLas(),
+        PclFileKind.Pcd => SyntheticFixtures.CreateSyntheticPcd(),
+        PclFileKind.Ply => SyntheticFixtures.CreateSyntheticPly(),
+        PclFileKind.Pts => SyntheticFixtures.CreateSyntheticPts(),
+        PclFileKind.Ptx => SyntheticFixtures.CreateSyntheticPtx(),
+        PclFileKind.Xyz => SyntheticFixtures.CreateSyntheticXyz(),
+        PclFileKind.Sbf => SyntheticFixtures.CreateSyntheticSbf().Item1,
+        PclFileKind.Tiles3d => SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]),
+        PclFileKind.Potree => System.Text.Encoding.UTF8.GetBytes(SyntheticFixtures.CreateSyntheticPotree1x([new(1, 2, 3)], new(0.01, 0.01, 0.01), PclVector3.Zero).cloudJs),
+        PclFileKind.Laz => SyntheticFixtures.CreateSyntheticLaz(),
+        PclFileKind.Copc => SyntheticFixtures.CreateSyntheticCopc(),
+        PclFileKind.Ept => System.Text.Encoding.UTF8.GetBytes(SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)]).manifestJson),
+        PclFileKind.LeicaPtg => SyntheticFixtures.CreateSyntheticPtgBinary(),
+        PclFileKind.CcBin => SyntheticFixtures.CreateSyntheticCcBin([new(1, 2, 3)]),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
+
+    [Theory]
+    [MemberData(nameof(FormatMatrix))]
+    public void Every_Format_Detects_From_Stream_And_File(PclFileKind kind, string name)
+    {
+        byte[] bytes = MatrixFixture(kind);
+        using var stream = new MemoryStream(bytes);
+        Assert.Equal(kind, PclFile.DetectKind(stream, name));
+        Assert.Equal(0, stream.Position);
+        using var directory = new TempDirectory();
+        Assert.Equal(kind, PclFile.DetectKind(directory.Write(name, bytes)));
+        Assert.Equal(kind, Detect(bytes, name.ToUpperInvariant()));
+
+        // Renaming is not universally an error: some formats have signatures,
+        // while others require a suffix or use it to distinguish related formats.
+        PclFileKind renamed = kind switch
+        {
+            PclFileKind.RecapProject or PclFileKind.FaroFls or PclFileKind.PinPoint
+                or PclFileKind.Xyz or PclFileKind.Potree or PclFileKind.Ept => PclFileKind.Unknown,
+            PclFileKind.Laz => PclFileKind.Las,
+            _ => kind
+        };
+        Assert.Equal(renamed, Detect(bytes, "renamed.dat"));
+        Assert.Equal(renamed, PclFile.DetectKind(directory.Write("renamed.dat", bytes)));
+    }
+
+    [Theory]
+    [MemberData(nameof(FormatMatrix))]
+    public void Unrelated_Content_And_Short_Files_Follow_Detection_Contract(PclFileKind kind, string name)
+    {
+        // EdgeWise deliberately uses the extension when no stronger signature exists.
+        PclFileKind expected = kind == PclFileKind.EdgeWise ? kind : PclFileKind.Unknown;
+        using var directory = new TempDirectory();
+        foreach (byte[] bytes in new[] { Array.Empty<byte>(), new byte[2], "unrelated text document"u8.ToArray() })
+        {
+            Assert.Equal(expected, Detect(bytes, name));
+            Assert.Equal(expected, PclFile.DetectKind(directory.Write(name, bytes)));
+        }
+    }
+
     [Fact]
     public void Detects_ASTM_E57_Signature() =>
         Assert.Equal(PclFileKind.E57, Detect(SyntheticFixtures.CreateSyntheticE57(), "sample.e57"));
