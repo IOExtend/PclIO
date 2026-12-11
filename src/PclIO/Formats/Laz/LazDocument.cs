@@ -7,6 +7,7 @@ public sealed class LazDocument : PclDocument
 {
     private const int MinHeaderSize = 227;
     private const int Las14HeaderSize = 375;
+    private const int Las15HeaderSize = 393;
     private const int MaxVlrs = 4096;
     private const int MaxVlrDataBytes = 1 << 20;
 
@@ -16,7 +17,7 @@ public sealed class LazDocument : PclDocument
     /// <summary>LAS version of the underlying point data, for example "1.2".</summary>
     public string Version { get; }
 
-    /// <summary>Underlying point data format (0 to 3).</summary>
+    /// <summary>Underlying point data format (0 to 3, or 6 to 10).</summary>
     public int PointFormat { get; }
 
     /// <summary>Declared chunk size in points.</summary>
@@ -41,6 +42,10 @@ public sealed class LazDocument : PclDocument
     /// <summary>Opens a LASzip compressed LAZ file and reads its header, chunk table and variable length records.</summary>
     /// <param name="path">Path of the .laz file.</param>
     /// <param name="options">Read options (currently reserved for consistency with other readers).</param>
+    /// <remarks>
+    /// Point formats 0 to 3 are read from the pointwise chunked compressor (2); point formats 6 to 10 from the layered
+    /// chunked compressor (3) with item version 3. LAS versions 1.0 to 1.5 are accepted.
+    /// </remarks>
     /// <exception cref="FileNotFoundException">The file does not exist.</exception>
     /// <exception cref="InvalidDataException">The file is malformed, truncated, or has corrupted compression streams.</exception>
     /// <exception cref="NotSupportedException">The point format, compressor type, or version is not supported.</exception>
@@ -65,14 +70,16 @@ public sealed class LazDocument : PclDocument
 
         int major = header[24];
         int minor = header[25];
-        if (major != 1 || minor > 4)
-            throw FormatError.Unsupported($"LAS version {major}.{minor} is not supported; versions 1.0 to 1.4 are read.");
+        if (major != 1 || minor > 5)
+            throw FormatError.Unsupported($"LAS version {major}.{minor} is not supported; versions 1.0 to 1.5 are read.");
 
         int headerSize = Bytes.ReadUInt16LE(header.AsSpan(94, 2));
         if (headerSize < MinHeaderSize)
             throw FormatError.Corrupted($"LAZ header size {headerSize} is smaller than the minimum {MinHeaderSize}.");
         if (minor == 4 && headerSize < Las14HeaderSize)
             throw FormatError.Corrupted($"LAZ 1.4 header size {headerSize} is smaller than {Las14HeaderSize}.");
+        if (minor >= 5 && headerSize < Las15HeaderSize)
+            throw FormatError.Corrupted($"LAZ 1.{minor} header size {headerSize} is smaller than {Las15HeaderSize}.");
         if (headerSize > fileLength) throw FormatError.Truncated("LAZ header");
 
         if (headerSize > header.Length)
@@ -92,8 +99,12 @@ public sealed class LazDocument : PclDocument
 
         int rawPointFormatByte = header[104];
         int pointFormat = rawPointFormatByte & 0x3F;
-        if (pointFormat > 3)
-            throw FormatError.Unsupported($"LAZ point format {pointFormat} is not currently supported; formats 0 to 3 are read.");
+        if (pointFormat is 4 or 5 or > 10)
+            throw FormatError.Unsupported($"LAZ point format {pointFormat} is not currently supported; formats 0 to 3 and 6 to 10 are read.");
+        if (pointFormat >= 6 && minor < 4)
+            throw FormatError.Unsupported($"LAZ point format {pointFormat} needs LAS version 1.4 or later.");
+        if (pointFormat <= 5 && minor >= 5)
+            throw FormatError.Unsupported($"LAZ point format {pointFormat} is not defined in LAS version 1.{minor}; it defines point formats 6 to 10.");
 
         int recordLength = Bytes.ReadUInt16LE(header.AsSpan(105, 2));
         if (recordLength < 20)
@@ -101,7 +112,7 @@ public sealed class LazDocument : PclDocument
 
         uint legacyCount = Bytes.ReadUInt32LE(header.AsSpan(107, 4));
         long pointCount = legacyCount;
-        if (minor == 4)
+        if (minor >= 4)
         {
             ulong extendedCount = Bytes.ReadUInt64LE(header.AsSpan(247, 8));
             if (extendedCount != 0) pointCount = extendedCount > long.MaxValue ? long.MaxValue : (long)extendedCount;
@@ -138,12 +149,23 @@ public sealed class LazDocument : PclDocument
             throw FormatError.Corrupted("LAZ file is missing the LASzip configuration VLR (22204).");
 
         var lazParams = ParseLaszipVlr(laszipVlr);
-        if (lazParams.Compressor is not (1 or 2))
-            throw FormatError.Unsupported($"LAZ compressor {lazParams.Compressor} is not supported; only pointwise (1) and pointwise chunked (2) are read.");
+        LaszipLayeredItems? layered = null;
+        if (pointFormat >= 6)
+        {
+            if (lazParams.Compressor != 3)
+                throw FormatError.Unsupported($"LAZ compressor {lazParams.Compressor} is not supported for point format {pointFormat}; the layered chunked compressor (3) is read.");
+            layered = LaszipLayeredItems.FromItems(LaszipLayeredItems.ParseItemList(laszipVlr));
+            if (layered.RecordLength != recordLength)
+                throw FormatError.Corrupted($"LAZ items describe {layered.RecordLength}-byte records; the header declares {recordLength} bytes.");
+        }
+        else if (lazParams.Compressor is not (1 or 2))
+        {
+            throw FormatError.Unsupported($"LAZ compressor {lazParams.Compressor} is not supported for point format {pointFormat}; only pointwise (1) and pointwise chunked (2) are read.");
+        }
 
         // Read chunk table if chunked.
         LaszipChunk[] chunks;
-        if (lazParams.Compressor == 2 && pointCount > 0)
+        if (lazParams.Compressor is 2 or 3 && pointCount > 0)
         {
             chunks = LaszipChunkTable.Read(fs, pointDataOffset, lazParams.ChunkSize, pointCount, fileLength);
         }
@@ -167,7 +189,8 @@ public sealed class LazDocument : PclDocument
             recordLength: recordLength,
             scale: new PclVector3(scaleX, scaleY, scaleZ),
             offset: new PclVector3(offsetX, offsetY, offsetZ),
-            chunks: chunks);
+            chunks: chunks,
+            layered: layered);
 
         doc._scans.Add(scan);
         return doc;
