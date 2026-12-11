@@ -80,7 +80,7 @@ internal static class LaszipChunkTable
         for (int i = 0; i < numberOfChunks; i++)
         {
             uint byteSize = chunkSizes[i];
-            if (byteSize == 0 || currentOffset + byteSize > chunkTableOffset)
+            if (currentOffset + byteSize > chunkTableOffset)
                 throw FormatError.Corrupted($"LAZ chunk {i} reaches outside the point data range.");
 
             uint chunkPts;
@@ -97,6 +97,10 @@ internal static class LaszipChunkTable
                 long remaining = pointCount - totalPointsAllocated;
                 chunkPts = (uint)Math.Clamp(remaining, 0, declaredChunkSize);
             }
+
+            // Writers may close a file with an empty chunk after the last one; only a chunk with points needs bytes.
+            if (byteSize == 0 && chunkPts != 0)
+                throw FormatError.Corrupted($"LAZ chunk {i} has {chunkPts} points but no bytes.");
 
             chunks[i] = new LaszipChunk(currentOffset, byteSize, chunkPts);
             currentOffset += byteSize;

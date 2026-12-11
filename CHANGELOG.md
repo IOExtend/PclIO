@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is read from WKT as 1.5 requires. Point formats 0 to 5, which 1.5 no longer defines, are rejected with a clear message.
 - Read the coordinate system WKT from the extended variable length records after the point data in LAS 1.4 and 1.5;
   an extended record area that does not fit the file is ignored and the points still read.
+- Decode the LAZ layered chunked compressor (compressor 3, item version 3) for point formats 6 to 10, with its
+  colour, near infrared, wave packet and extra byte layers, and accept LAZ files with LAS 1.4 and 1.5 headers.
+  Chunk tables that end with an empty chunk are accepted. Item version 4 is rejected as not supported.
+
+### Changed
+
+- COPC point formats 6 to 8 return every point of each octree node instead of the first point only, and EPT LASzip
+  tiles of point formats 6 to 10 are decoded.
 
 ## [0.1.3] - 2026-11-26
 

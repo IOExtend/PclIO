@@ -34,10 +34,11 @@ public sealed class LazScan : PclScan
     private readonly PclVector3 _scale;
     private readonly PclVector3 _offset;
     private readonly LaszipChunk[] _chunks;
+    private readonly LaszipLayeredItems? _layered;
 
     internal LazScan(string id, string name, long pointCount, PclBounds bounds, string filePath,
         long pointDataOffset, int pointFormat, int recordLength, PclVector3 scale, PclVector3 offset,
-        LaszipChunk[] chunks)
+        LaszipChunk[] chunks, LaszipLayeredItems? layered = null)
     {
         Id = id;
         Name = name;
@@ -50,6 +51,7 @@ public sealed class LazScan : PclScan
         _scale = scale;
         _offset = offset;
         _chunks = chunks;
+        _layered = layered;
         HasColors = pointFormat is 2 or 3 or 5 or 7 or 8 or 10;
     }
 
@@ -64,6 +66,13 @@ public sealed class LazScan : PclScan
         if (targetCount <= 0 || PointCount <= 0) yield break;
         targetCount = Math.Min(targetCount, PointCount);
         int step = Math.Max(1, options.SubsampleStep);
+
+        if (_layered != null)
+        {
+            foreach (var point in ReadLayeredPoints(options, targetCount, step))
+                yield return point;
+            yield break;
+        }
 
         bool hasGpsTime = _pointFormat is 1 or 3;
         bool hasColor = HasColors;
@@ -208,5 +217,74 @@ public sealed class LazScan : PclScan
                 }
             }
         }
+    }
+
+    // Point formats 6 to 10: every chunk is decoded by the layered chunk reader into LAS records.
+    private IEnumerable<PclPoint> ReadLayeredPoints(PclReadOptions options, long targetCount, int step)
+    {
+        var items = _layered!;
+        bool hasColor = HasColors;
+        var selection = hasColor ? LaszipLayers.Points : LaszipLayers.Points & ~LaszipLayers.Rgb;
+        byte[] record = new byte[items.RecordLength];
+
+        using var fs = File.OpenRead(FilePath);
+        long fileLength = fs.Length;
+        long yielded = 0;
+        long globalPointIndex = 0;
+
+        foreach (var chunk in _chunks)
+        {
+            if (chunk.PointCount == 0) continue;
+            if (chunk.ByteSize > MaxChunkMemory)
+                throw FormatError.Corrupted($"LAZ chunk declares {chunk.ByteSize} bytes, which exceeds the memory limit.");
+            if (chunk.Offset + chunk.ByteSize > fileLength)
+                throw FormatError.Truncated("LAZ chunk data");
+
+            fs.Position = chunk.Offset;
+            byte[] chunkBuffer = new byte[chunk.ByteSize];
+            fs.ReadExactly(chunkBuffer);
+
+            var reader = new LaszipLayeredChunkReader(items, chunkBuffer, chunkBuffer.Length, chunk.PointCount, selection);
+            while (reader.Remaining > 0)
+            {
+                reader.ReadPoint(record);
+                if (globalPointIndex++ % step != 0) continue;
+                if (!TryConvertLayeredRecord(record, items, _scale, _offset, out var pt)) continue;
+
+                pt = pt with { Index = (ulong)yielded };
+                if (options.ApplyTransform)
+                    pt = pt with { Position = Transform.TransformPoint(pt.Position) };
+                yield return pt;
+                if (++yielded >= targetCount) yield break;
+            }
+        }
+    }
+
+    /// <summary>Converts a decoded record of point formats 6 to 10 to a point; false when its position is not finite.</summary>
+    internal static bool TryConvertLayeredRecord(ReadOnlySpan<byte> record, LaszipLayeredItems items, PclVector3 scale,
+        PclVector3 offset, out PclPoint point)
+    {
+        double x = offset.X + (Bytes.ReadInt32LE(record[..4]) * scale.X);
+        double y = offset.Y + (Bytes.ReadInt32LE(record.Slice(4, 4)) * scale.Y);
+        double z = offset.Z + (Bytes.ReadInt32LE(record.Slice(8, 4)) * scale.Z);
+        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
+        {
+            point = default;
+            return false;
+        }
+
+        PclColor? color = null;
+        if (items.RgbSize != 0)
+        {
+            var rgb = record.Slice(items.RgbOffset, 6);
+            color = new PclColor(
+                (byte)(Bytes.ReadUInt16LE(rgb[..2]) / 257),
+                (byte)(Bytes.ReadUInt16LE(rgb.Slice(2, 2)) / 257),
+                (byte)(Bytes.ReadUInt16LE(rgb.Slice(4, 2)) / 257));
+        }
+
+        point = new PclPoint(new PclVector3(x, y, z), Color: color,
+            Intensity: Bytes.ReadUInt16LE(record.Slice(12, 2)) / 65535.0f, Classification: record[16]);
+        return true;
     }
 }
