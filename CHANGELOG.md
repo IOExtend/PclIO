@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an extended record area that does not fit the file is ignored and the points still read.
 - Decode the LAZ layered chunked compressor (compressor 3, item version 3) for point formats 6 to 10, with its
   colour, near infrared, wave packet and extra byte layers, and accept LAZ files with LAS 1.4 and 1.5 headers.
-  Chunk tables that end with an empty chunk are accepted. Item version 4 is rejected as not supported.
+  Read fixed and adaptive chunks, including tables that end with an empty chunk. Item version 4 is unsupported.
+- Read the LAZ coordinate system in LAS 1.5 from WKT stored in either a VLR or an EVLR.
 
 ### Changed
 

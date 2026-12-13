@@ -51,15 +51,22 @@ public sealed class LazLayeredTests
         Assert.Equal(records.Count, generic.Scans[0].ReadPoints().Count());
     }
 
-    [Fact]
-    public void Variable_Chunks_Including_Single_Point_And_Trailing_Empty_Chunk_Are_Read()
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(uint.MaxValue)]
+    public void Variable_Chunks_Including_Single_Point_And_Trailing_Empty_Chunk_Are_Read(uint chunkSize)
     {
         using var dir = new TempDirectory();
         var records = Records(8, 2, 739, seed: 7);
-        byte[] file = LazLayeredWriter.BuildFile(8, 2, records, [1, 37, 500, 1, 200, 0], variable: true);
+        byte[] file = LazLayeredWriter.BuildFile(8, 2, records, [1, 37, 500, 1, 200, 0], variable: true, editLaszipRecord: vlr =>
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(vlr.AsSpan(12), chunkSize);
+            return vlr;
+        });
         string path = dir.Write("variable.laz", file);
 
         using var doc = LazDocument.Open(path);
+        Assert.Equal(chunkSize, doc.ChunkSize);
         Assert.Equal(records.Count, doc.Scans[0].PointCount);
         AssertPoints(8, records, doc.Scans[0].ReadPoints().ToList());
     }
@@ -75,6 +82,45 @@ public sealed class LazLayeredTests
         using var doc = LazDocument.Open(path);
         Assert.Equal("1.5", doc.Version);
         AssertPoints(7, records, doc.Scans[0].ReadPoints().ToList());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Las_1_5_Reads_Wkt_From_An_Evlr(bool chunkTableOffsetAtEnd)
+    {
+        const string Wkt = "LOCAL_CS[\"Test grid\",LOCAL_DATUM[\"Local datum\",0],UNIT[\"metre\",1]]";
+        using var dir = new TempDirectory();
+        var records = Records(7, 0, 3, seed: 15);
+        byte[] file = LazLayeredWriter.BuildFile(7, 0, records, [3], variable: false, minor: 5,
+            vlr: SyntheticFixtures.LasEpsgVlr(3857), evlr: SyntheticFixtures.LasWktVlr(Wkt));
+        if (chunkTableOffsetAtEnd)
+        {
+            int pointDataOffset = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(96));
+            byte[] tableOffset = file.AsSpan(pointDataOffset, 8).ToArray();
+            BinaryPrimitives.WriteInt64LittleEndian(file.AsSpan(pointDataOffset), -1);
+            file = [.. file, .. tableOffset];
+        }
+
+        using var doc = LazDocument.Open(dir.Write("wkt.laz", file));
+        Assert.Equal(Wkt, doc.CoordinateSystem);
+        Assert.Equal(Wkt, doc.Metadata["CoordinateSystem"]);
+        AssertPoints(7, records, doc.Scans[0].ReadPoints().ToList());
+    }
+
+    [Theory]
+    [InlineData(4, "EPSG:3857")]
+    [InlineData(5, null)]
+    public void GeoTiff_Crs_Is_Only_Read_Before_Las_1_5(int minor, string? expectedCrs)
+    {
+        using var dir = new TempDirectory();
+        var records = Records(7, 0, 3, seed: 15);
+        byte[] file = LazLayeredWriter.BuildFile(7, 0, records, [3], variable: false, minor: minor,
+            vlr: SyntheticFixtures.LasEpsgVlr(3857));
+
+        using var doc = LazDocument.Open(dir.Write("geotiff.laz", file));
+        Assert.Equal(expectedCrs, doc.CoordinateSystem);
+        Assert.Equal(expectedCrs, doc.Metadata.GetValueOrDefault("CoordinateSystem"));
     }
 
     [Fact]
@@ -304,10 +350,12 @@ public sealed class LazLayeredTests
         Assert.Throws<InvalidDataException>(() => LazDocument.Open(path));
     }
 
-    [Fact]
-    public void Damaged_Chunks_Are_Rejected()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(50)]
+    public void Damaged_Chunks_Are_Rejected(int pointCount)
     {
-        var records = Records(7, 0, 50, seed: 2);
+        var records = Records(7, 0, pointCount, seed: 2);
         byte[] chunk = LazLayeredWriter.CompressChunk(7, 0, records);
         var items = LaszipLayeredItems.ForPointFormat(7, 36);
         int layerCount = 9 + 1;
@@ -331,15 +379,17 @@ public sealed class LazLayeredTests
             new LaszipLayeredChunkReader(items, chunk, 20, records.Count, LaszipLayers.All));
     }
 
-    [Fact]
-    public void Damaged_Chunk_In_A_File_Throws_InvalidDataException_When_Read()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(50)]
+    public void Damaged_Chunk_In_A_File_Throws_InvalidDataException_When_Read(int pointCount)
     {
         using var dir = new TempDirectory();
-        var records = Records(7, 0, 50, seed: 2);
-        byte[] file = LazLayeredWriter.BuildFile(7, 0, records, [50], variable: false);
+        var records = Records(7, 0, pointCount, seed: 2);
+        byte[] file = LazLayeredWriter.BuildFile(7, 0, records, [pointCount], variable: false);
         int pointDataOffset = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(96));
         int chunkStart = pointDataOffset + 8;
-        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(chunkStart + 36), 49); // declared point count
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(chunkStart + 36), (uint)(pointCount + 1)); // declared point count
         string path = dir.Write("damaged.laz", file);
 
         using var doc = LazDocument.Open(path);

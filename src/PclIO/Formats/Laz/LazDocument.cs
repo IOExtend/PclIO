@@ -1,3 +1,4 @@
+using PclIO.Formats.Las;
 using PclIO.Internal;
 
 namespace PclIO.Formats.Laz;
@@ -9,7 +10,6 @@ public sealed class LazDocument : PclDocument
     private const int Las14HeaderSize = 375;
     private const int Las15HeaderSize = 393;
     private const int MaxVlrs = 4096;
-    private const int MaxVlrDataBytes = 1 << 20;
 
     /// <inheritdoc />
     public override PclFileKind Kind => PclFileKind.Laz;
@@ -20,7 +20,7 @@ public sealed class LazDocument : PclDocument
     /// <summary>Underlying point data format (0 to 3, or 6 to 10).</summary>
     public int PointFormat { get; }
 
-    /// <summary>Declared chunk size in points.</summary>
+    /// <summary>Declared chunk size in points, or 0 or <see cref="uint.MaxValue"/> for adaptive chunks.</summary>
     public uint ChunkSize { get; }
 
     /// <inheritdoc />
@@ -144,9 +144,19 @@ public sealed class LazDocument : PclDocument
             : new PclBounds(new PclVector3(minX, minY, minZ), new PclVector3(maxX, maxY, maxZ));
 
         // Read VLRs to find the LASzip compression parameters and coordinate system.
-        var (laszipVlr, crs) = ReadVlrs(fs, headerSize, pointDataOffset, vlrCount);
+        var (laszipVlr, crs) = ReadVlrs(fs, headerSize, pointDataOffset, vlrCount, allowGeoTiff: minor < 5);
         if (laszipVlr == null)
             throw FormatError.Corrupted("LAZ file is missing the LASzip configuration VLR (22204).");
+
+        long? pointDataEnd = null;
+        if (minor >= 4)
+        {
+            List<LasDocument.Vlr> evlrs = [];
+            ulong evlrStart = Bytes.ReadUInt64LE(header.AsSpan(235, 8));
+            uint evlrCount = Bytes.ReadUInt32LE(header.AsSpan(243, 4));
+            pointDataEnd = LasDocument.ReadEvlrs(fs, pointDataOffset, evlrStart, evlrCount, evlrs);
+            crs ??= LasDocument.FindWkt(evlrs);
+        }
 
         var lazParams = ParseLaszipVlr(laszipVlr);
         LaszipLayeredItems? layered = null;
@@ -167,7 +177,7 @@ public sealed class LazDocument : PclDocument
         LaszipChunk[] chunks;
         if (lazParams.Compressor is 2 or 3 && pointCount > 0)
         {
-            chunks = LaszipChunkTable.Read(fs, pointDataOffset, lazParams.ChunkSize, pointCount, fileLength);
+            chunks = LaszipChunkTable.Read(fs, pointDataOffset, lazParams.ChunkSize, pointCount, pointDataEnd ?? fileLength);
         }
         else
         {
@@ -176,7 +186,11 @@ public sealed class LazDocument : PclDocument
 
         string versionStr = $"{major}.{minor}";
         var doc = new LazDocument(path, fileLength, versionStr, pointFormat, lazParams.ChunkSize);
-        if (crs != null) doc._metadata["CoordinateSystem"] = crs;
+        if (crs != null)
+        {
+            doc.CoordinateSystem = crs;
+            doc._metadata["CoordinateSystem"] = crs;
+        }
 
         var scan = new LazScan(
             id: "scan_0",
@@ -207,11 +221,12 @@ public sealed class LazDocument : PclDocument
         ushort coder = Bytes.ReadUInt16LE(vlrData.AsSpan(2, 2));
         uint chunkSize = Bytes.ReadUInt32LE(vlrData.AsSpan(12, 4));
 
-        if (chunkSize == 0) chunkSize = 50000;
+        if (chunkSize == 0 && compressor != 3) chunkSize = 50000;
         return new LaszipVlrInfo(compressor, coder, chunkSize);
     }
 
-    private static (byte[]? LaszipVlr, string? Crs) ReadVlrs(FileStream fs, int headerSize, uint pointDataOffset, uint vlrCount)
+    private static (byte[]? LaszipVlr, string? Crs) ReadVlrs(FileStream fs, int headerSize, uint pointDataOffset, uint vlrCount,
+        bool allowGeoTiff)
     {
         byte[]? laszipVlr = null;
         string? crs = null;
@@ -246,7 +261,7 @@ public sealed class LazDocument : PclDocument
                 string wkt = System.Text.Encoding.UTF8.GetString(wktBytes).TrimEnd('\0', ' ', '\r', '\n');
                 if (wkt.Length > 0) crs = wkt;
             }
-            else if (userId.Equals("LASF_Projection", StringComparison.Ordinal) && recordId == 34735 && crs == null)
+            else if (allowGeoTiff && crs == null && userId.Equals("LASF_Projection", StringComparison.Ordinal) && recordId == 34735)
             {
                 byte[] geoData = new byte[dataLength];
                 if (dataLength > 0) fs.ReadExactly(geoData);

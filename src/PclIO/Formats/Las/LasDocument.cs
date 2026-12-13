@@ -253,7 +253,7 @@ public sealed class LasDocument : PclDocument
         return System.Text.Encoding.ASCII.GetString(field).Trim();
     }
 
-    private sealed record Vlr(string UserId, int RecordId, byte[] Data);
+    internal sealed record Vlr(string UserId, int RecordId, byte[] Data);
 
     // Reads the variable length records between the header and the point data. Every declared size is checked
     // against the file before anything is allocated for it. Only the coordinate system records are kept; the rest
@@ -301,7 +301,7 @@ public sealed class LasDocument : PclDocument
 
     // Adds the WKT records and returns the point data boundary once the first EVLR fits inside the file.
     // A malformed optional record ends the walk without failing the open.
-    private static long? ReadEvlrs(FileStream fs, uint pointDataOffset, ulong start, uint count, List<Vlr> records)
+    internal static long? ReadEvlrs(FileStream fs, uint pointDataOffset, ulong start, uint count, List<Vlr> records)
     {
         if (count == 0 || count > MaxVlrs) return null;
         long fileLength = fs.Length;
@@ -351,7 +351,7 @@ public sealed class LasDocument : PclDocument
         return null;
     }
 
-    private static string? FindWkt(List<Vlr> vlrs)
+    internal static string? FindWkt(List<Vlr> vlrs)
     {
         foreach (var vlr in vlrs)
         {

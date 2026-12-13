@@ -679,7 +679,6 @@ internal static class LazLayeredWriter
         if (records.Count == 0) return [];
         byte[] first = records[0];
         var output = new List<byte>(first);
-        if (records.Count == 1) return [.. output];
 
         var point = new LazArithmeticEncoder[9];
         for (int i = 0; i < point.Length; i++) point[i] = new LazArithmeticEncoder();
@@ -790,13 +789,15 @@ internal static class LazLayeredWriter
     /// lists the point count of each chunk, otherwise every chunk but the last holds <paramref name="fixedChunkSize"/>.
     /// </summary>
     public static byte[] BuildFile(int pointFormat, int extraBytes, IReadOnlyList<byte[]> records, IReadOnlyList<int> chunkSizes,
-        bool variable, int minor = 4, uint fixedChunkSize = 50000, ushort itemVersion = 3, Func<byte[], byte[]>? editLaszipRecord = null)
+        bool variable, int minor = 4, uint fixedChunkSize = 50000, ushort itemVersion = 3, Func<byte[], byte[]>? editLaszipRecord = null,
+        (string UserId, ushort RecordId, byte[] Data)? vlr = null, (string UserId, ushort RecordId, byte[] Data)? evlr = null)
     {
         int recordLength = BaseRecordLength(pointFormat) + extraBytes;
         int headerSize = minor >= 5 ? 393 : 375;
         byte[] vlrPayload = LaszipRecord(pointFormat, extraBytes, variable ? uint.MaxValue : fixedChunkSize, itemVersion);
         if (editLaszipRecord != null) vlrPayload = editLaszipRecord(vlrPayload);
         int pointDataOffset = headerSize + 54 + vlrPayload.Length;
+        if (vlr is { } record) pointDataOffset += 54 + record.Data.Length;
 
         var chunks = new List<byte[]>();
         int index = 0;
@@ -817,13 +818,18 @@ internal static class LazLayeredWriter
         header[25] = (byte)minor;
         BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(94), (ushort)headerSize);
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(96), (uint)pointDataOffset);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(100), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(100), vlr.HasValue ? 2u : 1u);
         header[104] = (byte)(pointFormat | 0x80);
         BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(105), (ushort)recordLength);
         BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(131), 0.01);
         BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(139), 0.01);
         BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(147), 0.01);
         BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(247), (ulong)records.Count);
+        if (evlr.HasValue)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(235), (ulong)(tableOffset + table.Length));
+            BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(243), 1);
+        }
         file.AddRange(header);
 
         byte[] vlrHeader = new byte[54];
@@ -832,12 +838,30 @@ internal static class LazLayeredWriter
         BinaryPrimitives.WriteUInt16LittleEndian(vlrHeader.AsSpan(20), (ushort)vlrPayload.Length);
         file.AddRange(vlrHeader);
         file.AddRange(vlrPayload);
+        if (vlr is { } extraVlr)
+        {
+            byte[] extraHeader = new byte[54];
+            Encoding.ASCII.GetBytes(extraVlr.UserId).CopyTo(extraHeader, 2);
+            BinaryPrimitives.WriteUInt16LittleEndian(extraHeader.AsSpan(18), extraVlr.RecordId);
+            BinaryPrimitives.WriteUInt16LittleEndian(extraHeader.AsSpan(20), (ushort)extraVlr.Data.Length);
+            file.AddRange(extraHeader);
+            file.AddRange(extraVlr.Data);
+        }
 
         byte[] offset = new byte[8];
         BinaryPrimitives.WriteInt64LittleEndian(offset, tableOffset);
         file.AddRange(offset);
         foreach (var chunk in chunks) file.AddRange(chunk);
         file.AddRange(table);
+        if (evlr is { } extended)
+        {
+            byte[] extendedHeader = new byte[60];
+            Encoding.ASCII.GetBytes(extended.UserId).CopyTo(extendedHeader, 2);
+            BinaryPrimitives.WriteUInt16LittleEndian(extendedHeader.AsSpan(18), extended.RecordId);
+            BinaryPrimitives.WriteUInt64LittleEndian(extendedHeader.AsSpan(20), (ulong)extended.Data.Length);
+            file.AddRange(extendedHeader);
+            file.AddRange(extended.Data);
+        }
         return [.. file];
     }
 

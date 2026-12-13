@@ -740,7 +740,6 @@ internal sealed class LaszipLayeredChunkReader
 {
     private readonly LaszipLayeredItems _items;
     private readonly byte[] _chunk;
-    private readonly int _chunkLength;
     private readonly long _pointCount;
     private readonly LaszipPoint14Decompressor _point = new();
     private readonly LaszipRgbNir14Decompressor? _rgb;
@@ -759,12 +758,10 @@ internal sealed class LaszipLayeredChunkReader
     {
         _items = items;
         _chunk = chunk;
-        _chunkLength = chunkLength;
         _pointCount = pointCount;
 
         int recordLength = items.RecordLength;
         if (chunkLength < recordLength) throw FormatError.Truncated("first point of a LAZ chunk");
-        if (pointCount <= 1) return;
 
         int layerCount = Laszip14.Point14Layers + (items.RgbSize == 0 ? 0 : items.RgbSize == 8 ? 2 : 1)
             + (items.HasWavepacket ? 1 : 0) + items.ExtraBytes;
@@ -782,10 +779,12 @@ internal sealed class LaszipLayeredChunkReader
         {
             uint size = Bytes.ReadUInt32LE(chunk.AsSpan(recordLength + 4 + (i * 4), 4));
             if (size > chunkLength - position) throw FormatError.Truncated("LAZ chunk layer data");
-            if (size > 0 && IsSelected(i, items, selection))
+            if (pointCount > 1 && size > 0 && IsSelected(i, items, selection))
                 decoders[i] = new LaszipArithmeticDecoder(chunk, (int)position, (int)(position + size));
             position += size;
         }
+
+        if (pointCount == 1) return;
 
         int next = Laszip14.Point14Layers;
         if (items.RgbSize != 0)
