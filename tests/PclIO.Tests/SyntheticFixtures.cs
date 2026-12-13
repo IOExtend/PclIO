@@ -1035,11 +1035,10 @@ internal static class SyntheticFixtures
             BinaryPrimitives.WriteInt32LittleEndian(hierPage.AsSpan(8, 4), 0);
             BinaryPrimitives.WriteInt32LittleEndian(hierPage.AsSpan(12, 4), 0);
             BinaryPrimitives.WriteUInt64LittleEndian(hierPage.AsSpan(16, 8), chunkOffset);
-            BinaryPrimitives.WriteInt32LittleEndian(hierPage.AsSpan(24, 4), recordLen);
             BinaryPrimitives.WriteInt32LittleEndian(hierPage.AsSpan(28, 4), 1);
         }
 
-        // Point chunk (recordLen bytes)
+        // First point record
         byte[] pt0 = new byte[recordLen];
         int rawX = (int)Math.Round(x / 0.01);
         int rawY = (int)Math.Round(y / 0.01);
@@ -1066,7 +1065,11 @@ internal static class SyntheticFixtures
             BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(24, 2), (ushort)(color.Value.B * 257));
         }
 
-        byte[] full = [.. hdr, .. vlrHdr, .. vlrPayload, .. hierPage, .. pt0];
+        byte[] chunk = pointFormat == 7 ? LazLayeredWriter.CompressChunk(pointFormat, 0, [pt0]) : pt0;
+        if (!cyclicHierarchy)
+            BinaryPrimitives.WriteInt32LittleEndian(hierPage.AsSpan(24, 4), chunk.Length);
+
+        byte[] full = [.. hdr, .. vlrHdr, .. vlrPayload, .. hierPage, .. chunk];
         if (truncateData)
             return full[..(full.Length - 10)];
         return full;

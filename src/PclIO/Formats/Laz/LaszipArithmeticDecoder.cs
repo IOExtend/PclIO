@@ -9,17 +9,26 @@ internal sealed class LaszipArithmeticDecoder
     private const uint MaxLength = 0xFFFFFFFFu;
 
     private readonly byte[] _data;
+    private readonly int _end;
     private int _ptr;
     private uint _value;
     private uint _length;
 
     public int Position => _ptr;
 
-    public LaszipArithmeticDecoder(byte[] data, int offset = 0)
+    /// <summary>Starts decoding the stream at <paramref name="offset"/>.</summary>
+    /// <param name="data">Buffer holding the stream.</param>
+    /// <param name="offset">Position of the first byte of the stream.</param>
+    /// <param name="end">
+    /// Position after the last byte of the stream, or -1 for the end of the buffer. Bytes past it read as zero, so that a
+    /// stream stored next to another (a layer of a layered chunk) never reads the bytes of its neighbour.
+    /// </param>
+    public LaszipArithmeticDecoder(byte[] data, int offset = 0, int end = -1)
     {
         _data = data;
+        _end = end < 0 ? data.Length : Math.Min(end, data.Length);
         _ptr = offset + 3;
-        if (offset + 4 > data.Length)
+        if (offset < 0 || offset + 4 > _end)
             throw FormatError.Truncated("LASzip arithmetic stream");
 
         _value = ((uint)data[offset] << 24) |
@@ -149,7 +158,7 @@ internal sealed class LaszipArithmeticDecoder
         do
         {
             _ptr++;
-            byte b = _ptr < _data.Length ? _data[_ptr] : (byte)0;
+            byte b = _ptr < _end ? _data[_ptr] : (byte)0;
             _value = (_value << 8) | b;
         } while ((_length <<= 8) < MinLength);
     }

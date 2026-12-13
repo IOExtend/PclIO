@@ -1,4 +1,5 @@
 using System.Globalization;
+using PclIO.Formats.Laz;
 using PclIO.Internal;
 
 namespace PclIO.Formats.Copc;
@@ -73,7 +74,8 @@ public sealed class CopcDocument : PclDocument
         PclBounds octreeBounds,
         CopcInfo info,
         List<CopcNode> nodes,
-        long pointCount)
+        long pointCount,
+        LaszipLayeredItems? layered)
         : base(path, fileSize)
     {
         Version = version;
@@ -95,7 +97,8 @@ public sealed class CopcDocument : PclDocument
             recordLength: recordLength,
             scale: scale,
             offset: offset,
-            nodes: nodes);
+            nodes: nodes,
+            layered: layered);
         _scans.Add(_primaryScan);
 
         _metadata["Format"] = "Cloud Optimized Point Cloud (COPC)";
@@ -188,7 +191,7 @@ public sealed class CopcDocument : PclDocument
             : new PclBounds(new PclVector3(minX, minY, minZ), new PclVector3(maxX, maxY, maxZ));
 
         // Read VLRs to find the COPC info VLR and optional coordinate system.
-        var (copcInfo, crs) = ReadVlrs(fs, headerSize, pointDataOffset, vlrCount);
+        var (copcInfo, crs, laszipVlr) = ReadVlrs(fs, headerSize, pointDataOffset, vlrCount);
         if (copcInfo == null)
             throw FormatError.Corrupted("COPC file is missing the required COPC info VLR (user 'copc', record 1).");
 
@@ -198,6 +201,17 @@ public sealed class CopcDocument : PclDocument
         var octreeBounds = new PclBounds(
             new PclVector3(copcInfo.Center.X - copcInfo.HalfSize, copcInfo.Center.Y - copcInfo.HalfSize, copcInfo.Center.Z - copcInfo.HalfSize),
             new PclVector3(copcInfo.Center.X + copcInfo.HalfSize, copcInfo.Center.Y + copcInfo.HalfSize, copcInfo.Center.Z + copcInfo.HalfSize));
+
+        // Point formats 6 to 10 are stored with the layered compressor; the LASzip record lists the items of a record.
+        LaszipLayeredItems? layered = null;
+        if (pointFormat >= 6)
+        {
+            layered = laszipVlr != null
+                ? LaszipLayeredItems.FromItems(LaszipLayeredItems.ParseItemList(laszipVlr))
+                : LaszipLayeredItems.ForPointFormat(pointFormat, recordLength);
+            if (layered.RecordLength != recordLength)
+                throw FormatError.Corrupted($"COPC LAZ items describe {layered.RecordLength}-byte records; the header declares {recordLength} bytes.");
+        }
 
         // Read octree hierarchy
         var nodes = CopcHierarchy.ReadHierarchy(fs, copcInfo);
@@ -214,7 +228,8 @@ public sealed class CopcDocument : PclDocument
             octreeBounds,
             copcInfo,
             nodes,
-            pointCount);
+            pointCount,
+            layered);
 
         if (crs != null) doc._metadata["CoordinateSystem"] = crs;
         return doc;
@@ -248,9 +263,10 @@ public sealed class CopcDocument : PclDocument
         return _primaryScan.ReadPointsFromNodes(matchingNodes, options);
     }
 
-    private static (CopcInfo? Info, string? Crs) ReadVlrs(FileStream fs, int headerSize, uint pointDataOffset, uint vlrCount)
+    private static (CopcInfo? Info, string? Crs, byte[]? LaszipVlr) ReadVlrs(FileStream fs, int headerSize, uint pointDataOffset, uint vlrCount)
     {
         CopcInfo? copcInfo = null;
+        byte[]? laszipVlr = null;
         string? crs = null;
         long position = headerSize;
         byte[] vlrHeader = new byte[54];
@@ -298,6 +314,11 @@ public sealed class CopcDocument : PclDocument
                     double.IsFinite(gpsMin) && gpsMin != 0 ? gpsMin : null,
                     double.IsFinite(gpsMax) && gpsMax != 0 ? gpsMax : null);
             }
+            else if (userId.Equals("laszip encoded", StringComparison.Ordinal) && recordId == 22204)
+            {
+                laszipVlr = new byte[dataLength];
+                if (dataLength > 0) fs.ReadExactly(laszipVlr);
+            }
             else if (userId.Equals("LASF_Projection", StringComparison.Ordinal) && recordId == 2112)
             {
                 byte[] wktBytes = new byte[dataLength];
@@ -316,7 +337,7 @@ public sealed class CopcDocument : PclDocument
             position += dataLength;
         }
 
-        return (copcInfo, crs);
+        return (copcInfo, crs, laszipVlr);
     }
 
     private static bool TryReadEpsg(byte[] data, out ushort code)

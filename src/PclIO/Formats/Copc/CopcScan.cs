@@ -34,6 +34,7 @@ public sealed class CopcScan : PclScan
     private readonly PclVector3 _scale;
     private readonly PclVector3 _offset;
     private readonly IReadOnlyList<CopcNode> _nodes;
+    private readonly LaszipLayeredItems? _layered;
 
     internal CopcScan(
         string id,
@@ -45,7 +46,8 @@ public sealed class CopcScan : PclScan
         int recordLength,
         PclVector3 scale,
         PclVector3 offset,
-        IReadOnlyList<CopcNode> nodes)
+        IReadOnlyList<CopcNode> nodes,
+        LaszipLayeredItems? layered = null)
     {
         Id = id;
         Name = name;
@@ -57,6 +59,7 @@ public sealed class CopcScan : PclScan
         _scale = scale;
         _offset = offset;
         _nodes = nodes;
+        _layered = layered;
         HasColors = pointFormat is 2 or 3 or 5 or 7 or 8 or 10;
     }
 
@@ -104,6 +107,27 @@ public sealed class CopcScan : PclScan
             if (chunkBuffer.Length < _recordLength)
                 throw FormatError.Truncated("point 0 in COPC chunk");
 
+            // Point formats 6 to 10: each node is one chunk of the layered compressor.
+            if (_layered != null)
+            {
+                var selection = hasColor ? LaszipLayers.Points : LaszipLayers.Points & ~LaszipLayers.Rgb;
+                var reader = new LaszipLayeredChunkReader(_layered, chunkBuffer, chunkBuffer.Length, node.PointCount, selection);
+                byte[] record = new byte[_layered.RecordLength];
+                while (reader.Remaining > 0)
+                {
+                    reader.ReadPoint(record);
+                    if (globalPointIndex++ % step != 0) continue;
+                    if (!LazScan.TryConvertLayeredRecord(record, _layered, _scale, _offset, out var layeredPoint)) continue;
+
+                    layeredPoint = layeredPoint with { Index = (ulong)yielded };
+                    if (options.ApplyTransform)
+                        layeredPoint = layeredPoint with { Position = Transform.TransformPoint(layeredPoint.Position) };
+                    yield return layeredPoint;
+                    if (++yielded >= targetCount) yield break;
+                }
+                continue;
+            }
+
             // Point 0 coordinates and attributes
             int rawX0 = Bytes.ReadInt32LE(chunkBuffer.AsSpan(0, 4));
             int rawY0 = Bytes.ReadInt32LE(chunkBuffer.AsSpan(4, 4));
@@ -129,7 +153,7 @@ public sealed class CopcScan : PclScan
             }
             else
             {
-                // LAS 1.4 point format (6 to 8)
+                // Point formats 4 and 5 (the layered formats 6 to 10 are decoded above): only the first point is read
                 rawClass0 = chunkBuffer.Length > 16 ? chunkBuffer[16] : (byte)0;
                 if (hasColor && chunkBuffer.Length >= 36)
                 {

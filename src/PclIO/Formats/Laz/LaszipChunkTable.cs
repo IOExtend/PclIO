@@ -10,9 +10,9 @@ internal static class LaszipChunkTable
 {
     private const int MaxChunks = 10_000_000;
 
-    public static LaszipChunk[] Read(FileStream fs, long pointDataOffset, uint declaredChunkSize, long pointCount, long fileLength)
+    public static LaszipChunk[] Read(FileStream fs, long pointDataOffset, uint declaredChunkSize, long pointCount, long pointDataEnd)
     {
-        if (pointDataOffset + 8 > fileLength)
+        if (pointDataOffset + 8 > pointDataEnd)
             throw FormatError.Truncated("offset to LASzip chunk table");
 
         fs.Position = pointDataOffset;
@@ -22,18 +22,19 @@ internal static class LaszipChunkTable
 
         if (chunkTableOffset == -1)
         {
-            if (fileLength < 8) throw FormatError.Truncated("LASzip chunk table offset");
-            fs.Position = fileLength - 8;
+            long footerOffset = fs.Length - 8;
+            fs.Position = footerOffset;
             fs.ReadExactly(offsetBytes);
             chunkTableOffset = Bytes.ReadInt64LE(offsetBytes);
+            pointDataEnd = Math.Min(pointDataEnd, footerOffset);
         }
 
         long chunksStart = pointDataOffset + 8;
         if (chunkTableOffset + 8 == chunksStart)
             throw FormatError.Corrupted("compressor was interrupted before writing LAZ chunk table.");
 
-        if (chunkTableOffset < chunksStart || chunkTableOffset > fileLength - 8)
-            throw FormatError.Corrupted("LAZ chunk table offset is outside the file.");
+        if (chunkTableOffset < chunksStart || chunkTableOffset > pointDataEnd - 8)
+            throw FormatError.Corrupted("LAZ chunk table offset is outside the point data.");
 
         fs.Position = chunkTableOffset;
         byte[] tableHeader = new byte[8];
@@ -49,22 +50,25 @@ internal static class LaszipChunkTable
         if (numberOfChunks == 0)
             return [];
 
-        int tableDataLen = (int)(fileLength - (chunkTableOffset + 8));
+        long tableDataLen = pointDataEnd - (chunkTableOffset + 8);
         if (tableDataLen < 4)
             throw FormatError.Truncated("LAZ chunk table stream");
+        if (tableDataLen > Array.MaxLength)
+            throw FormatError.Corrupted("LAZ chunk table stream is too large.");
 
-        byte[] tableData = new byte[tableDataLen];
+        byte[] tableData = new byte[(int)tableDataLen];
         fs.ReadExactly(tableData);
 
         var dec = new LaszipArithmeticDecoder(tableData);
         var ic = new LaszipIntegerCompressor(dec, 32, 2);
 
+        bool adaptive = declaredChunkSize is 0 or uint.MaxValue;
         uint[] chunkTotals = new uint[numberOfChunks];
         uint[] chunkSizes = new uint[numberOfChunks];
 
         for (int i = 0; i < numberOfChunks; i++)
         {
-            if (declaredChunkSize == uint.MaxValue)
+            if (adaptive)
             {
                 int predTotal = i > 0 ? (int)chunkTotals[i - 1] : 0;
                 chunkTotals[i] = (uint)ic.Decompress(predTotal, 0);
@@ -80,11 +84,11 @@ internal static class LaszipChunkTable
         for (int i = 0; i < numberOfChunks; i++)
         {
             uint byteSize = chunkSizes[i];
-            if (byteSize == 0 || currentOffset + byteSize > chunkTableOffset)
+            if (currentOffset + byteSize > chunkTableOffset)
                 throw FormatError.Corrupted($"LAZ chunk {i} reaches outside the point data range.");
 
             uint chunkPts;
-            if (declaredChunkSize == uint.MaxValue)
+            if (adaptive)
             {
                 chunkPts = chunkTotals[i];
             }
@@ -97,6 +101,10 @@ internal static class LaszipChunkTable
                 long remaining = pointCount - totalPointsAllocated;
                 chunkPts = (uint)Math.Clamp(remaining, 0, declaredChunkSize);
             }
+
+            // Writers may close a file with an empty chunk after the last one; only a chunk with points needs bytes.
+            if (byteSize == 0 && chunkPts != 0)
+                throw FormatError.Corrupted($"LAZ chunk {i} has {chunkPts} points but no bytes.");
 
             chunks[i] = new LaszipChunk(currentOffset, byteSize, chunkPts);
             currentOffset += byteSize;

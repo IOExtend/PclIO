@@ -66,8 +66,9 @@ public sealed class FormatSupportDocumentationTests
         // These constraints are verified by the reader tests; keep the partial-support caveats explicit.
         Assert.Contains("point formats 0–10", rows[PclFileKind.Las][8]);
         Assert.Contains("formats 0–3", rows[PclFileKind.Laz][8]);
-        Assert.Contains("layered compressor 3", rows[PclFileKind.Laz][8]);
-        Assert.Contains("formats 6–8 anchor points only", rows[PclFileKind.Copc][8]);
+        Assert.Contains("6–10 (layered compressor 3, item version 3)", rows[PclFileKind.Laz][8]);
+        Assert.Contains("item version 4", rows[PclFileKind.Laz][8]);
+        Assert.Contains("formats 0–3 and 6–8 decompressed", rows[PclFileKind.Copc][8]);
         Assert.Contains("VIEWPOINT metadata only", rows[PclFileKind.Pcd][7]);
     }
 
