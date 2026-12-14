@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without a point stay empty.
 - Read E57 index bounds, colour limits, acquisition start and end and the file creation time. `E57DateTime` converts
   E57 GPS time to UTC with the leap seconds since 1980.
+- List E57 images through `E57Document.Images`: pinhole, spherical, cylindrical and visual reference
+  representations with their parameters and field of view, the camera pose, the linked scan, sensor details and
+  acquisition time. `ReadImage` and `ReadImageMask` return the JPEG or PNG bytes and the PNG mask.
 
 ### Changed
 

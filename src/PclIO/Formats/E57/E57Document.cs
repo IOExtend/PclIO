@@ -15,7 +15,8 @@ namespace PclIO.Formats.E57;
 /// that hold the field's range, continuing across data packets. Coordinates are Cartesian X/Y/Z or spherical range,
 /// azimuth and elevation (converted to Cartesian points); colour, intensity, validity flags, row and column index,
 /// return index and count and time stamps are read when present (see <see cref="E57Scan.ReadRecords"/> and
-/// <see cref="E57Scan.ReadGrid"/>). Image blobs are available through <see cref="ReadImageBlob"/>.
+/// <see cref="E57Scan.ReadGrid"/>). Images are listed in <see cref="Images"/> with their pinhole, spherical, cylindrical or
+/// visual reference parameters, and read with <see cref="ReadImage"/>.
 /// Not supported (reported with <see cref="NotSupportedException"/> when points are read): other codecs, and fields
 /// whose data packets drift so far apart that more than 64 MiB would have to be held to match them up.
 /// Fields outside the standard's names, such as extension normals, are not interpreted.
@@ -48,6 +49,14 @@ public sealed class E57Document : PclDocument
     /// <inheritdoc />
     public override IReadOnlyList<PclScan> Scans => _scans;
     private readonly List<PclScan> _scans = [];
+
+    /// <summary>
+    /// The images of the file (images2D), in file order, with their projection, parameters and pose. Pictures taken from a
+    /// scan's station name it in <see cref="E57Image.AssociatedScanId"/>.
+    /// </summary>
+    public IReadOnlyList<E57Image> Images => _images;
+
+    private readonly List<E57Image> _images = [];
 
     private E57Document(string path, long fileSize, uint major, uint minor, ulong pageSize, string guid, string xmlContent)
         : base(path, fileSize)
@@ -167,7 +176,38 @@ public sealed class E57Document : PclDocument
             }
         }
 
+        document._images.AddRange(E57ImageParser.Parse(root, ns, fi.Length, elem => ParsePose(elem, ns), elem => ParseDateTime(elem, ns)));
+        if (document._images.Count > 0)
+            document._metadata["ImageCount"] = document._images.Count.ToString(CultureInfo.InvariantCulture);
+
         return document;
+    }
+
+    /// <summary>Reads the encoded picture of an image: JPEG or PNG bytes as <see cref="E57ImageRepresentation.Format"/> says.</summary>
+    /// <param name="image">An image of this document.</param>
+    /// <exception cref="NotSupportedException">The image has no representation with a picture.</exception>
+    /// <exception cref="InvalidDataException">The blob is damaged, or larger than 16 MiB.</exception>
+    public byte[] ReadImage(E57Image image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        var representation = image.Representation ?? throw FormatError.Unsupported($"E57 image '{image.Name}' has no picture this reader knows.");
+        return ReadBlob(representation.Image);
+    }
+
+    /// <summary>Reads the PNG mask of an image, or null when it has none. Non-zero mask pixels mark valid picture pixels.</summary>
+    /// <param name="image">An image of this document.</param>
+    /// <exception cref="InvalidDataException">The blob is damaged, or larger than 16 MiB.</exception>
+    public byte[]? ReadImageMask(E57Image image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        return image.Representation?.Mask is { } mask ? ReadBlob(mask) : null;
+    }
+
+    private byte[] ReadBlob(E57BlobReference blob)
+    {
+        if (blob.Length is < 4 or > 16 * 1024 * 1024)
+            throw FormatError.Corrupted("E57 image blob size is outside the supported range.");
+        return ReadImageBlob(blob.FileOffset, (int)blob.Length);
     }
 
     /// <summary>Reads a paged image blob referenced by the E57 XML and validates its section header.</summary>
