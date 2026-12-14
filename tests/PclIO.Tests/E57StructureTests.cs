@@ -230,6 +230,44 @@ public sealed class E57StructureTests
         Assert.Throws<NotSupportedException>(() => scan.ReadGrid());
     }
 
+    [Theory]
+    [InlineData("", 2)]
+    [InlineData("""<columnMaximum type="Integer"/>""", 1)]
+    public void Grid_Uses_Prototype_Only_For_Missing_Column_Bounds(string columnBounds, int expectedColumns)
+    {
+        const string prototype = """
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+              <rowIndex type="Integer" minimum="0" maximum="0"/>
+              <columnIndex type="Integer" minimum="0" maximum="1"/>
+            </prototype>
+            """;
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype,
+            ScanXml = $"""
+                <indexBounds type="Structure">
+                  <rowMinimum type="Integer"/><rowMaximum type="Integer"/>
+                  {columnBounds}
+                </indexBounds>
+                """,
+            Points = [],
+            RecordCount = 1,
+            RawPackets = E57Spec.DataPacket([Floats(1), Floats(0), Floats(0), [], E57Spec.Bits(1, 1)]),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("grid.e57", spec.Build()));
+
+        var grid = Scan(doc).ReadGrid();
+
+        Assert.Equal(expectedColumns, grid.Columns);
+        Assert.Equal(expectedColumns - 1, grid.FilledCells);
+        Assert.Equal(2 - expectedColumns, grid.OutsideRecords);
+        if (expectedColumns == 2) Assert.True(grid.TryGetCell(0, 1, out _));
+    }
+
     [Fact]
     public void Grid_Cells_Keep_The_Point_Colour()
     {

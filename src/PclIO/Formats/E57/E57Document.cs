@@ -149,7 +149,7 @@ public sealed class E57Document : PclDocument
                     throw FormatError.Corrupted("E57 point data offset lies outside the file.");
 
                 var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                var indexBounds = ParseIndexBounds(elem, ns);
+                var indexBounds = ParseIndexBounds(elem, ns, layout);
                 if (indexBounds is { } ib)
                 {
                     properties["IndexBounds"] = string.Create(CultureInfo.InvariantCulture,
@@ -262,22 +262,26 @@ public sealed class E57Document : PclDocument
         return new PclBounds(new PclVector3(xMin.Value, yMin.Value, zMin.Value), new PclVector3(xMax.Value, yMax.Value, zMax.Value));
     }
 
-    // indexBounds holds six Integer elements; a missing element is 0 as an empty one is. Null when the element is absent.
-    private static E57IndexBounds? ParseIndexBounds(XElement scanElem, XNamespace ns)
+    // Missing row and column bounds come from the prototype. An explicitly empty Integer is zero.
+    private static E57IndexBounds? ParseIndexBounds(XElement scanElem, XNamespace ns, E57PointLayout? layout)
     {
         var bounds = scanElem.Element(ns + "indexBounds");
         if (bounds == null) return null;
 
-        long Get(string name)
+        long Get(string name, long fallback = 0)
         {
-            string? text = bounds.Element(ns + name)?.Value;
+            if (bounds.Element(ns + name) is not { } element) return fallback;
+            string text = element.Value;
             if (string.IsNullOrWhiteSpace(text)) return 0;
             if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long value))
                 throw FormatError.Corrupted($"E57 indexBounds element '{name}' is not a valid integer.");
             return value;
         }
 
-        return new E57IndexBounds(Get("rowMinimum"), Get("rowMaximum"), Get("columnMinimum"), Get("columnMaximum"),
+        var row = layout?.Has(E57Slot.RowIndex) == true ? layout.Encoding(E57Slot.RowIndex) : null;
+        var column = layout?.Has(E57Slot.ColumnIndex) == true ? layout.Encoding(E57Slot.ColumnIndex) : null;
+        return new E57IndexBounds(Get("rowMinimum", row?.Minimum ?? 0), Get("rowMaximum", row?.Maximum ?? 0),
+            Get("columnMinimum", column?.Minimum ?? 0), Get("columnMaximum", column?.Maximum ?? 0),
             Get("returnMinimum"), Get("returnMaximum"));
     }
 
