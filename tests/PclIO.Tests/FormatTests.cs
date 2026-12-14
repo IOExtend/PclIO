@@ -780,8 +780,9 @@ public sealed class FormatTests
               <cartesianZ type="Float" precision="single"/>
             </prototype>
             """;
-        byte[] xs = [.. BitConverter.GetBytes((ushort)0), .. BitConverter.GetBytes((ushort)1000)];
-        byte[] ys = [.. BitConverter.GetBytes(-50000), .. BitConverter.GetBytes(25000)];
+        // Each value is stored as its distance from the field minimum, in just enough bits for the range.
+        byte[] xs = E57Spec.Bits(10, 0, 1000);
+        byte[] ys = E57Spec.Bits(18, -50000 + 100000, 25000 + 100000);
         byte[] zs = [.. BitConverter.GetBytes(1.5f), .. BitConverter.GetBytes(-2.5f)];
         var spec = new E57Spec { PrototypeXml = prototype, Points = [], RecordCount = 2, RawPackets = E57Spec.DataPacket([xs, ys, zs]) };
         using var dir = new TempDirectory();
@@ -805,9 +806,10 @@ public sealed class FormatTests
               <cartesianZ type="ScaledInteger" minimum="-1099511627776" maximum="1099511627776"/>
             </prototype>
             """;
-        byte[] xs = [0xF6, 0x0A];
-        byte[] ys = [.. BitConverter.GetBytes(0u), .. BitConverter.GetBytes(200000u)];
-        byte[] zs = [.. BitConverter.GetBytes(5_000_000_000L), .. BitConverter.GetBytes(-7_000_000_000L)];
+        const long zMinimum = -1099511627776;
+        byte[] xs = E57Spec.Bits(5, 0, 20);
+        byte[] ys = E57Spec.Bits(18, 0, 200000);
+        byte[] zs = E57Spec.Bits(42, 5_000_000_000L - zMinimum, -7_000_000_000L - zMinimum);
         var spec = new E57Spec { PrototypeXml = prototype, Points = [], RecordCount = 2, RawPackets = E57Spec.DataPacket([xs, ys, zs]) };
         using var dir = new TempDirectory();
         using var doc = E57Document.Open(dir.Write("widths.e57", spec.Build()));
@@ -859,9 +861,10 @@ public sealed class FormatTests
               <cartesianZ type="ScaledInteger" minimum="0" maximum="1000" scale="0.001"/>
             </prototype>
             """;
-        byte[] xs = [0x00, 0x00, 0xE8];
-        byte[] ys = [.. BitConverter.GetBytes((ushort)0), .. BitConverter.GetBytes((ushort)1000)];
-        byte[] zs = [.. BitConverter.GetBytes((ushort)0), .. BitConverter.GetBytes((ushort)1000)];
+        // Two records need 20 bits of X; the stream ends after 8.
+        byte[] xs = [0x00];
+        byte[] ys = E57Spec.Bits(10, 0, 1000);
+        byte[] zs = E57Spec.Bits(10, 0, 1000);
         var spec = new E57Spec { PrototypeXml = prototype, Points = [], RecordCount = 2, RawPackets = E57Spec.DataPacket([xs, ys, zs]) };
         using var dir = new TempDirectory();
         using var doc = E57Document.Open(dir.Write("partial.e57", spec.Build()));
@@ -912,9 +915,9 @@ public sealed class FormatTests
               <sphericalElevation type="ScaledInteger" minimum="-180" maximum="180" scale="0.01"/>
             </prototype>
             """;
-        byte[] rs = [.. BitConverter.GetBytes((ushort)2000)];
+        byte[] rs = E57Spec.Bits(11, 2000);
         byte[] azs = [.. BitConverter.GetBytes(0.0f)];
-        byte[] els = [.. BitConverter.GetBytes((short)0)];
+        byte[] els = E57Spec.Bits(9, 0 + 180);
         var spec = new E57Spec { PrototypeXml = prototype, Points = [], RecordCount = 1, RawPackets = E57Spec.DataPacket([rs, azs, els]) };
         using var dir = new TempDirectory();
         using var doc = E57Document.Open(dir.Write("scaled-spherical.e57", spec.Build()));
@@ -1004,11 +1007,11 @@ public sealed class FormatTests
             RecordCount = 3,
             RawPackets = E57Spec.DataPacket([
                 floats(1, 2, 3), floats(4, 5, 6), floats(7, 8, 9),
-                [0, 1, 0],
+                E57Spec.Bits(1, 0, 1, 0),
                 [10, 40, 70], [20, 50, 80], [30, 60, 90],
                 [100, 110, 120],
-                [0, 0, 1],
-                [1, 0, 0],
+                E57Spec.Bits(1, 0, 0, 1),
+                E57Spec.Bits(1, 1, 0, 0),
             ]),
         };
         using var dir = new TempDirectory();
@@ -1040,7 +1043,7 @@ public sealed class FormatTests
         byte[] rs = [.. BitConverter.GetBytes(2.0f), .. BitConverter.GetBytes(2.0f)];
         byte[] azs = [.. BitConverter.GetBytes(0.0f), .. BitConverter.GetBytes(0.0f)];
         byte[] els = [.. BitConverter.GetBytes(0.0f), .. BitConverter.GetBytes(0.0f)];
-        var spec = new E57Spec { PrototypeXml = prototype, Points = [], RecordCount = 2, RawPackets = E57Spec.DataPacket([rs, azs, els, [1, 0]]) };
+        var spec = new E57Spec { PrototypeXml = prototype, Points = [], RecordCount = 2, RawPackets = E57Spec.DataPacket([rs, azs, els, E57Spec.Bits(1, 1, 0)]) };
         using var dir = new TempDirectory();
         using var doc = E57Document.Open(dir.Write("spherical-flags.e57", spec.Build()));
 
@@ -1109,13 +1112,12 @@ public sealed class FormatTests
               <intensity type="ScaledInteger" minimum="0" maximum="1000" scale="0.001"/>
             </prototype>
             """;
-        byte[] words(ushort a, ushort b) => [.. BitConverter.GetBytes(a), .. BitConverter.GetBytes(b)];
         var scaledSpec = new E57Spec
         {
             PrototypeXml = scaledPrototype,
             Points = [],
             RecordCount = 2,
-            RawPackets = E57Spec.DataPacket([floats(1, 2), floats(1, 2), floats(1, 2), words(0, 500)]),
+            RawPackets = E57Spec.DataPacket([floats(1, 2), floats(1, 2), floats(1, 2), E57Spec.Bits(10, 0, 500)]),
         };
 
         using var dir = new TempDirectory();
@@ -1135,7 +1137,7 @@ public sealed class FormatTests
     }
 
     [Fact]
-    public void E57_With_Mixed_Colour_Encodings_Reports_No_Colour()
+    public void E57_Colour_Channels_With_Different_Ranges_Are_Each_Brought_To_Bytes()
     {
         const string prototype = """
             <prototype type="Structure">
@@ -1153,21 +1155,23 @@ public sealed class FormatTests
             PrototypeXml = prototype,
             Points = [],
             RecordCount = 2,
-            RawPackets = E57Spec.DataPacket([floats(1, 2), floats(1, 2), floats(1, 2), [0, 0], [0, 0], [0, 0]]),
+            RawPackets = E57Spec.DataPacket([floats(1, 2), floats(1, 2), floats(1, 2), [0, 255], E57Spec.Bits(16, 0, 65535), [128, 255]]),
         };
         using var dir = new TempDirectory();
         using var doc = E57Document.Open(dir.Write("mixed.e57", spec.Build()));
 
-        // The colour encodings differ, so the scan is listed without colour and reads its positions.
+        // Each channel is scaled between its own limits.
         var scan = Assert.Single(doc.Scans);
-        Assert.False(scan.HasColors);
-        Assert.Equal(2, scan.ReadPoints(NoTransform).Count());
+        Assert.True(scan.HasColors);
+        var points = scan.ReadPoints(NoTransform).ToList();
+        Assert.Equal(new PclColor(0, 0, 128), points[0].Color);
+        Assert.Equal(new PclColor(255, 255, 255), points[1].Color);
     }
 
     [Fact]
-    public void E57_With_A_Validity_Stream_Of_Another_Shape_Returns_All_Points()
+    public void E57_Validity_Flags_Are_Packed_One_Bit_Per_Record()
     {
-        // A validity stream that does not hold one flag byte per record is not interpreted.
+        // A 0..1 flag takes one bit: the byte 0b10 marks the second record invalid and the first valid.
         const string prototype = """
             <prototype type="Structure">
               <cartesianX type="Float" precision="single"/>
@@ -1182,18 +1186,19 @@ public sealed class FormatTests
             PrototypeXml = prototype,
             Points = [],
             RecordCount = 2,
-            RawPackets = E57Spec.DataPacket([floats(1, 2), floats(1, 2), floats(1, 2), [1]]),
+            RawPackets = E57Spec.DataPacket([floats(1, 2), floats(1, 2), floats(1, 2), [0b10]]),
         };
         using var dir = new TempDirectory();
         using var doc = E57Document.Open(dir.Write("flags.e57", spec.Build()));
 
-        Assert.Equal(2, doc.Scans[0].ReadPoints(NoTransform).Count());
+        var point = Assert.Single(doc.Scans[0].ReadPoints(NoTransform));
+        Assert.Equal(new PclVector3(1, 1, 1), point.Position);
     }
 
     [Fact]
-    public void E57_With_A_Multi_Byte_Validity_Range_Returns_All_Points()
+    public void E57_With_A_Wide_Validity_Range_Treats_Any_Nonzero_Value_As_Invalid()
     {
-        // Only one-byte validity flags are honoured.
+        // A 0..1000 flag takes ten bits per record; any value but zero marks the record invalid.
         const string prototype = """
             <prototype type="Structure">
               <cartesianX type="Float" precision="single"/>
@@ -1203,18 +1208,18 @@ public sealed class FormatTests
             </prototype>
             """;
         byte[] floats(float a, float b) => [.. BitConverter.GetBytes(a), .. BitConverter.GetBytes(b)];
-        byte[] words(ushort a, ushort b) => [.. BitConverter.GetBytes(a), .. BitConverter.GetBytes(b)];
         var spec = new E57Spec
         {
             PrototypeXml = prototype,
             Points = [],
             RecordCount = 2,
-            RawPackets = E57Spec.DataPacket([floats(1, 2), floats(1, 2), floats(1, 2), words(1, 1)]),
+            RawPackets = E57Spec.DataPacket([floats(1, 2), floats(1, 2), floats(1, 2), E57Spec.Bits(10, 0, 700)]),
         };
         using var dir = new TempDirectory();
         using var doc = E57Document.Open(dir.Write("flags.e57", spec.Build()));
 
-        Assert.Equal(2, doc.Scans[0].ReadPoints(NoTransform).Count());
+        var point = Assert.Single(doc.Scans[0].ReadPoints(NoTransform));
+        Assert.Equal(new PclVector3(1, 1, 1), point.Position);
     }
 
     [Fact]

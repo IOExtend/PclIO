@@ -53,6 +53,12 @@ public sealed class E57Spec
 
     public ulong PageSize { get; init; } = 1024;
 
+    /// <summary>Elements added to the scan, for example indexBounds, colorLimits or acquisitionStart.</summary>
+    public string ScanXml { get; init; } = "";
+
+    /// <summary>Elements added to the root, for example creationDateTime.</summary>
+    public string RootXml { get; init; } = "";
+
     /// <summary>Text inserted between the XML declaration and the root element, for example a document type declaration.</summary>
     public string XmlPrologue { get; init; } = "";
 
@@ -105,6 +111,23 @@ public sealed class E57Spec
         }
 
         return packet;
+    }
+
+    /// <summary>Packs stored integers (value minus the field minimum) into a bit stream of the given width,
+    /// least significant bit first, as the E57 bit-pack codec lays out Integer and ScaledInteger fields.</summary>
+    public static byte[] Bits(int width, params long[] stored)
+    {
+        byte[] bytes = new byte[((width * stored.Length) + 7) / 8];
+        long bit = 0;
+        foreach (long value in stored)
+        {
+            for (int b = 0; b < width; b++, bit++)
+            {
+                if (((ulong)value >> b & 1) != 0) bytes[bit / 8] |= (byte)(1 << (int)(bit % 8));
+            }
+        }
+
+        return bytes;
     }
 
     /// <summary>A packet header only: type byte, flags and the stored (length - 1) field, with a body of zeros.</summary>
@@ -197,12 +220,14 @@ public sealed class E57Spec
               <formatVersionMajor type="Integer">1</formatVersionMajor>
               <formatVersionMinor type="Integer">0</formatVersionMinor>
               <guid type="String">{Guid}</guid>
+              {RootXml}
               <data3D type="Vector" allowHeterogeneousChildren="1">
                 <vectorChild type="Structure">
                   <guid type="String">scan-guid-001</guid>
                   <name type="String">Synthetic Scan 01</name>
                   {bounds}
                   {PoseXml}
+                  {ScanXml}
                   <points type="CompressedVector" fileOffset="{sectionOffset.ToString(CultureInfo.InvariantCulture)}" recordCount="{count.ToString(CultureInfo.InvariantCulture)}">
                     {PrototypeXml}
                     <codecs type="Vector" allowHeterogeneousChildren="1">{CodecsXml}</codecs>
