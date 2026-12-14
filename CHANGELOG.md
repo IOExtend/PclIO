@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - COPC point formats 6 to 8 return every point of each octree node instead of the first point only, and EPT LASzip
   tiles of point formats 6 to 10 are decoded.
 
+### Fixed
+
+- LAS, PLY and PCD reads with both `MaxPoints` and `SubsampleStep` return up to `MaxPoints` points, as the other
+  readers do, instead of stopping after `MaxPoints` records; vertices skipped as not finite no longer use up the limit.
+
 ## [0.1.3] - 2026-11-26
 
 ### Added
