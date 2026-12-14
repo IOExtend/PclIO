@@ -43,7 +43,10 @@ public sealed class E57Scan : PclScan
     /// <summary>True when the scan stores spherical coordinates (range, azimuth, elevation).</summary>
     public bool IsSpherical => _layout?.IsSpherical == true;
 
-    /// <summary>The indexBounds element of the scan, or null when the file has none.</summary>
+    /// <summary>
+    /// The indexBounds of the scan, or null when the file has no such element. Missing row and column bounds use
+    /// the corresponding prototype limits when available.
+    /// </summary>
     public E57IndexBounds? IndexBounds { get; }
 
     /// <summary>When the scan started, or null when the file does not say.</summary>
