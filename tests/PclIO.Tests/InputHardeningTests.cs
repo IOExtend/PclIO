@@ -417,9 +417,9 @@ public sealed class InputHardeningTests
     }
 
     [Fact]
-    public void An_E57_Float_Stream_That_Is_Not_A_Whole_Number_Of_Values_Is_Rejected()
+    public void An_E57_Float_Stream_That_Ends_Inside_A_Value_Is_Rejected()
     {
-        byte[] packet = E57Spec.DataPacket([new byte[5], new byte[4], new byte[4], new byte[1], new byte[1], new byte[1], new byte[1]]);
+        byte[] packet = E57Spec.DataPacket([new byte[3], new byte[4], new byte[4], new byte[1], new byte[1], new byte[1], new byte[1]]);
 
         Assert.Throws<InvalidDataException>(() => ReadE57(new E57Spec { Points = [], RecordCount = 1, RawPackets = packet }.Build()));
     }

@@ -1,0 +1,387 @@
+using PclIO.Formats.E57;
+using Xunit;
+
+namespace PclIO.Tests;
+
+/// <summary>Bit-packed fields, grid indices, scan grids and times in synthetic E57 files.</summary>
+public sealed class E57StructureTests
+{
+    private static readonly PclReadOptions NoTransform = new() { ApplyTransform = false };
+
+    private static E57Scan Scan(E57Document doc) => (E57Scan)doc.Scans[0];
+
+    private static byte[] Floats(params float[] values) => [.. values.SelectMany(BitConverter.GetBytes)];
+
+    private static byte[] Doubles(params double[] values) => [.. values.SelectMany(BitConverter.GetBytes)];
+
+    private static void AssertNear(PclVector3 expected, PclVector3 actual, double tolerance = 1e-6)
+    {
+        Assert.True(Math.Abs(expected.X - actual.X) <= tolerance, $"X: expected {expected.X}, got {actual.X}");
+        Assert.True(Math.Abs(expected.Y - actual.Y) <= tolerance, $"Y: expected {expected.Y}, got {actual.Y}");
+        Assert.True(Math.Abs(expected.Z - actual.Z) <= tolerance, $"Z: expected {expected.Z}, got {actual.Z}");
+    }
+
+    [Fact]
+    public void Bits_Of_A_Field_Continue_From_One_Packet_To_The_Next()
+    {
+        // 13 bits per value: the first packet ends three bits into the second record.
+        const string prototype = """
+            <prototype type="Structure">
+              <cartesianX type="ScaledInteger" minimum="-4096" maximum="4095" scale="0.01"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+            </prototype>
+            """;
+        byte[] xs = E57Spec.Bits(13, -4096 + 4096, 1234 + 4096, 4095 + 4096);
+        byte[] packets =
+        [
+            .. E57Spec.DataPacket([xs[..2], Floats(1, 2, 3), Floats(4, 5, 6)]),
+            .. E57Spec.DataPacket([xs[2..], [], []]),
+        ];
+        var spec = new E57Spec { PrototypeXml = prototype, Points = [], RecordCount = 3, RawPackets = packets };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("split.e57", spec.Build()));
+
+        var points = Scan(doc).ReadPoints(NoTransform).ToList();
+
+        Assert.Equal(3, points.Count);
+        AssertNear(new PclVector3(-40.96, 1, 4), points[0].Position);
+        AssertNear(new PclVector3(12.34, 2, 5), points[1].Position);
+        AssertNear(new PclVector3(40.95, 3, 6), points[2].Position);
+    }
+
+    [Fact]
+    public void An_Integer_Field_With_Equal_Limits_Takes_No_Bits()
+    {
+        const string prototype = """
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="ScaledInteger" minimum="7" maximum="7" scale="0.5"/>
+            </prototype>
+            """;
+        var spec = new E57Spec { PrototypeXml = prototype, Points = [], RecordCount = 2, RawPackets = E57Spec.DataPacket([Floats(1, 2), Floats(3, 4), []]) };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("constant.e57", spec.Build()));
+
+        var points = Scan(doc).ReadPoints(NoTransform).ToList();
+
+        Assert.Equal(2, points.Count);
+        Assert.All(points, p => Assert.Equal(3.5, p.Z));
+    }
+
+    private const string GridPrototype = """
+        <prototype type="Structure">
+          <cartesianX type="Float" precision="single"/>
+          <cartesianY type="Float" precision="single"/>
+          <cartesianZ type="Float" precision="single"/>
+          <intensity type="Integer" minimum="0" maximum="255"/>
+          <rowIndex type="Integer" minimum="0" maximum="7"/>
+          <columnIndex type="Integer" minimum="0" maximum="3"/>
+          <returnIndex type="Integer" minimum="0" maximum="1"/>
+          <returnCount type="Integer" minimum="1" maximum="2"/>
+        </prototype>
+        """;
+
+    private const string GridBounds = """
+        <indexBounds type="Structure">
+          <rowMinimum type="Integer">0</rowMinimum><rowMaximum type="Integer">2</rowMaximum>
+          <columnMinimum type="Integer">0</columnMinimum><columnMaximum type="Integer">3</columnMaximum>
+          <returnMinimum type="Integer">0</returnMinimum><returnMaximum type="Integer">1</returnMaximum>
+        </indexBounds>
+        """;
+
+    // Five records on a 3 by 4 grid: three cells filled, a second return on cell (0, 0) and one record on row 6,
+    // outside the index bounds.
+    private static E57Spec GridSpec(string scanXml = GridBounds) => new()
+    {
+        PrototypeXml = GridPrototype,
+        ScanXml = scanXml,
+        Points = [],
+        RecordCount = 5,
+        RawPackets = E57Spec.DataPacket([
+            Floats(5, 2, 0, 4, 1),
+            Floats(0, 0, 0, 0, 1),
+            Floats(0, 0, 3, 0, 1),
+            [10, 20, 30, 40, 50],
+            E57Spec.Bits(3, 0, 0, 2, 0, 6),
+            E57Spec.Bits(2, 0, 1, 3, 0, 0),
+            E57Spec.Bits(1, 0, 0, 0, 1, 0),
+            E57Spec.Bits(1, 2 - 1, 1 - 1, 1 - 1, 2 - 1, 1 - 1),
+        ]),
+    };
+
+    [Fact]
+    public void Records_Carry_Row_Column_And_Return_Indices()
+    {
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("grid.e57", GridSpec().Build()));
+        var scan = Scan(doc);
+
+        Assert.True(scan.HasGridIndices);
+        Assert.True(scan.HasReturnIndices);
+        Assert.Equal(new E57IndexBounds(0, 2, 0, 3, 0, 1), scan.IndexBounds);
+        Assert.Equal("rows 0..2, columns 0..3, returns 0..1", scan.Properties["IndexBounds"]);
+
+        var records = scan.ReadRecords(NoTransform).ToList();
+        Assert.Equal(5, records.Count);
+        Assert.Equal([0L, 0, 2, 0, 6], records.Select(r => r.Row!.Value));
+        Assert.Equal([0L, 1, 3, 0, 0], records.Select(r => r.Column!.Value));
+        Assert.Equal([0L, 0, 0, 1, 0], records.Select(r => r.ReturnIndex!.Value));
+        Assert.Equal([2L, 1, 1, 2, 1], records.Select(r => r.ReturnCount!.Value));
+        Assert.Equal(5.0, records[0].Range, 6);
+        Assert.Equal(3.0, records[2].Range, 6);
+        Assert.Equal([0L, 1, 2, 3, 4], records.Select(r => r.RecordNumber));
+    }
+
+    [Fact]
+    public void A_Scan_With_Grid_Indices_Reads_As_A_Grid_With_Empty_Cells()
+    {
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("grid.e57", GridSpec().Build()));
+
+        var grid = Scan(doc).ReadGrid();
+
+        Assert.Equal(3, grid.Rows);
+        Assert.Equal(4, grid.Columns);
+        Assert.Equal(3, grid.FilledCells);
+        Assert.Equal(1, grid.OverlappingRecords);
+        Assert.Equal(1, grid.OutsideRecords);
+
+        // The first return wins the cell it shares with a later return.
+        Assert.True(grid.TryGetCell(0, 0, out var first));
+        AssertNear(new PclVector3(5, 0, 0), first.Position);
+        Assert.Equal(5.0, first.Depth, 6);
+        Assert.Equal(10 / 255.0f, first.Intensity);
+        Assert.Null(first.Color);
+
+        Assert.True(grid.TryGetCell(2, 3, out var corner));
+        Assert.Equal(3.0, corner.Depth, 6);
+        Assert.False(grid.TryGetCell(1, 1, out _));
+
+        float[] depth = grid.CreateDepthMap();
+        Assert.Equal(12, depth.Length);
+        Assert.Equal(2.0f, depth[1]);
+        Assert.True(float.IsNaN(depth[4]));
+        Assert.Equal(3.0f, depth[11]);
+
+        float[] intensity = grid.CreateIntensityMap();
+        Assert.Equal(20 / 255.0f, intensity[1]);
+        Assert.True(float.IsNaN(intensity[5]));
+        Assert.Equal(new byte[36], grid.CreateColorImage());
+    }
+
+    [Fact]
+    public void A_Grid_Without_Index_Bounds_Uses_The_Field_Limits()
+    {
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("grid.e57", GridSpec(scanXml: "").Build()));
+
+        var grid = Scan(doc).ReadGrid();
+
+        Assert.Null(Scan(doc).IndexBounds);
+        Assert.Equal(8, grid.Rows);
+        Assert.Equal(4, grid.Columns);
+        Assert.Equal(4, grid.FilledCells);
+        Assert.Equal(0, grid.OutsideRecords);
+        Assert.True(grid.TryGetCell(6, 0, out _));
+    }
+
+    [Fact]
+    public void A_Decimated_Grid_Keeps_One_Point_Per_Block_Of_Cells()
+    {
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("grid.e57", GridSpec().Build()));
+
+        var grid = Scan(doc).ReadGrid(decimation: 2);
+
+        Assert.Equal(2, grid.Rows);
+        Assert.Equal(2, grid.Columns);
+        Assert.Equal(2, grid.Decimation);
+        Assert.Equal(2, grid.FilledCells);
+        Assert.Equal(2, grid.OverlappingRecords);
+
+        // Rows 0..1 and columns 0..1 fall in one cell; the first record that reached it stays.
+        Assert.True(grid.TryGetCell(0, 0, out var cell));
+        Assert.Equal(5.0, cell.Depth, 6);
+        Assert.True(grid.TryGetCell(1, 1, out _));
+    }
+
+    [Fact]
+    public void A_Grid_Larger_Than_The_Cell_Limit_Is_Refused_Before_Reading()
+    {
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("grid.e57", GridSpec().Build()));
+
+        var error = Assert.Throws<NotSupportedException>(() => Scan(doc).ReadGrid(maxCells: 11));
+        Assert.Contains("decimation", error.Message);
+        Assert.Throws<ArgumentOutOfRangeException>(() => Scan(doc).ReadGrid(decimation: 0));
+    }
+
+    [Fact]
+    public void A_Scan_Without_Grid_Indices_Cannot_Be_Read_As_A_Grid()
+    {
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("plain.e57", new E57Spec().Build()));
+        var scan = Scan(doc);
+
+        Assert.False(scan.HasGridIndices);
+        Assert.All(scan.ReadRecords(new PclReadOptions { MaxPoints = 3 }), r => Assert.Null(r.Row));
+        Assert.Throws<NotSupportedException>(() => scan.ReadGrid());
+    }
+
+    [Fact]
+    public void Grid_Cells_Keep_The_Point_Colour()
+    {
+        const string prototype = """
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+              <colorRed type="Integer" minimum="0" maximum="255"/>
+              <colorGreen type="Integer" minimum="0" maximum="255"/>
+              <colorBlue type="Integer" minimum="0" maximum="255"/>
+              <rowIndex type="Integer" minimum="0" maximum="0"/>
+              <columnIndex type="Integer" minimum="0" maximum="1"/>
+            </prototype>
+            """;
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype,
+            Points = [],
+            RecordCount = 1,
+            RawPackets = E57Spec.DataPacket([Floats(1), Floats(0), Floats(0), [200], [100], [50], [], E57Spec.Bits(1, 1)]),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("colour-grid.e57", spec.Build()));
+
+        var grid = Scan(doc).ReadGrid();
+
+        Assert.True(grid.HasColors);
+        Assert.Equal(1, grid.Rows);
+        Assert.Equal(2, grid.Columns);
+        Assert.True(grid.TryGetCell(0, 1, out var cell));
+        Assert.Equal(new PclColor(200, 100, 50), cell.Color);
+        Assert.Equal(new byte[] { 0, 0, 0, 200, 100, 50 }, grid.CreateColorImage());
+    }
+
+    private const string TimePrototype = """
+        <prototype type="Structure">
+          <cartesianX type="Float" precision="single"/>
+          <cartesianY type="Float" precision="single"/>
+          <cartesianZ type="Float" precision="single"/>
+          <timeStamp type="Float"/>
+          <isTimeStampInvalid type="Integer" minimum="0" maximum="1"/>
+        </prototype>
+        """;
+
+    // 1 January 2020, 00:00:00 UTC is this many GPS seconds: GPS time was 18 seconds ahead of UTC then.
+    private static readonly double Gps2020 = (new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero) - E57DateTime.GpsEpoch).TotalSeconds + 18;
+
+    [Fact]
+    public void Acquisition_Times_And_Point_Time_Stamps_Are_Read()
+    {
+        string times = $"""
+            <acquisitionStart type="Structure"><dateTimeValue type="Float">{Gps2020.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}</dateTimeValue><isAtomicClockReferenced type="Integer">1</isAtomicClockReferenced></acquisitionStart>
+            <acquisitionEnd type="Structure"><dateTimeValue type="Float">{(Gps2020 + 90).ToString("R", System.Globalization.CultureInfo.InvariantCulture)}</dateTimeValue></acquisitionEnd>
+            """;
+        var spec = new E57Spec
+        {
+            PrototypeXml = TimePrototype,
+            ScanXml = times,
+            RootXml = """<creationDateTime type="Structure"><dateTimeValue type="Float">0</dateTimeValue></creationDateTime>""",
+            Points = [],
+            RecordCount = 3,
+            RawPackets = E57Spec.DataPacket([Floats(1, 2, 3), Floats(0, 0, 0), Floats(0, 0, 0), Doubles(0.5, 1.25, 9), E57Spec.Bits(1, 0, 0, 1)]),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("times.e57", spec.Build()));
+        var scan = Scan(doc);
+
+        Assert.Equal("1980-01-06T00:00:00Z", doc.Metadata["CreationDateTime"]);
+        Assert.True(scan.HasTimeStamps);
+        Assert.Equal(new E57DateTime(Gps2020, IsAtomicClockReferenced: true), scan.AcquisitionStart);
+        Assert.False(scan.AcquisitionEnd!.Value.IsAtomicClockReferenced);
+        Assert.Equal(new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero), scan.AcquisitionStart!.Value.ToUtc());
+        Assert.Equal("2020-01-01T00:00:00Z", scan.Properties["AcquisitionStart"]);
+        Assert.Equal("2020-01-01T00:01:30Z", scan.Properties["AcquisitionEnd"]);
+
+        var records = scan.ReadRecords(NoTransform).ToList();
+        Assert.Equal(0.5, records[0].TimeStamp);
+        Assert.Equal(1.25, records[1].TimeStamp);
+        Assert.Null(records[2].TimeStamp);
+
+        // A time stamp counts from the start of the acquisition.
+        var taken = scan.AcquisitionStart.Value.AddSeconds(records[1].TimeStamp!.Value).ToUtc();
+        Assert.Equal(new DateTimeOffset(2020, 1, 1, 0, 0, 1, 250, TimeSpan.Zero), taken);
+    }
+
+    [Theory]
+    [InlineData(1981, 6, 30, 23, 59, 59, 0)]
+    [InlineData(1981, 7, 1, 0, 0, 0, 1)]
+    [InlineData(2016, 12, 31, 23, 59, 59, 17)]
+    [InlineData(2017, 1, 1, 0, 0, 0, 18)]
+    [InlineData(2026, 12, 14, 8, 0, 0, 18)]
+    public void Gps_Seconds_Turn_Into_Utc_With_The_Leap_Seconds_Of_Their_Time(int year, int month, int day, int hour, int minute, int second, int leap)
+    {
+        var utc = new DateTimeOffset(year, month, day, hour, minute, second, TimeSpan.Zero);
+        var time = new E57DateTime((utc - E57DateTime.GpsEpoch).TotalSeconds + leap);
+
+        Assert.Equal(leap, time.LeapSecondOffset);
+        Assert.Equal(utc, time.ToUtc());
+    }
+
+    [Fact]
+    public void A_Gps_Time_Outside_The_Date_Range_Is_Refused()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new E57DateTime(double.NaN).ToUtc());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new E57DateTime(1e300).ToUtc());
+        Assert.Equal(E57DateTime.GpsEpoch, new E57DateTime(0).ToUtc());
+    }
+
+    [Fact]
+    public void Float_Colour_Channels_Are_Scaled_Between_The_Colour_Limits()
+    {
+        const string prototype = """
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+              <colorRed type="Float" precision="single"/>
+              <colorGreen type="Float" precision="single"/>
+              <colorBlue type="Float" precision="single"/>
+            </prototype>
+            """;
+        const string limits = """
+            <colorLimits type="Structure">
+              <colorRedMinimum type="Float">0</colorRedMinimum><colorRedMaximum type="Float">1</colorRedMaximum>
+              <colorGreenMinimum type="Float">0</colorGreenMinimum><colorGreenMaximum type="Float">1</colorGreenMaximum>
+              <colorBlueMinimum type="Float">0</colorBlueMinimum><colorBlueMaximum type="Float">1</colorBlueMaximum>
+            </colorLimits>
+            """;
+        byte[] packet = E57Spec.DataPacket([Floats(1), Floats(1), Floats(1), Floats(1), Floats(0.5f), Floats(2)]);
+        using var dir = new TempDirectory();
+        using var withLimits = E57Document.Open(dir.Write("limits.e57",
+            new E57Spec { PrototypeXml = prototype, ScanXml = limits, Points = [], RecordCount = 1, RawPackets = packet }.Build()));
+        using var withoutLimits = E57Document.Open(dir.Write("no-limits.e57",
+            new E57Spec { PrototypeXml = prototype, Points = [], RecordCount = 1, RawPackets = packet }.Build()));
+
+        Assert.True(withLimits.Scans[0].HasColors);
+        Assert.Equal(new PclColor(255, 128, 255), withLimits.Scans[0].ReadPoints(NoTransform).Single().Color);
+
+        // A Float channel says nothing of its range, so without colour limits the scan has no colour.
+        Assert.False(withoutLimits.Scans[0].HasColors);
+        Assert.Null(withoutLimits.Scans[0].ReadPoints(NoTransform).Single().Color);
+    }
+
+    [Fact]
+    public void A_Codec_Other_Than_Bit_Packing_Lists_The_Scan_But_Is_Not_Decoded()
+    {
+        var spec = new E57Spec { CodecsXml = """<vectorChild type="Structure"><inputs type="Vector"/></vectorChild>""" };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("codec.e57", spec.Build()));
+
+        Assert.Single(doc.Scans);
+        Assert.Throws<NotSupportedException>(() => Scan(doc).ReadPoints().ToList());
+    }
+}

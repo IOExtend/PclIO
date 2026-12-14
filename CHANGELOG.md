@@ -18,9 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   colour, near infrared, wave packet and extra byte layers, and accept LAZ files with LAS 1.4 and 1.5 headers.
   Read fixed and adaptive chunks, including tables that end with an empty chunk. Item version 4 is unsupported.
 - Read the LAZ coordinate system in LAS 1.5 from WKT stored in either a VLR or an EVLR.
+- Read E57 row, column and return indices and point time stamps through `E57Scan.ReadRecords`, and read a structured
+  E57 scan as a grid of depth, intensity and colour through `E57Scan.ReadGrid`, with optional decimation. Cells
+  without a point stay empty.
+- Read E57 index bounds, colour limits, acquisition start and end and the file creation time. `E57DateTime` converts
+  E57 GPS time to UTC with the leap seconds since 1980.
 
 ### Changed
 
+- E57 Integer and ScaledInteger fields are decoded as the bit-pack codec stores them: the distance from the field
+  minimum in just enough bits for the range, continuing across packets. Files with 19, 21 or 24-bit coordinates,
+  or with a minimum other than zero, used to give wrong positions; one and two-bit validity flags used to be ignored.
 - COPC point formats 6 to 8 return every point of each octree node instead of the first point only, and EPT LASzip
   tiles of point formats 6 to 10 are decoded.
 
