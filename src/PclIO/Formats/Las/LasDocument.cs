@@ -476,10 +476,20 @@ public sealed class LasScan : PclScan
         int recordsPerChunk = Math.Max(1, MaxChunkBytes / _recordLength);
         byte[] chunk = new byte[recordsPerChunk * _recordLength];
         long yielded = 0;
+        int want = 0;
 
-        for (long start = 0; start < targetCount; start += recordsPerChunk)
+        // The limit counts returned points, so with a step, or records that are skipped, more records than the limit
+        // are read. Each chunk stops at the last record the remaining points need, so a limited read of a truncated
+        // file does not fail on records it never uses.
+        for (long start = 0; start < PointCount; start += want)
         {
-            int want = (int)Math.Min(recordsPerChunk, targetCount - start);
+            long firstKept = (start + step - 1) / step * step;
+            if (firstKept >= PointCount) break;
+            long remaining = targetCount - yielded;
+            long end = remaining - 1 > (PointCount - 1 - firstKept) / step
+                ? PointCount
+                : firstKept + ((remaining - 1) * step) + 1;
+            want = (int)Math.Min(recordsPerChunk, end - start);
             long byteOffset = _pointDataOffset + (start * (long)_recordLength);
             if (byteOffset < 0 || want > (pointDataEnd - byteOffset) / _recordLength)
                 throw FormatError.Truncated("point records");

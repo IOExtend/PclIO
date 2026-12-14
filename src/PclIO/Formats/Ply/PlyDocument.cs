@@ -437,7 +437,8 @@ public sealed class PlyScan : PclScan
                 bufferSize: 65536, leaveOpen: true);
             for (long s = 0; s < _vertexLineSkip; s++)
                 if (reader.ReadLine() == null) throw FormatError.Truncated("vertex data");
-            for (long i = 0; i < targetCount; i++)
+            // The limit counts returned points, so a step or skipped vertices read past it.
+            for (long i = 0; i < PointCount; i++)
             {
                 string? line = reader.ReadLine();
                 if (line == null) throw FormatError.Truncated("vertex data");
@@ -463,9 +464,10 @@ public sealed class PlyScan : PclScan
         byte[] chunk = new byte[(long)recordsPerChunk * stride];
         var record = new byte[stride];
 
-        for (long start = 0; start < targetCount; start += recordsPerChunk)
+        // The open checked that every declared vertex fits the file, so the records past the limit can be read.
+        for (long start = 0; start < PointCount; start += recordsPerChunk)
         {
-            int want = (int)Math.Min(recordsPerChunk, targetCount - start);
+            int want = (int)Math.Min(recordsPerChunk, PointCount - start);
             long byteOffset = _vertexDataOffset + (start * (long)stride);
             if (byteOffset < 0 || want > (fs.Length - byteOffset) / stride)
                 throw FormatError.Truncated("vertex data");

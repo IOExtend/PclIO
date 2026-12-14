@@ -458,7 +458,8 @@ public sealed class PcdScan : PclScan
             fs.Position = _header.DataStart;
             using var reader = new StreamReader(fs, System.Text.Encoding.ASCII, detectEncodingFromByteOrderMarks: false,
                 bufferSize: 65536, leaveOpen: true);
-            for (long i = 0; i < targetCount; i++)
+            // The limit counts returned points, so a step or skipped points read past it.
+            for (long i = 0; i < PointCount; i++)
             {
                 string? line = ReadDataLine(reader);
                 if (line == null) throw FormatError.Truncated("point data");
@@ -486,7 +487,7 @@ public sealed class PcdScan : PclScan
 
         byte[] records = ReadDecompressedRecords(fs);
         int recordSize = _header.RecordSize;
-        for (long i = 0; i < targetCount; i++)
+        for (long i = 0; i < PointCount; i++)
         {
             if ((i % step) != 0) continue;
             var point = ParseBinaryPoint(records.AsSpan((int)(i * recordSize), recordSize), out bool valid);
@@ -513,7 +514,8 @@ public sealed class PcdScan : PclScan
         long parsed = 0;
         long yielded = 0;
 
-        while (parsed < targetCount)
+        // The limit counts returned points, so a step or skipped points parse past it.
+        while (parsed < PointCount)
         {
             int read = fs.Read(chunk, 0, chunk.Length);
             if (read == 0) throw FormatError.Truncated("point data");
@@ -546,7 +548,7 @@ public sealed class PcdScan : PclScan
             }
 
             // Parse the whole records of this chunk.
-            while (pos + recordSize <= read && parsed < targetCount)
+            while (pos + recordSize <= read && parsed < PointCount)
             {
                 if (parsed % step == 0)
                 {
@@ -565,7 +567,7 @@ public sealed class PcdScan : PclScan
             }
 
             // Carry the partial record into the next chunk.
-            if (pos < read && parsed < targetCount)
+            if (pos < read && parsed < PointCount)
             {
                 chunk.AsSpan(pos, read - pos).CopyTo(carry);
                 carryLen = read - pos;

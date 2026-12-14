@@ -2566,6 +2566,53 @@ public sealed class FormatTests
         Assert.Equal([0UL, 1UL, 2UL, 3UL, 4UL, 5UL, 6UL, 7UL], ranged.Select(p => p.Index));
     }
 
+    [Theory]
+    [InlineData("las", "")]
+    [InlineData("ply", "ascii")]
+    [InlineData("ply", "binary_little_endian")]
+    [InlineData("pcd", "ascii")]
+    [InlineData("pcd", "binary")]
+    [InlineData("pcd", "binary_compressed")]
+    public void Limit_Counts_Returned_Points_When_A_Step_Is_Set(string kind, string data)
+    {
+        // The limit caps the points a read returns, as in the other readers, not the records it looks at.
+        using var dir = new TempDirectory();
+        byte[] bytes = kind switch
+        {
+            "las" => SyntheticFixtures.CreateSyntheticLas(
+                [.. Enumerable.Range(0, 8).Select(i => new LasSamplePoint(i, 0, 0))]),
+            "ply" => SyntheticFixtures.CreateSyntheticPly(
+                [.. Enumerable.Range(0, 8).Select(i => new PlySamplePoint(i, 0, 0))], format: data),
+            _ => SyntheticFixtures.CreateSyntheticPcd(
+                [.. Enumerable.Range(0, 8).Select(i => new PcdSamplePoint(i, 0, 0))], data: data),
+        };
+        using var doc = PclFile.Open(dir.Write("sample." + kind, bytes));
+
+        var points = doc.Scans[0].ReadPoints(new PclReadOptions { MaxPoints = 3, SubsampleStep = 2, ApplyTransform = false })
+            .ToList();
+
+        Assert.Equal([0.0, 2.0, 4.0], points.Select(p => Math.Round(p.X, 3)));
+        Assert.Equal([0UL, 1UL, 2UL], points.Select(p => p.Index));
+    }
+
+    [Fact]
+    public void Las_Limited_Stepped_Read_Of_A_Truncated_File_Reads_Only_The_Records_It_Needs()
+    {
+        // Three records are stored but far more are declared; the two stepped points need only the first and third.
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas(LasPoints, legacyCountOverride: uint.MaxValue);
+        using var doc = LasDocument.Open(dir.Write("sample.las", bytes));
+
+        var points = doc.Scans[0].ReadPoints(new PclReadOptions { MaxPoints = 2, SubsampleStep = 2, ApplyTransform = false })
+            .ToList();
+
+        Assert.Equal([1.0, 7.0], points.Select(p => Math.Round(p.X, 3)));
+        Assert.Throws<InvalidDataException>(() =>
+        {
+            _ = doc.Scans[0].ReadPoints(new PclReadOptions { MaxPoints = 3, SubsampleStep = 2 }).ToList();
+        });
+    }
+
     [Fact]
     public void Las_Of_Exporter_Output_Reads_Back()
     {
