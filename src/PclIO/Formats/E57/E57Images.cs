@@ -36,7 +36,7 @@ public enum E57ImageFormat
 public readonly record struct E57BlobReference(ulong FileOffset, long Length);
 
 /// <summary>
-/// One representation of an E57 image (the standard allows one per image): the projection, the encoded picture, an
+/// One representation of an E57 image: the projection, the encoded picture, an
 /// optional PNG mask and the projection parameters. Lengths are in metres and angles in radians, as the standard defines.
 /// </summary>
 public sealed class E57ImageRepresentation
@@ -108,7 +108,7 @@ public sealed class E57ImageRepresentation
     /// </summary>
     public double? HorizontalFieldOfView => Projection switch
     {
-        E57ImageProjection.Pinhole when FocalLength > 0 && PixelWidth > 0 => 2 * Math.Atan(Width * PixelWidth.Value / 2 / FocalLength.Value),
+        E57ImageProjection.Pinhole => PinholeFieldOfView(Width, PixelWidth, PrincipalPointX),
         E57ImageProjection.Spherical or E57ImageProjection.Cylindrical when PixelWidth > 0 => Width * PixelWidth,
         _ => null,
     };
@@ -119,21 +119,30 @@ public sealed class E57ImageRepresentation
     /// </summary>
     public double? VerticalFieldOfView => Projection switch
     {
-        E57ImageProjection.Pinhole when FocalLength > 0 && PixelHeight > 0 => 2 * Math.Atan(Height * PixelHeight.Value / 2 / FocalLength.Value),
+        E57ImageProjection.Pinhole => PinholeFieldOfView(Height, PixelHeight, PrincipalPointY),
         E57ImageProjection.Spherical when PixelHeight > 0 => Height * PixelHeight,
         _ => null,
     };
+
+    private double? PinholeFieldOfView(long size, double? pixelSize, double? principalPoint)
+    {
+        if (size <= 0 || pixelSize is not double pixel || pixel <= 0 ||
+            FocalLength is not double focal || focal <= 0 || principalPoint is not double center)
+            return null;
+
+        return Math.Atan2((size - center) * pixel, focal) - Math.Atan2(-center * pixel, focal);
+    }
 }
 
 /// <summary>
 /// An image of an E57 file (an entry of images2D): its identity, the scan it belongs to, the camera pose and its
-/// representation. The pixels are read with <see cref="E57Document.ReadImage"/>.
+/// representations. The pixels are read with <see cref="E57Document.ReadImage(E57Image)"/>.
 /// </summary>
 public sealed class E57Image
 {
     internal E57Image(string id, string name, string? description, string? associatedScanId, E57DateTime? acquisitionTime,
         string? sensorVendor, string? sensorModel, string? sensorSerialNumber, PclTransform transform,
-        E57ImageRepresentation? representation)
+        E57ImageRepresentation? geometricRepresentation, E57ImageRepresentation? visualReferenceRepresentation)
     {
         Id = id;
         Name = name;
@@ -144,7 +153,8 @@ public sealed class E57Image
         SensorModel = sensorModel;
         SensorSerialNumber = sensorSerialNumber;
         Transform = transform;
-        Representation = representation;
+        Representation = geometricRepresentation ?? visualReferenceRepresentation;
+        VisualReferenceRepresentation = visualReferenceRepresentation;
     }
 
     /// <summary>The image GUID, or "image-N" when the file gives none.</summary>
@@ -174,8 +184,11 @@ public sealed class E57Image
     /// <summary>The camera pose, from the camera's own coordinates to the file's coordinates. Identity when the file gives none.</summary>
     public PclTransform Transform { get; }
 
-    /// <summary>The projection and its picture; null when the image has no representation that this reader knows.</summary>
+    /// <summary>The geometric representation if present, otherwise the visual reference, or null when neither is available.</summary>
     public E57ImageRepresentation? Representation { get; }
+
+    /// <summary>The visual reference picture, if present, including when the image also has a geometric representation.</summary>
+    public E57ImageRepresentation? VisualReferenceRepresentation { get; }
 }
 
 /// <summary>Reads the images2D section of the E57 XML.</summary>
@@ -186,7 +199,6 @@ internal static class E57ImageParser
         ("pinholeRepresentation", E57ImageProjection.Pinhole),
         ("sphericalRepresentation", E57ImageProjection.Spherical),
         ("cylindricalRepresentation", E57ImageProjection.Cylindrical),
-        ("visualReferenceRepresentation", E57ImageProjection.VisualReference),
     ];
 
     public static List<E57Image> Parse(XElement root, XNamespace ns, long fileLength, Func<XElement, PclTransform> parsePose,
@@ -212,6 +224,10 @@ internal static class E57ImageParser
                 }
             }
 
+            var visualReference = elem.Element(ns + "visualReferenceRepresentation") is { } visual
+                ? ParseRepresentation(visual, ns, E57ImageProjection.VisualReference, fileLength)
+                : null;
+
             images.Add(new E57Image(
                 Text("guid") ?? $"image-{index}",
                 Text("name") ?? $"Image {index}",
@@ -222,7 +238,8 @@ internal static class E57ImageParser
                 Text("sensorModel"),
                 Text("sensorSerialNumber"),
                 parsePose(elem),
-                representation));
+                representation,
+                visualReference));
         }
 
         return images;

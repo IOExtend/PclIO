@@ -16,7 +16,7 @@ namespace PclIO.Formats.E57;
 /// azimuth and elevation (converted to Cartesian points); colour, intensity, validity flags, row and column index,
 /// return index and count and time stamps are read when present (see <see cref="E57Scan.ReadRecords"/> and
 /// <see cref="E57Scan.ReadGrid"/>). Images are listed in <see cref="Images"/> with their pinhole, spherical, cylindrical or
-/// visual reference parameters, and read with <see cref="ReadImage"/>.
+/// visual reference parameters, and read with <see cref="ReadImage(E57Image)"/>.
 /// Not supported (reported with <see cref="NotSupportedException"/> when points are read): other codecs, and fields
 /// whose data packets drift so far apart that more than 64 MiB would have to be held to match them up.
 /// Fields outside the standard's names, such as extension normals, are not interpreted.
@@ -183,24 +183,41 @@ public sealed class E57Document : PclDocument
         return document;
     }
 
-    /// <summary>Reads the encoded picture of an image: JPEG or PNG bytes as <see cref="E57ImageRepresentation.Format"/> says.</summary>
+    /// <summary>Reads the encoded picture of the image's default <see cref="E57Image.Representation"/>.</summary>
     /// <param name="image">An image of this document.</param>
     /// <exception cref="NotSupportedException">The image has no representation with a picture.</exception>
     /// <exception cref="InvalidDataException">The blob is damaged, or larger than 16 MiB.</exception>
-    public byte[] ReadImage(E57Image image)
+    public byte[] ReadImage(E57Image image) => ReadImage(image, projection: null);
+
+    /// <summary>Reads the JPEG or PNG bytes of the requested image representation.</summary>
+    /// <param name="image">An image of this document.</param>
+    /// <param name="projection">The requested projection, or null for the default representation.</param>
+    /// <exception cref="NotSupportedException">The image has no picture with the requested projection.</exception>
+    /// <exception cref="InvalidDataException">The blob is damaged, or larger than 16 MiB.</exception>
+    public byte[] ReadImage(E57Image image, E57ImageProjection? projection)
     {
-        ArgumentNullException.ThrowIfNull(image);
-        var representation = image.Representation ?? throw FormatError.Unsupported($"E57 image '{image.Name}' has no picture this reader knows.");
+        var representation = FindImageRepresentation(image, projection)
+            ?? throw FormatError.Unsupported($"E57 image '{image.Name}' has no picture for the requested representation.");
         return ReadBlob(representation.Image);
     }
 
     /// <summary>Reads the PNG mask of an image, or null when it has none. Non-zero mask pixels mark valid picture pixels.</summary>
     /// <param name="image">An image of this document.</param>
     /// <exception cref="InvalidDataException">The blob is damaged, or larger than 16 MiB.</exception>
-    public byte[]? ReadImageMask(E57Image image)
+    public byte[]? ReadImageMask(E57Image image) => ReadImageMask(image, projection: null);
+
+    /// <summary>Reads the PNG mask of the requested representation, or null when no mask is available.</summary>
+    /// <param name="image">An image of this document.</param>
+    /// <param name="projection">The requested projection, or null for the default representation.</param>
+    /// <exception cref="InvalidDataException">The blob is damaged, or larger than 16 MiB.</exception>
+    public byte[]? ReadImageMask(E57Image image, E57ImageProjection? projection) =>
+        FindImageRepresentation(image, projection)?.Mask is { } mask ? ReadBlob(mask) : null;
+
+    private static E57ImageRepresentation? FindImageRepresentation(E57Image image, E57ImageProjection? projection)
     {
         ArgumentNullException.ThrowIfNull(image);
-        return image.Representation?.Mask is { } mask ? ReadBlob(mask) : null;
+        if (projection == E57ImageProjection.VisualReference) return image.VisualReferenceRepresentation;
+        return projection is null || image.Representation?.Projection == projection ? image.Representation : null;
     }
 
     private byte[] ReadBlob(E57BlobReference blob)
