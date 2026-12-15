@@ -393,6 +393,26 @@ public sealed class CliTests
         Assert.Contains("points-capped", result.Err);
     }
 
+    [Theory]
+    [InlineData("11,21,31", false)]
+    [InlineData("12,22,32", true)]
+    public void Export_Scene_Filters_Before_Limit_And_Reports_Only_Excess_Matches(string max, bool capped)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("filter.las", SyntheticFixtures.CreateSyntheticLas(
+            [new(0, 0, 0, Classification: 2), new(10, 20, 30, Classification: 5),
+             new(11, 21, 31, Classification: 2), new(12, 22, 32, Classification: 2)]));
+        string output = dir.PathOf("out.scene.json");
+
+        var result = Run("export", input, output, "--bounds", $"10,20,30,{max}", "--class", "2", "--limit", "1");
+
+        Assert.Equal(Program.ExitOk, result.Exit);
+        var scene = IOScene.SceneJson.Load(output);
+        Assert.Equal(new IOScene.Vector3d(11, 21, 31), Assert.Single(Assert.Single(scene.Geometries).Vertices));
+        Assert.Contains("classifications-dropped", result.Err);
+        Assert.Equal(capped, result.Err.Contains("points-capped", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Export_Scene_Rejects_No_Transform()
     {

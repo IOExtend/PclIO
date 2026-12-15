@@ -17,10 +17,9 @@ public sealed record PclSceneOptions
     private readonly long? _maxPoints = 1_000_000;
 
     /// <summary>
-    /// Maximum number of points in the scene, across all scans; null for no limit. The IOScene contract holds small
-    /// clouds in memory and puts large point clouds outside the model, so the default caps the scene at 1,000,000 points.
-    /// Points beyond the cap are left out and reported with a <c>points-capped</c> diagnostic. Must not be negative;
-    /// 0 makes a scene without geometry.
+    /// Maximum number of points in the scene across all scans. Null removes the limit. The default caps the scene at
+    /// 1,000,000 points. Zero keeps scan metadata without reading points. With filters, <c>points-capped</c> is reported
+    /// only for a positive limit and after finding an extra matching point. Must not be negative.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The value is negative.</exception>
     public long? MaxPoints
@@ -32,6 +31,13 @@ public sealed record PclSceneOptions
             _maxPoints = value;
         }
     }
+
+    /// <summary>Inclusive crop in the transformed source coordinates, before <see cref="MetresPerUnit"/> is applied.
+    /// Null disables cropping.</summary>
+    public PclBounds? Bounds { get; init; }
+
+    /// <summary>Keep only points with this classification code. Null disables filtering; a code excludes unclassified points.</summary>
+    public byte? Classification { get; init; }
 
     private readonly int _subsampleStep = 1;
 

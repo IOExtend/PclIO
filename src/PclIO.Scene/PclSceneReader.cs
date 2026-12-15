@@ -91,6 +91,10 @@ public static class PclSceneReader
         scene.Elements.Add(root);
 
         long remaining = options.MaxPoints ?? long.MaxValue;
+        bool filtered = options.Bounds.HasValue || options.Classification.HasValue;
+        // Declared counts include rejected points. With filters, look only one match past a positive cap.
+        bool checkExtraMatch = filtered && options.MaxPoints is > 0 and < long.MaxValue;
+        bool extraMatchFound = false;
         long totalRead = 0;
         int scansWithPoints = 0;
         int scansWithColors = 0;
@@ -135,11 +139,13 @@ public static class PclSceneReader
                 element.PropertySetIds.Add(set.Id);
             }
 
-            if (remaining <= 0) continue;
+            if (remaining <= 0 && (!checkExtraMatch || extraMatchFound)) continue;
 
             var readOptions = new PclReadOptions
             {
-                MaxPoints = remaining,
+                MaxPoints = checkExtraMatch ? remaining + 1 : remaining,
+                Bounds = options.Bounds,
+                Classification = options.Classification,
                 SubsampleStep = options.SubsampleStep,
                 MaxDegreeOfParallelism = options.MaxDegreeOfParallelism,
                 ApplyTransform = true,
@@ -153,6 +159,12 @@ public static class PclSceneReader
 
             foreach (PclPoint point in scan.ReadPoints(readOptions))
             {
+                if (checkExtraMatch && vertices.Count == remaining)
+                {
+                    extraMatchFound = true;
+                    break;
+                }
+
                 vertices.Add(new Vector3d(point.X * scale, point.Y * scale, point.Z * scale));
                 options.PointObserver?.Invoke(geometryId, point);
                 if (point.Color.HasValue) hasColors = true;
@@ -177,7 +189,7 @@ public static class PclSceneReader
 
             if (vertices.Count == 0)
             {
-                emptyScans++;
+                if (remaining > 0) emptyScans++;
                 continue;
             }
 
@@ -205,7 +217,13 @@ public static class PclSceneReader
             });
         }
 
-        if (options.MaxPoints.HasValue && totalRead >= options.MaxPoints.Value)
+        if (extraMatchFound)
+        {
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "points-capped",
+                string.Create(CultureInfo.InvariantCulture,
+                    $"The point limit of {options.MaxPoints} was reached; additional matching points are not in the scene.")));
+        }
+        else if (!filtered && options.MaxPoints.HasValue && totalRead >= options.MaxPoints.Value)
         {
             long omitted = document.TotalPointCount - totalRead;
             if (omitted > 0)

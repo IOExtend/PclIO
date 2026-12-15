@@ -435,9 +435,6 @@ public static class Program
         string format = ParseFormat(parsed, ExportFormats) ?? FormatFromExtension(outputArg);
         var options = BuildOptions(parsed, defaultLimit: null);
 
-        if (format is "json" or "scene" && (options.Bounds.HasValue || options.Classification.HasValue))
-            throw Usage("--bounds and --class are not supported with --format json or scene");
-
         if (parsed.Flags.Contains("--ply-ascii") && format != "ply")
             throw Usage("--ply-ascii is only supported with --format ply");
 
@@ -450,6 +447,8 @@ public static class Program
         if (format == "json")
         {
             // The JSON exporter builds its own read options and takes an int point limit.
+            if (options.Bounds.HasValue || options.Classification.HasValue)
+                throw Usage("--bounds and --class are not supported with --format json");
             if (parsed.Values.ContainsKey("--step") || parsed.Flags.Contains("--no-transform"))
                 throw Usage("--step and --no-transform are not supported with --format json");
             if (options.MaxPoints > int.MaxValue)
@@ -553,6 +552,8 @@ public static class Program
                     // Without --limit the adapter's own cap applies, so a huge cloud cannot fill the disk by accident.
                     MaxPoints = options.MaxPoints ?? PclIO.Scene.PclSceneOptions.Default.MaxPoints,
                     SubsampleStep = options.SubsampleStep,
+                    Bounds = options.Bounds,
+                    Classification = options.Classification,
                 };
                 count = WriteThroughTempFile(output, stderr, force, fs =>
                 {
