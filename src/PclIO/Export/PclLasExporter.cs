@@ -105,12 +105,6 @@ public static class PclLasExporter
         double offsetY = lasOptions.Offset?.Y ?? bounds.Min.Y;
         double offsetZ = lasOptions.Offset?.Z ?? bounds.Min.Z;
 
-        // Record coordinates are int32 multiples of the scale; with an explicit offset both ends must fit.
-        if ((bounds.Max.X - offsetX) / scale > int.MaxValue || (bounds.Min.X - offsetX) / scale < int.MinValue ||
-            (bounds.Max.Y - offsetY) / scale > int.MaxValue || (bounds.Min.Y - offsetY) / scale < int.MinValue ||
-            (bounds.Max.Z - offsetZ) / scale > int.MaxValue || (bounds.Min.Z - offsetZ) / scale < int.MinValue)
-            throw new NotSupportedException($"The coordinates do not fit int32 with LAS {(is14 ? "1.4" : "1.2")} and the configured scale and offset.");
-
         // LAS bounds describe the decoded point records, not the unquantized source positions.
         // Positive scale makes quantization monotonic, so only the six extrema need to be rounded.
         PclBounds encodedBounds = count == 0 ? bounds : new PclBounds(
@@ -237,8 +231,13 @@ public static class PclLasExporter
         return written;
     }
 
-    private static int Quantize(double value, double offset, double scale) =>
-        checked((int)Math.Round((value - offset) / scale));
+    private static int Quantize(double value, double offset, double scale)
+    {
+        double rounded = Math.Round((value - offset) / scale);
+        if (!(rounded >= int.MinValue && rounded <= int.MaxValue))
+            throw new NotSupportedException("The rounded coordinates do not fit int32 with the configured LAS scale and offset.");
+        return (int)rounded;
+    }
 
     private static double Decode(int value, double offset, double scale) => offset + value * scale;
 
