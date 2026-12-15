@@ -235,6 +235,13 @@ public sealed class CopcDocument : PclDocument
         return doc;
     }
 
+    /// <inheritdoc />
+    public override IEnumerable<PclPoint> ReadAllPoints(PclReadOptions? options = null) =>
+        // COPC has exactly one scan: pass the crop through rather than filtering after its full read.
+        options is { Bounds: not null, SubsampleStep: 1 }
+            ? _primaryScan.ReadPoints(options)
+            : base.ReadAllPoints(options);
+
     /// <summary>Finds octree nodes whose voxel bounding box intersects the given spatial bounds.</summary>
     /// <param name="bounds">Query bounding box.</param>
     /// <param name="maxLevel">Optional maximum octree level to include.</param>

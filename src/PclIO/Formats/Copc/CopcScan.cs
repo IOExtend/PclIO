@@ -66,8 +66,14 @@ public sealed class CopcScan : PclScan
     /// <summary>Streams points across the octree nodes of this scan.</summary>
     public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
     {
-        return ReadPointsFromNodes(_nodes, options);
+        return ReadPointsFromNodes(NodesForRead(options), options);
     }
+
+    internal IEnumerable<CopcNode> NodesForRead(PclReadOptions? options) =>
+        // Skipping nodes with a sampling step would change the phase of the running raw index.
+        options is { Bounds: { } bounds, SubsampleStep: 1 } && (!options.ApplyTransform || Transform.IsIdentity)
+            ? _nodes.Where(node => node.Bounds.Intersects(bounds))
+            : _nodes;
 
     /// <summary>Streams points from the specified octree nodes.</summary>
     internal IEnumerable<PclPoint> ReadPointsFromNodes(IEnumerable<CopcNode> nodes, PclReadOptions? options = null) =>
