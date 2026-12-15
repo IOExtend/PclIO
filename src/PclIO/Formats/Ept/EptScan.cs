@@ -7,6 +7,7 @@ namespace PclIO.Formats.Ept;
 public sealed class EptScan : PclScan
 {
     private const int MaxTileMemory = 64 * 1024 * 1024; // 64 MB max per tile
+    private const int BinaryBatchBytes = 64 * 1024;
 
     /// <inheritdoc />
     public override string Id { get; }
@@ -133,32 +134,48 @@ public sealed class EptScan : PclScan
             }
             else
             {
-                // Binary or Zstandard point stream
+                // Zstandard still needs one decoded tile; binary data can be read in whole-record batches.
+                using var binaryStream = _dataType == "binary" ? File.OpenRead(node.DataPath) : null;
                 byte[] dataBytes;
-                if (_dataType == "zstandard")
+                long tileBytes;
+                if (binaryStream is null)
                 {
                     byte[] zstBytes = File.ReadAllBytes(node.DataPath);
                     if (zstBytes.Length > MaxTileMemory)
                         throw FormatError.Corrupted($"EPT zstandard tile '{node.DataPath}' exceeds memory limit.");
                     dataBytes = ZstdDecoder.Decompress(zstBytes, MaxTileMemory);
+                    tileBytes = dataBytes.Length;
                 }
                 else
                 {
-                    var fi = new FileInfo(node.DataPath);
-                    if (fi.Length > MaxTileMemory)
+                    tileBytes = binaryStream.Length;
+                    if (tileBytes > MaxTileMemory)
                         throw FormatError.Corrupted($"EPT binary tile '{node.DataPath}' exceeds memory limit.");
-                    dataBytes = File.ReadAllBytes(node.DataPath);
+                    dataBytes = [];
                 }
 
                 if (recordSize <= 0) continue;
-                if (dataBytes.Length % recordSize != 0)
-                    throw FormatError.Truncated($"EPT tile '{node.DataPath}' size {dataBytes.Length} is not a multiple of point record size {recordSize}.");
+                if (tileBytes % recordSize != 0)
+                    throw FormatError.Truncated($"EPT tile '{node.DataPath}' size {tileBytes} is not a multiple of point record size {recordSize}.");
 
-                int tilePoints = dataBytes.Length / recordSize;
+                int tilePoints = (int)(tileBytes / recordSize);
+                int batchPoints = Math.Max(1, BinaryBatchBytes / recordSize);
+                if (binaryStream is not null && tilePoints > 0)
+                    dataBytes = new byte[Math.Min(tilePoints, batchPoints) * recordSize];
+
+                int nextRead = 0, recStart = 0;
                 for (int i = 0; i < tilePoints; i++)
                 {
-                    int recStart = i * recordSize;
+                    if (binaryStream is not null && i == nextRead)
+                    {
+                        int records = Math.Min(batchPoints, tilePoints - i);
+                        binaryStream.ReadExactly(dataBytes.AsSpan(0, records * recordSize));
+                        nextRead += records;
+                        recStart = 0;
+                    }
+
                     var rec = dataBytes.AsSpan(recStart, recordSize);
+                    recStart += recordSize;
 
                     if (xDim == null || yDim == null || zDim == null) continue;
 
