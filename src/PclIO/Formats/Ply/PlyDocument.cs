@@ -1,3 +1,4 @@
+using System.Globalization;
 using PclIO.Internal;
 
 namespace PclIO.Formats.Ply;
@@ -205,7 +206,7 @@ public sealed class PlyDocument : PclDocument
                 if (parts.Length != 3) throw FormatError.Corrupted("PLY element line needs a name and a count.");
                 if (elements.Count >= MaxElements) throw FormatError.Corrupted("PLY header declares too many elements.");
                 if (!long.TryParse(parts[2], System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out long count) || count < 0)
+                    CultureInfo.InvariantCulture, out long count) || count < 0)
                     throw FormatError.Corrupted($"PLY element count '{parts[2]}' is not a count.");
                 current = new PlyElementBuilder(parts[1]);
                 elements.Add(current.ToElement(count));
@@ -514,14 +515,22 @@ public sealed class PlyScan : PclScan
             if (token.Equals("inf", StringComparison.OrdinalIgnoreCase)) return double.PositiveInfinity;
             if (token.Equals("+inf", StringComparison.OrdinalIgnoreCase)) return double.PositiveInfinity;
             if (token.Equals("-inf", StringComparison.OrdinalIgnoreCase)) return double.NegativeInfinity;
-            if (!double.TryParse(token, System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out double value))
-                throw FormatError.Corrupted($"PLY value '{token}' is not a number.");
-            return value;
+            // Honour the declared scalar width before widening to the point model, as binary reads do.
+            if (property.Size == sizeof(float))
+            {
+                if (float.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out float single))
+                    return single;
+            }
+            else if (double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+            {
+                return value;
+            }
+
+            throw FormatError.Corrupted($"PLY value '{token}' is not a number.");
         }
 
-        if (!long.TryParse(token, System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out long integer))
+        if (!long.TryParse(token, NumberStyles.Integer,
+            CultureInfo.InvariantCulture, out long integer))
             throw FormatError.Corrupted($"PLY value '{token}' is not an integer.");
 
         (long min, long max) = IntegerRange(property);
