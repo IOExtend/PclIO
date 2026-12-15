@@ -240,6 +240,22 @@ public sealed class PclSceneReaderTests
     }
 
     [Fact]
+    public void Zero_Cap_With_Filters_Keeps_Metadata_Without_A_Cap_Diagnostic()
+    {
+        using var dir = new TempDirectory();
+        string path = XyzFile(dir, 10);
+        var options = new PclSceneOptions { Bounds = new(new(-100, -100, -100), new(100, 100, 100)) };
+        Assert.Equal(10, PclSceneReader.Read(path, options).PointCount);
+
+        var result = PclSceneReader.Read(path, options with { MaxPoints = 0 });
+
+        Assert.Equal(0, result.PointCount);
+        Assert.Equal(2, result.Document.Elements.Count);
+        Assert.Empty(result.Document.Geometries);
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code is "points-capped" or "empty-scan");
+    }
+
+    [Fact]
     public void A_Scan_That_Yields_No_Points_Is_Reported_Empty()
     {
         using var dir = new TempDirectory();

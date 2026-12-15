@@ -62,7 +62,7 @@ These ids are used by this producer from its first release; the matching rows in
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `ModelKey` | null (file name) | The model key; empty is invalid. |
-| `MaxPoints` | 1,000,000 | Total point cap across scans; null for no limit. The IOScene contract holds small clouds in memory and puts large point clouds outside the model. Points beyond the cap are reported with `points-capped`. |
+| `MaxPoints` | 1,000,000 | Total point cap across scans. Null removes the limit. Zero keeps scan metadata without reading points. |
 | `Bounds` | null | Inclusive crop in transformed source coordinates, before `MetresPerUnit`. |
 | `Classification` | null | Retain one classification code; points without a class do not match. |
 | `SubsampleStep` | 1 | Passed to the engine; readers apply it inside their own blocks, so the spacing is approximate. |
@@ -74,12 +74,12 @@ These ids are used by this producer from its first release; the matching rows in
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
-| `points-capped` | Warning | The point limit was reached; without filters, it names the limit and the number of declared points not in the scene. With filters and a positive cap, it is reported only after finding an extra matching point, without counting all omitted points. |
+| `points-capped` | Warning | Without filters, this names the limit and how many declared points were omitted. With filters, it is reported only for a positive limit and after finding an extra matching point. A zero limit with filters emits no cap diagnostic. |
 | `colours-dropped` | Info | Per-point colour is not part of IOScene 0.1.0; the entry names how many scans carry colour the scene does not hold. |
 | `intensities-dropped` | Info | Per-point intensity is not part of IOScene 0.1.0 (one aggregated entry with the scan count). |
 | `classifications-dropped` | Info | Per-point classification is not part of IOScene 0.1.0 (one aggregated entry with the scan count). |
 | `normals-incomplete` | Info | Some points of a scan have no normal; the normals of those scans are left out (one aggregated entry with the scan count). |
-| `empty-scan` | Info | Scans that were read but yielded no points have no geometry (one aggregated entry with the count). Scans skipped because of the cap are reported by `points-capped` alone. |
+| `empty-scan` | Info | Counts scans read for geometry that yielded no points. |
 | `reader-warning` | Warning | A warning of the engine document (`PclDocument.Warnings`), one entry each. |
 
 ## Limits
