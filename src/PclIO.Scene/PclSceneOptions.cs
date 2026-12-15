@@ -33,6 +33,13 @@ public sealed record PclSceneOptions
         }
     }
 
+    /// <summary>Inclusive crop in the transformed source coordinates, before <see cref="MetresPerUnit"/> is applied.
+    /// Null disables cropping.</summary>
+    public PclBounds? Bounds { get; init; }
+
+    /// <summary>Keep only points with this classification code. Null disables filtering; a code excludes unclassified points.</summary>
+    public byte? Classification { get; init; }
+
     private readonly int _subsampleStep = 1;
 
     /// <summary>
