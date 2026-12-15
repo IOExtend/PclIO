@@ -228,9 +228,9 @@ public sealed class E57ImageTests
     }
 
     [Fact]
-    public void A_Picture_Spanning_Pages_Copies_To_A_NonSeekable_Stream()
+    public void A_Picture_Larger_Than_The_Array_Limit_Copies_To_A_NonSeekable_Stream()
     {
-        byte[] picture = new byte[3_141];
+        byte[] picture = new byte[16 * 1024 * 1024 + 1];
         new Random(570).NextBytes(picture);
         string images = $"""
             <vectorChild type="Structure">
@@ -246,7 +246,10 @@ public sealed class E57ImageTests
         using var output = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
         Assert.False(output.CanSeek);
 
-        doc.CopyImageTo(Assert.Single(doc.Images), output);
+        var image = Assert.Single(doc.Images);
+        Assert.Throws<InvalidDataException>(() => doc.ReadImage(image));
+
+        doc.CopyImageTo(image, output);
         output.FlushFinalBlock();
         Assert.Equal(SHA256.HashData(picture), hash.Hash);
     }
