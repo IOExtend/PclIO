@@ -50,9 +50,7 @@ internal sealed class E57StreamReader : IDisposable
         if (length == 0) return [];
 
         // Bounding by the real file size also bounds the allocation below.
-        ulong logicalSize = _pageCount * PayloadPerPage;
-        if (logicalOffset >= logicalSize || length > logicalSize - logicalOffset)
-            throw FormatError.Truncated($"{length} bytes at logical offset {logicalOffset}");
+        CheckLogicalRange(logicalOffset, length);
         if (length > (ulong)Array.MaxLength)
             throw FormatError.Corrupted("E57 read length is too large.");
 
@@ -70,6 +68,28 @@ internal sealed class E57StreamReader : IDisposable
         }
 
         return result;
+    }
+
+    /// <summary>Copies a range without materializing it, verifying each page before writing its bytes.</summary>
+    public void CopyLogicalBytes(ulong logicalOffset, ulong length, Stream destination)
+    {
+        CheckLogicalRange(logicalOffset, length);
+        while (length > 0)
+        {
+            int inPage = (int)(logicalOffset % PayloadPerPage);
+            byte[] page = LoadPage(logicalOffset / PayloadPerPage);
+            int count = (int)Math.Min(length, (ulong)(PayloadPerPage - inPage));
+            destination.Write(page.AsSpan(inPage, count));
+            logicalOffset += (ulong)count;
+            length -= (ulong)count;
+        }
+    }
+
+    private void CheckLogicalRange(ulong logicalOffset, ulong length)
+    {
+        ulong logicalSize = _pageCount * PayloadPerPage;
+        if (logicalOffset > logicalSize || length > logicalSize - logicalOffset)
+            throw FormatError.Truncated($"{length} bytes at logical offset {logicalOffset}");
     }
 
     private byte[] LoadPage(ulong pageNumber)
