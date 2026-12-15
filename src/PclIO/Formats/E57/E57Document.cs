@@ -196,9 +196,7 @@ public sealed class E57Document : PclDocument
     /// <exception cref="InvalidDataException">The blob is damaged, or larger than 16 MiB.</exception>
     public byte[] ReadImage(E57Image image, E57ImageProjection? projection)
     {
-        var representation = FindImageRepresentation(image, projection)
-            ?? throw FormatError.Unsupported($"E57 image '{image.Name}' has no picture for the requested representation.");
-        return ReadBlob(representation.Image);
+        return ReadBlob(FindPicture(image, projection));
     }
 
     /// <summary>Reads the PNG mask of an image, or null when it has none. Non-zero mask pixels mark valid picture pixels.</summary>
@@ -212,6 +210,61 @@ public sealed class E57Document : PclDocument
     /// <exception cref="InvalidDataException">The blob is damaged, or larger than 16 MiB.</exception>
     public byte[]? ReadImageMask(E57Image image, E57ImageProjection? projection) =>
         FindImageRepresentation(image, projection)?.Mask is { } mask ? ReadBlob(mask) : null;
+
+    /// <summary>Copies the encoded picture of the selected representation to a writable stream.</summary>
+    /// <param name="image">An image of this document.</param>
+    /// <param name="destination">The destination, which is left open and is not repositioned.</param>
+    /// <param name="projection">The requested projection, or null for the default representation.</param>
+    /// <remarks>
+    /// Each page is verified before its bytes are written. The byte-array size limit does not apply;
+    /// callers should bound the size they are willing to write. A read or write failure may leave partial output.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">The image has no picture with the requested projection.</exception>
+    /// <exception cref="InvalidDataException">The blob section or a page checksum is invalid.</exception>
+    public void CopyImageTo(E57Image image, Stream destination, E57ImageProjection? projection = null)
+    {
+        CheckImageDestination(destination);
+        CopyBlobTo(FindPicture(image, projection), destination);
+    }
+
+    /// <summary>Copies the encoded PNG mask of the selected representation to a writable stream when present.</summary>
+    /// <param name="image">An image of this document.</param>
+    /// <param name="destination">The destination, which is left open and is not repositioned.</param>
+    /// <param name="projection">The requested projection, or null for the default representation.</param>
+    /// <returns>True if the mask was copied; false if it is absent, with no bytes written.</returns>
+    /// <remarks>Uses the same bounded-memory copy and failure behaviour as <see cref="CopyImageTo"/>.</remarks>
+    /// <exception cref="InvalidDataException">The blob section or a page checksum is invalid.</exception>
+    public bool TryCopyImageMaskTo(E57Image image, Stream destination, E57ImageProjection? projection = null)
+    {
+        CheckImageDestination(destination);
+        if (FindImageRepresentation(image, projection)?.Mask is not { } mask) return false;
+        CopyBlobTo(mask, destination);
+        return true;
+    }
+
+    private static void CheckImageDestination(Stream destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        if (!destination.CanWrite) throw new ArgumentException("The destination stream must be writable.", nameof(destination));
+    }
+
+    private static E57BlobReference FindPicture(E57Image image, E57ImageProjection? projection) =>
+        FindImageRepresentation(image, projection)?.Image
+        ?? throw FormatError.Unsupported($"E57 image '{image.Name}' has no picture for the requested representation.");
+
+    private void CopyBlobTo(E57BlobReference blob, Stream destination)
+    {
+        if (blob.Length < 4) throw FormatError.Corrupted("E57 image blob size is outside the supported range.");
+        const int headerSize = 16;
+        ulong length = (ulong)blob.Length;
+        using var reader = new E57StreamReader(FilePath, PageSize);
+        ulong offset = reader.ToLogicalOffset(blob.FileOffset);
+        byte[] header = reader.ReadLogical(offset, headerSize);
+        ulong sectionLength = (headerSize + length + 3) & ~3UL;
+        if (header[0] != 0 || Bytes.ReadUInt64LE(header.AsSpan(8, 8)) != sectionLength)
+            throw FormatError.Corrupted("E57 image blob section header does not match its XML length.");
+        reader.CopyLogicalBytes(offset + headerSize, length, destination);
+    }
 
     private static E57ImageRepresentation? FindImageRepresentation(E57Image image, E57ImageProjection? projection)
     {

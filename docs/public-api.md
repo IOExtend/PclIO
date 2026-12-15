@@ -109,6 +109,11 @@ Legacy LGS returns one scan in project coordinates. Its dependent blocks are tra
 `PclSceneOptions.MaxDegreeOfParallelism` passes the requested concurrency to formats that support block decoding.
 
 The E57 reader exposes checksum-verified image blobs through `E57Document.ReadImageBlob`.
+Use `E57Document.CopyImageTo(image, destination, projection)` and
+`TryCopyImageMaskTo(image, destination, projection)` to stream the encoded picture or mask with bounded
+memory. Omit the projection for the default representation, or request `VisualReference` explicitly.
+The 16 MiB limit still applies to the array-reading APIs, not the stream copies. If needed, check the
+declared blob length before copying. The destination stays open; on error, discard any partial output.
 `FaroFlsDocument.ReadColorPanorama` returns the scanner-aligned mode 26 RGB raster in an equirectangular projection.
 The image is RGB24 in row-major order and has a height of half the requested width. Pixels outside the recorded angles are black.
 
