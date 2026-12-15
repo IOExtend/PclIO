@@ -244,6 +244,29 @@ public sealed class ExportTests
     }
 
     [Theory]
+    [InlineData(LasVersion.V12, 2)]
+    [InlineData(LasVersion.V14, 6)]
+    public void Las_Accepts_Values_That_Round_To_Int32_Endpoints(LasVersion version, int format)
+    {
+        using var doc = FakeDocument.Of(At(int.MinValue - 0.5, 0, 0), At(int.MaxValue + 0.25, 0, 0));
+        var options = new PclLasOptions { Version = version, PointFormat = format, Scale = 1, Offset = PclVector3.Zero };
+        AssertLasBounds(Las(doc, options), [int.MinValue, 0, 0], [int.MaxValue, 0, 0]);
+    }
+
+    [Theory]
+    [InlineData(int.MinValue - 0.75)]
+    [InlineData(int.MaxValue + 0.5)]
+    public void Las_Rejects_Values_That_Round_Outside_Int32_Before_Writing(double x)
+    {
+        using var doc = FakeDocument.Of(At(x, 0, 0));
+        using var output = new NonSeekableOutput();
+        var options = new PclLasOptions { Scale = 1, Offset = PclVector3.Zero };
+
+        Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output, null, options));
+        Assert.Equal(0, output.Length);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Las_Bounds_Use_Selected_Offset(bool explicitOffset)
