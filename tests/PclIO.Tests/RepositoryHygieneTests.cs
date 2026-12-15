@@ -322,25 +322,40 @@ public sealed class RepositoryHygieneTests
         Assert.True(problems.Count == 0, "Forbidden wording found:" + Environment.NewLine + string.Join(Environment.NewLine, problems));
     }
 
+    private static readonly Regex GitHubUserNoReply =
+        new(@"\A(?:[0-9]+\+)?[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*@users\.noreply\.github\.com\z", RegexOptions.CultureInvariant);
+
+    private static readonly Regex GitHubBotNoReply =
+        new(@"\A[0-9]+\+[A-Za-z0-9\-]+\[bot\]@users\.noreply\.github\.com\z", RegexOptions.CultureInvariant);
+
+    private static bool IsPublicGitHubIdentity(string name, string address) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        (GitHubUserNoReply.IsMatch(address) ||
+            (name.EndsWith("[bot]", StringComparison.Ordinal) && GitHubBotNoReply.IsMatch(address)));
+
+    [Theory]
+    [InlineData("Example Contributor", "contributor-1", "users.noreply.github.com", true)]
+    [InlineData("Example Contributor", "12345+contributor-1", "users.noreply.github.com", true)]
+    [InlineData("example-tool[bot]", "12345+example-tool[bot]", "users.noreply.github.com", true)]
+    [InlineData("Example Contributor", "12345+example-tool[bot]", "users.noreply.github.com", false)]
+    [InlineData("Example Contributor", "bad+contributor", "users.noreply.github.com", false)]
+    [InlineData("Example Contributor", "contributor", "users.noreply.github.com.example.org", false)]
+    [InlineData("Example Contributor", "contributor", "example.org", false)]
+    [InlineData("GitHub", "noreply", "github.com", false)]
+    public void Commit_Identity_Requires_A_Public_GitHub_NoReply_Address(
+        string name, string localPart, string domain, bool allowed)
+    {
+        Assert.Equal(allowed, IsPublicGitHubIdentity(name, $"{localPart}@{domain}"));
+    }
+
     [SkippableFact]
-    public void Git_History_Holds_Only_The_Public_Identity_UTC_Dates_And_Clean_Messages()
+    public void Git_History_Uses_Public_Identities_UTC_Dates_And_Clean_Messages()
     {
         string root = FindRepoRoot();
 
         // Record and field separators keep a multi-line message inside its record: hash, author, committer, dates, message.
         string? log = RunGit(root, "log", "--all", "--format=%h%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ai%x1f%ci%x1f%B%x1e");
         if (log == null) throw new SkipException("The git history is not available, so commit identities and messages were not checked.");
-
-        // The project's own no-reply address, a bot's no-reply address (dependency updates), and the identity that GitHub
-        // uses as committer when it merges on the web.
-        var own = new Regex(@"^(?:\d+\+)?mahach666@users\.noreply\.github\.com$", RegexOptions.CultureInvariant);
-        var bot = new Regex(@"^\d+\+[A-Za-z0-9\-]+\[bot\]@users\.noreply\.github\.com$", RegexOptions.CultureInvariant);
-
-        bool IsAuthor(string name, string address) =>
-            ((name is "mahach666" or "Mahach") && own.IsMatch(address)) || (name.EndsWith("[bot]", StringComparison.Ordinal) && bot.IsMatch(address));
-
-        bool IsCommitter(string name, string address) =>
-            IsAuthor(name, address) || (name == "GitHub" && address == "noreply" + "@github.com");
 
         // On a pull request run the checkout is the merge commit that GitHub makes for the check. It is not part of the
         // repository's history and carries the identity and time zone of whoever triggered the run, so it is left out.
@@ -368,8 +383,8 @@ public sealed class RepositoryHygieneTests
             if (id.StartsWith("06b5391", StringComparison.Ordinal)) continue;
             checkedCommits++;
             bool isGitHubMerge = f[3] == "GitHub" && f[4] == "noreply" + "@github.com";
-            if (!IsAuthor(f[1], f[2])) problems.Add($"{id}: author is not the public identity");
-            if (!IsCommitter(f[3], f[4])) problems.Add($"{id}: committer is not the public identity");
+            if (!IsPublicGitHubIdentity(f[1], f[2])) problems.Add($"{id}: author does not use a public GitHub noreply identity");
+            if (!isGitHubMerge && !IsPublicGitHubIdentity(f[3], f[4])) problems.Add($"{id}: committer does not use a public GitHub noreply identity");
             if (!isGitHubMerge && !f[5].EndsWith(" +0000", StringComparison.Ordinal)) problems.Add($"{id}: author date is not UTC");
             if (!isGitHubMerge && !f[6].EndsWith(" +0000", StringComparison.Ordinal)) problems.Add($"{id}: commit date is not UTC");
             foreach (var (label, pattern) in ForbiddenWording)
