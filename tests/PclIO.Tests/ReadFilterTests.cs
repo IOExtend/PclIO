@@ -112,6 +112,40 @@ public sealed class ReadFilterTests
     }
 
     [Fact]
+    public void Copc_Selects_Intersecting_Nodes_Without_Changing_Point_Filter_Or_Sampling_Phase()
+    {
+        using var dir = new TempDirectory();
+        const int size = 26;
+        var bytes = new byte[4 * size];
+        int[] xs = [-10, 11, 10, 10];
+        for (int i = 0; i < xs.Length; i++)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(i * size), xs[i]);
+            bytes[i * size + 15] = 2;
+            bytes[i * size + 12] = (byte)(i + 1);
+        }
+        var box = new PclBounds(new(10, 0, 0), new(10, 0, 0));
+        var excluded = new PclBounds(new(-20, -1, -1), new(0, 1, 1));
+        var touching = new PclBounds(new(10, -1, -1), new(20, 1, 1));
+        var nodes = xs.Select((_, i) => new CopcNode(new(2, i, 0, 0),
+            i == 0 ? excluded : touching, (ulong)(i * size), size, 1)).ToArray();
+        var scan = new CopcScan("scan", "scan", xs.Length, touching.Union(excluded),
+            dir.Write("chunks.bin", bytes), 2, size, PclVector3.One, PclVector3.Zero, nodes);
+        var filter = new PclReadOptions { Bounds = box, Classification = 2, MaxPoints = 1 };
+        var expected = Assert.Single(scan.ReadPointsFromNodes(nodes, filter));
+
+        Assert.Equal(nodes.Skip(1), scan.NodesForRead(filter));
+        Assert.Equal(expected, Assert.Single(scan.ReadPoints(filter)));
+        Assert.Equal(10, expected.X);
+        Assert.Equal(0UL, expected.Index);
+
+        var stepped = filter with { SubsampleStep = 2 };
+        Assert.Equal(nodes, scan.NodesForRead(stepped));
+        Assert.Equal(expected, Assert.Single(scan.ReadPoints(stepped)));
+        Assert.NotEqual(expected, Assert.Single(scan.ReadPointsFromNodes(nodes.Skip(1), stepped)));
+    }
+
+    [Fact]
     public void Ept_Explicit_Node_Query_Filters_Before_Limit()
     {
         using var dir = new TempDirectory();
