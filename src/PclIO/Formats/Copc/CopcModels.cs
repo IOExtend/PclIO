@@ -18,6 +18,24 @@ public readonly record struct CopcVoxelKey(int Level, int X, int Y, int Z)
         return new PclBounds(new PclVector3(minX, minY, minZ), new PclVector3(minX + side, minY + side, minZ + side));
     }
 
+    internal bool MayIntersect(PclBounds bounds, CopcInfo info)
+    {
+        // Round the normalized edges and the fused multiply-add outwards before rejecting a node.
+        int exponent = 1 - Level;
+        bool Overlaps(int index, double center, double min, double max)
+        {
+            double lower = Math.BitDecrement(Math.ScaleB(index, exponent) - 1);
+            double upper = Math.BitIncrement(Math.ScaleB((long)index + 1, exponent) - 1);
+            double first = Math.BitDecrement(Math.FusedMultiplyAdd(info.HalfSize, lower, center));
+            double last = Math.BitIncrement(Math.FusedMultiplyAdd(info.HalfSize, upper, center));
+            return !(first > max || last < min);
+        }
+
+        return Overlaps(X, info.Center.X, bounds.Min.X, bounds.Max.X)
+            && Overlaps(Y, info.Center.Y, bounds.Min.Y, bounds.Max.Y)
+            && Overlaps(Z, info.Center.Z, bounds.Min.Z, bounds.Max.Z);
+    }
+
     /// <inheritdoc />
     public override string ToString() => $"({Level}-{X}-{Y}-{Z})";
 }
