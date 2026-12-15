@@ -125,12 +125,12 @@ public sealed class ReadFilterTests
             bytes[i * size + 12] = (byte)(i + 1);
         }
         var box = new PclBounds(new(10, 0, 0), new(10, 0, 0));
-        var excluded = new PclBounds(new(-20, -1, -1), new(0, 1, 1));
-        var touching = new PclBounds(new(10, -1, -1), new(20, 1, 1));
-        var nodes = xs.Select((_, i) => new CopcNode(new(2, i, 0, 0),
-            i == 0 ? excluded : touching, (ulong)(i * size), size, 1)).ToArray();
-        var scan = new CopcScan("scan", "scan", xs.Length, touching.Union(excluded),
-            dir.Write("chunks.bin", bytes), 2, size, PclVector3.One, PclVector3.Zero, nodes);
+        var info = new CopcInfo(PclVector3.Zero, 20, 1, 0, 0, null, null);
+        CopcVoxelKey[] keys = [new(1, 0, 1, 1), new(1, 1, 1, 1), new(2, 3, 2, 2), new(2, 2, 2, 2)];
+        var nodes = keys.Select((key, i) => new CopcNode(key, key.GetBounds(info.Center, info.HalfSize),
+            (ulong)(i * size), size, 1)).ToArray();
+        var scan = new CopcScan("scan", "scan", xs.Length, new CopcVoxelKey(0, 0, 0, 0).GetBounds(info.Center, info.HalfSize),
+            dir.Write("chunks.bin", bytes), 2, size, PclVector3.One, PclVector3.Zero, nodes, info);
         var filter = new PclReadOptions { Bounds = box, Classification = 2, MaxPoints = 1 };
         var expected = Assert.Single(scan.ReadPointsFromNodes(nodes, filter));
 
@@ -143,6 +143,29 @@ public sealed class ReadFilterTests
         Assert.Equal(nodes, scan.NodesForRead(stepped));
         Assert.Equal(expected, Assert.Single(scan.ReadPoints(stepped)));
         Assert.NotEqual(expected, Assert.Single(scan.ReadPointsFromNodes(nodes.Skip(1), stepped)));
+    }
+
+    [Theory]
+    [InlineData(-0.1, 0.2, 1e-20, 0.1)]
+    [InlineData(0.3, 0.19999999999999993, 0.01, 0.0)]
+    public void Copc_Exact_Crop_Retains_A_Point_At_A_Rounded_Voxel_Face(
+        double centerX, double halfSize, double scaleX, double offsetX)
+    {
+        using var dir = new TempDirectory();
+        byte[] file = SyntheticFixtures.CreateSyntheticCopc(x: 0.1, y: 0, z: 0, pointFormat: 7);
+        const int infoOffset = 375 + 54;
+        System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(file.AsSpan(131), scaleX);
+        System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(file.AsSpan(155), offsetX);
+        System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(file.AsSpan(infoOffset), centerX);
+        System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(file.AsSpan(infoOffset + 24), halfSize);
+        using var doc = CopcDocument.Open(dir.Write("edge.copc.laz", file));
+        var point = Assert.Single(doc.ReadAllPoints());
+        Assert.Equal(new PclVector3(0.1, 0, 0), point.Position);
+        Assert.False(doc.Nodes[0].Bounds.Contains(point.Position));
+
+        var crop = new PclReadOptions { Bounds = new(point.Position, point.Position) };
+        Assert.Equal(point, Assert.Single(doc.ReadAllPoints(crop)));
+        Assert.Empty(doc.ReadAllPoints(crop with { Bounds = new(new(0.101, 0, 0), new(0.101, 0, 0)) }));
     }
 
     [Fact]

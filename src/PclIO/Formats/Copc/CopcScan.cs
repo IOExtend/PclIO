@@ -34,6 +34,7 @@ public sealed class CopcScan : PclScan
     private readonly PclVector3 _scale;
     private readonly PclVector3 _offset;
     private readonly IReadOnlyList<CopcNode> _nodes;
+    private readonly CopcInfo _info;
     private readonly LaszipLayeredItems? _layered;
 
     internal CopcScan(
@@ -47,6 +48,7 @@ public sealed class CopcScan : PclScan
         PclVector3 scale,
         PclVector3 offset,
         IReadOnlyList<CopcNode> nodes,
+        CopcInfo info,
         LaszipLayeredItems? layered = null)
     {
         Id = id;
@@ -59,6 +61,7 @@ public sealed class CopcScan : PclScan
         _scale = scale;
         _offset = offset;
         _nodes = nodes;
+        _info = info;
         _layered = layered;
         HasColors = pointFormat is 2 or 3 or 5 or 7 or 8 or 10;
     }
@@ -69,11 +72,23 @@ public sealed class CopcScan : PclScan
         return ReadPointsFromNodes(NodesForRead(options), options);
     }
 
-    internal IEnumerable<CopcNode> NodesForRead(PclReadOptions? options) =>
+    internal IEnumerable<CopcNode> NodesForRead(PclReadOptions? options)
+    {
         // Skipping nodes with a sampling step would change the phase of the running raw index.
-        options is { Bounds: { } bounds, SubsampleStep: 1 } && (!options.ApplyTransform || Transform.IsIdentity)
-            ? _nodes.Where(node => node.Bounds.Intersects(bounds))
-            : _nodes;
+        if (options is not { Bounds: { } bounds, SubsampleStep: 1 } || (options.ApplyTransform && !Transform.IsIdentity))
+            return _nodes;
+        if (bounds.IsEmpty) return [];
+
+        // LAS quantization can move a point across a voxel face. Widen only the coarse query.
+        PclBounds candidateBounds = new(
+            new(Math.BitDecrement(bounds.Min.X - Math.Abs(_scale.X)),
+                Math.BitDecrement(bounds.Min.Y - Math.Abs(_scale.Y)),
+                Math.BitDecrement(bounds.Min.Z - Math.Abs(_scale.Z))),
+            new(Math.BitIncrement(bounds.Max.X + Math.Abs(_scale.X)),
+                Math.BitIncrement(bounds.Max.Y + Math.Abs(_scale.Y)),
+                Math.BitIncrement(bounds.Max.Z + Math.Abs(_scale.Z))));
+        return _nodes.Where(node => node.Key.MayIntersect(candidateBounds, _info));
+    }
 
     /// <summary>Streams points from the specified octree nodes.</summary>
     internal IEnumerable<PclPoint> ReadPointsFromNodes(IEnumerable<CopcNode> nodes, PclReadOptions? options = null) =>

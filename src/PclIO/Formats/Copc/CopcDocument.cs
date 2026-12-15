@@ -98,6 +98,7 @@ public sealed class CopcDocument : PclDocument
             scale: scale,
             offset: offset,
             nodes: nodes,
+            info: info,
             layered: layered);
         _scans.Add(_primaryScan);
 
