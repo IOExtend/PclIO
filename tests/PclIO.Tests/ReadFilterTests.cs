@@ -169,6 +169,39 @@ public sealed class ReadFilterTests
     }
 
     [Fact]
+    public void Ept_Binary_SmallRead_DoesNotAllocateAWholeTile()
+    {
+        const int count = 100_001;
+        using var dir = new TempDirectory();
+        var source = Enumerable.Range(0, count).Select(i =>
+            new EptSamplePoint(i, 0, 0, Classification: (byte)(i % 3))).ToArray();
+        var (manifest, hierarchy, data, extension) = SyntheticFixtures.CreateSyntheticEpt(source);
+        string path = dir.WriteText("ept.json", manifest);
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{extension}", data);
+        using var doc = EptDocument.Open(path);
+
+        var limit = new PclReadOptions { MaxPoints = 1 };
+        _ = doc.ReadAllPoints(limit).Single();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var first = doc.ReadAllPoints(limit).Single();
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 512 * 1024);
+        Assert.Equal(0, first.X);
+
+        var crop = new PclReadOptions
+        {
+            Bounds = new(new(3_000, 0, 0), new(6_500, 0, 0)),
+            Classification = 2,
+            SubsampleStep = 7,
+        };
+        var expected = source.Where((_, i) => i % crop.SubsampleStep == 0)
+            .Where(p => crop.Bounds.GetValueOrDefault().Contains(new(p.X, p.Y, p.Z)) && p.Classification == 2).ToArray();
+        var actual = doc.ReadAllPoints(crop).ToArray();
+        Assert.Equal(expected.Select(p => p.X), actual.Select(p => p.X));
+        Assert.Equal(Enumerable.Range(0, actual.Length).Select(i => (ulong)i), actual.Select(p => p.Index));
+    }
+
+    [Fact]
     public void Ept_Explicit_Node_Query_Filters_Before_Limit()
     {
         using var dir = new TempDirectory();
