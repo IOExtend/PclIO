@@ -240,6 +240,22 @@ public sealed class PclSceneReaderTests
     }
 
     [Fact]
+    public void Zero_Cap_With_Filters_Keeps_Metadata_Without_A_Cap_Diagnostic()
+    {
+        using var dir = new TempDirectory();
+        string path = XyzFile(dir, 10);
+        var options = new PclSceneOptions { Bounds = new(new(-100, -100, -100), new(100, 100, 100)) };
+        Assert.Equal(10, PclSceneReader.Read(path, options).PointCount);
+
+        var result = PclSceneReader.Read(path, options with { MaxPoints = 0 });
+
+        Assert.Equal(0, result.PointCount);
+        Assert.Equal(2, result.Document.Elements.Count);
+        Assert.Empty(result.Document.Geometries);
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code is "points-capped" or "empty-scan");
+    }
+
+    [Fact]
     public void A_Scan_That_Yields_No_Points_Is_Reported_Empty()
     {
         using var dir = new TempDirectory();
@@ -316,6 +332,34 @@ public sealed class PclSceneReaderTests
         ScenePropertySet set = result.Document.PropertySets.Single(s => s.Id == setId);
         Assert.Contains(set.Properties, p => p.Name == "Columns" && p.Value.Text == "2");
         Assert.All(set.Properties, p => Assert.Equal(SceneValueKind.Text, p.Value.Kind));
+        AssertNoErrors(result.Document);
+    }
+
+    [Theory]
+    [InlineData(10, false)]
+    [InlineData(11, true)]
+    public void Filtered_Scene_Crops_After_Placement_Preserves_Identities_And_Looks_Across_Scans(int maxX, bool capped)
+    {
+        using var dir = new TempDirectory();
+        string path = PtgIndex(dir);
+        double[] transform = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 20, 30, 1];
+        File.WriteAllBytes(Path.Combine(dir.Root, "Scans", "a.ptg"), PtgChunk([(0, 0, 0), (-1, 0, 0)], transform));
+        File.WriteAllBytes(Path.Combine(dir.Root, "Scans", "b.ptg"), PtgChunk([(1, 0, 0)], transform));
+        var observed = new List<PclPoint>();
+        var result = PclSceneReader.Read(path, new PclSceneOptions
+        {
+            Bounds = new(new(10, 20, 30), new(maxX, 20, 30)),
+            MetresPerUnit = 0.5,
+            MaxPoints = 1,
+            PointObserver = (_, point) => observed.Add(point),
+        });
+
+        Assert.Equal(1, result.PointCount);
+        Assert.Equal(new PclVector3(10, 20, 30), Assert.Single(observed).Position);
+        Assert.Equal(new Vector3d(5, 10, 15), Assert.Single(Assert.Single(result.Document.Geometries).Vertices));
+        Assert.Equal(["scan-0", "scan-1"], result.Document.Elements.Skip(1).Select(e => e.SourceId));
+        Assert.Equal(result.Document.Elements[1].Id, Assert.Single(result.Document.Instances).ElementId);
+        Assert.Equal(capped, result.Diagnostics.Any(d => d.Code == "points-capped"));
         AssertNoErrors(result.Document);
     }
 
