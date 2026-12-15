@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Security.Cryptography;
 using PclIO.Formats.E57;
 using Xunit;
 
@@ -117,6 +118,9 @@ public sealed class E57ImageTests
         Assert.Equal(2 * Math.Atan(0.5), p.VerticalFieldOfView!.Value, 9);
         Assert.Equal(Picture, doc.ReadImage(pinhole));
         Assert.Equal(MaskPng, doc.ReadImageMask(pinhole));
+        using var maskOutput = new MemoryStream();
+        Assert.True(doc.TryCopyImageMaskTo(pinhole, maskOutput));
+        Assert.Equal(MaskPng, maskOutput.ToArray());
 
         var spherical = doc.Images[1];
         var s = spherical.Representation!;
@@ -206,6 +210,45 @@ public sealed class E57ImageTests
         Assert.Null(doc.ReadImageMask(image));
         Assert.Equal(preview, doc.ReadImage(image, E57ImageProjection.VisualReference));
         Assert.Equal(MaskPng, doc.ReadImageMask(image, E57ImageProjection.VisualReference));
+
+        using var output = new MemoryStream();
+        doc.CopyImageTo(image, output);
+        Assert.Equal(Picture, output.ToArray());
+        output.SetLength(0);
+        doc.CopyImageTo(image, output, E57ImageProjection.VisualReference);
+        Assert.Equal(preview, output.ToArray());
+        output.SetLength(0);
+
+        Assert.False(doc.TryCopyImageMaskTo(image, output));
+        Assert.False(doc.TryCopyImageMaskTo(image, output, E57ImageProjection.Spherical));
+        Assert.Throws<NotSupportedException>(() => doc.CopyImageTo(image, output, E57ImageProjection.Spherical));
+        Assert.Empty(output.ToArray());
+        Assert.True(doc.TryCopyImageMaskTo(image, output, E57ImageProjection.VisualReference));
+        Assert.Equal(MaskPng, output.ToArray());
+    }
+
+    [Fact]
+    public void A_Picture_Spanning_Pages_Copies_To_A_NonSeekable_Stream()
+    {
+        byte[] picture = new byte[3_141];
+        new Random(570).NextBytes(picture);
+        string images = $"""
+            <vectorChild type="Structure">
+              <visualReferenceRepresentation type="Structure">
+                {Blob("pngImage", FirstBlob, picture.Length)}
+                <imageWidth type="Integer">1</imageWidth><imageHeight type="Integer">1</imageHeight>
+              </visualReferenceRepresentation>
+            </vectorChild>
+            """;
+        using var dir = new TempDirectory();
+        using var doc = Open(dir, images, BlobSection(picture));
+        using var hash = SHA256.Create();
+        using var output = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
+        Assert.False(output.CanSeek);
+
+        doc.CopyImageTo(Assert.Single(doc.Images), output);
+        output.FlushFinalBlock();
+        Assert.Equal(SHA256.HashData(picture), hash.Hash);
     }
 
     [Fact]
