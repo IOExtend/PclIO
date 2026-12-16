@@ -214,6 +214,40 @@ public sealed class E57ExportTests
     }
 
     [Fact]
+    public void PointLimitSpansScansAndPreservesEmptySections()
+    {
+        using var doc = new MultiScanDocument();
+        using var output = new MemoryStream();
+        Assert.Equal(3, PclE57Exporter.Export(doc, output, new() { MaxPoints = 3 }, out long skipped));
+        Assert.Equal(0, skipped);
+
+        using var temp = new TempDirectory();
+        using var actual = PclFile.Open(temp.Write("scans.e57", output.ToArray()));
+        Assert.Equal(new[] { "first", "empty", "partial", "last" }, actual.Scans.Select(s => s.Name));
+        Assert.Equal(new long[] { 2, 0, 1, 0 }, actual.Scans.Select(s => s.PointCount));
+        Assert.Equal(doc.ReadAllPoints().Take(3).Select(p => p.Position), actual.ReadAllPoints().Select(p => p.Position));
+    }
+
+    private sealed class MultiScanDocument() : PclDocument("scans", 0)
+    {
+        public override PclFileKind Kind => PclFileKind.E57;
+        public override IReadOnlyList<PclScan> Scans { get; } =
+        [
+            new NamedScan("first", 1, 2), new NamedScan("empty", 3, 0),
+            new NamedScan("partial", 3, 2), new NamedScan("last", 5, 4)
+        ];
+    }
+
+    private sealed class NamedScan(string name, int start, int count) : PclScan
+    {
+        public override string Id => name;
+        public override string Name => name;
+        public override long PointCount => count;
+        public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
+            Enumerable.Range(start, count).Select(i => new PclPoint(new(i, -i, i * 2)));
+    }
+
+    [Fact]
     public void ScaledByteIntensityRetainsExtremaAndMissingValues()
     {
         using var doc = FakeDocument.Of(new(new(1, 2, 3), Intensity: -100),
