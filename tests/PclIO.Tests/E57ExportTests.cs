@@ -64,6 +64,29 @@ public sealed class E57ExportTests
             Assert.Single(actual.ReadAllPoints(new() { ApplyTransform = false })).Position);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FiltersCustomScansBeforeApplyingTheLimit(bool crop)
+    {
+        using var doc = FakeDocument.Of(
+            new PclPoint(new(0, 0, 0), Classification: 2),
+            new PclPoint(new(10, 0, 0), Classification: 1),
+            new PclPoint(new(10, 0, 0), Classification: 2, Index: 42));
+        var options = new PclReadOptions
+        {
+            Bounds = crop ? new PclBounds(new(10, 0, 0), new(10, 0, 0)) : null,
+            Classification = 2,
+            MaxPoints = crop ? 1 : null
+        };
+        using var output = new MemoryStream();
+        PclE57Exporter.Export(doc, output, options, out long skipped);
+        Assert.Equal(0, skipped);
+        using var temp = new TempDirectory();
+        using var actual = PclFile.Open(temp.Write("filtered.e57", output.ToArray()));
+        Assert.Equal(doc.ReadAllPoints(options).Select(p => p.X), actual.ReadAllPoints().Select(p => p.X));
+    }
+
     [Fact]
     public void AZeroLimitWritesAnEmptyScan()
     {

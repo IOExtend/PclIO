@@ -124,14 +124,14 @@ public static class PclE57Exporter
     {
         var options = scan.Options;
         if (options.MaxPoints == 0 || options.Bounds is { IsEmpty: true }) yield break;
-        bool projectCrop = scan.Pose.HasValue && options.Bounds.HasValue;
-        var raw = scan.Pose.HasValue ? options with { ApplyTransform = false } : options;
-        if (projectCrop) raw = raw with { Bounds = null, MaxPoints = null };
+        var raw = scan.Pose.HasValue ? options with { ApplyTransform = false, Bounds = null } : options;
+        if (options.Bounds.HasValue || options.Classification.HasValue) raw = raw with { MaxPoints = null };
         long seen = 0;
         foreach (var point in scan.Source.ReadPoints(raw))
         {
-            if (projectCrop && !options.Bounds!.Value.Contains(scan.Source.Transform.TransformPoint(point.Position)))
-                continue;
+            if (options.Classification is { } code && point.Classification != code) continue;
+            var position = scan.Pose.HasValue ? scan.Source.Transform.TransformPoint(point.Position) : point.Position;
+            if (options.Bounds is { } bounds && !bounds.Contains(position)) continue;
             yield return point;
             if (++seen == options.MaxPoints) yield break;
         }
