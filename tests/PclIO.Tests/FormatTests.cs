@@ -6434,6 +6434,29 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void Ept_BinarySubsampleKeepsItsPhaseAcrossBatchesAndTiles()
+    {
+        const int firstLength = 5401, secondLength = 53, step = 13;
+        using var dir = new TempDirectory();
+        var points = Enumerable.Range(0, firstLength + secondLength)
+            .Select(i => new EptSamplePoint(i, i, i)).ToArray();
+        var bounds = new PclBounds(new(0, 0, 0), new(10802, 10802, 10802));
+        var (manifest, _, _, ext) = SyntheticFixtures.CreateSyntheticEpt(points, dataType: "binary", bounds: bounds);
+        var (_, _, first, _) = SyntheticFixtures.CreateSyntheticEpt(points[..firstLength], dataType: "binary", bounds: bounds);
+        var (_, _, second, _) = SyntheticFixtures.CreateSyntheticEpt(points[firstLength..], dataType: "binary", bounds: bounds);
+        string path = dir.WriteText("ept.json", manifest);
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", $"{{\"1-0-0-0\": {firstLength}, \"1-1-1-1\": {secondLength}}}");
+        dir.Write($"ept-data/1-0-0-0.{ext}", first);
+        dir.Write($"ept-data/1-1-1-1.{ext}", second);
+
+        using var doc = EptDocument.Open(path);
+        var actual = doc.ReadAllPoints(new PclReadOptions { SubsampleStep = step }).ToArray();
+        var expected = Enumerable.Range(0, points.Length).Where(i => i % step == 0).Select(i => (double)i);
+        Assert.Equal(expected, actual.Select(p => p.X));
+        Assert.Equal(Enumerable.Range(0, actual.Length).Select(i => (ulong)i), actual.Select(p => p.Index));
+    }
+
+    [Fact]
     public void Ept_Applies_ReadOptions()
     {
         using var dir = new TempDirectory();

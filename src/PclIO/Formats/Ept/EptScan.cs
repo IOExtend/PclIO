@@ -174,64 +174,63 @@ public sealed class EptScan : PclScan
                         recStart = 0;
                     }
 
-                    var rec = dataBytes.AsSpan(recStart, recordSize);
+                    int recordOffset = recStart;
                     recStart += recordSize;
 
                     if (xDim == null || yDim == null || zDim == null) continue;
+                    // Count stored records, including non-finite ones, before decoding selected points.
+                    if (globalIndex++ % step != 0) continue;
+
+                    var rec = dataBytes.AsSpan(recordOffset, recordSize);
 
                     double x = ReadDimValue(rec.Slice(xOff, xDim.Size), xDim);
                     double y = ReadDimValue(rec.Slice(yOff, yDim.Size), yDim);
                     double z = ReadDimValue(rec.Slice(zOff, zDim.Size), zDim);
 
-                    if (double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z))
+                    if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)) continue;
+
+                    float? intensity = null;
+                    if (intDim != null)
                     {
-                        if (globalIndex % step == 0)
-                        {
-                            float? intensity = null;
-                            if (intDim != null)
-                            {
-                                double rawInt = ReadDimValue(rec.Slice(intOff, intDim.Size), intDim);
-                                intensity = (float)(rawInt / (intDim.Size == 1 ? 255.0 : 65535.0));
-                            }
-
-                            byte? classification = null;
-                            if (classDim != null)
-                            {
-                                classification = (byte)ReadDimValue(rec.Slice(classOff, classDim.Size), classDim);
-                            }
-
-                            PclColor? color = null;
-                            if (redDim != null && greenDim != null && blueDim != null)
-                            {
-                                double rVal = ReadDimValue(rec.Slice(redOff, redDim.Size), redDim);
-                                double gVal = ReadDimValue(rec.Slice(greenOff, greenDim.Size), greenDim);
-                                double bVal = ReadDimValue(rec.Slice(blueOff, blueDim.Size), blueDim);
-                                byte r = (byte)(redDim.Size == 2 ? Math.Clamp(rVal / 257.0, 0, 255) : Math.Clamp(rVal, 0, 255));
-                                byte g = (byte)(greenDim.Size == 2 ? Math.Clamp(gVal / 257.0, 0, 255) : Math.Clamp(gVal, 0, 255));
-                                byte b = (byte)(blueDim.Size == 2 ? Math.Clamp(bVal / 257.0, 0, 255) : Math.Clamp(bVal, 0, 255));
-                                color = new PclColor(r, g, b);
-                            }
-
-                            PclVector3? normal = null;
-                            if (nxDim != null && nyDim != null && nzDim != null)
-                            {
-                                double nx = ReadDimValue(rec.Slice(nxOff, nxDim.Size), nxDim);
-                                double ny = ReadDimValue(rec.Slice(nyOff, nyDim.Size), nyDim);
-                                double nz = ReadDimValue(rec.Slice(nzOff, nzDim.Size), nzDim);
-                                normal = new PclVector3(nx, ny, nz);
-                            }
-
-                            var pt = new PclPoint(new PclVector3(x, y, z), Color: color, Intensity: intensity,
-                                Normal: normal, Classification: classification, Index: (ulong)yielded);
-                            if (options.ApplyTransform)
-                                pt = pt with { Position = Transform.TransformPoint(pt.Position) };
-
-                            yield return pt;
-                            yielded++;
-                            if (yielded >= targetCount) yield break;
-                        }
+                        double rawInt = ReadDimValue(rec.Slice(intOff, intDim.Size), intDim);
+                        intensity = (float)(rawInt / (intDim.Size == 1 ? 255.0 : 65535.0));
                     }
-                    globalIndex++;
+
+                    byte? classification = null;
+                    if (classDim != null)
+                    {
+                        classification = (byte)ReadDimValue(rec.Slice(classOff, classDim.Size), classDim);
+                    }
+
+                    PclColor? color = null;
+                    if (redDim != null && greenDim != null && blueDim != null)
+                    {
+                        double rVal = ReadDimValue(rec.Slice(redOff, redDim.Size), redDim);
+                        double gVal = ReadDimValue(rec.Slice(greenOff, greenDim.Size), greenDim);
+                        double bVal = ReadDimValue(rec.Slice(blueOff, blueDim.Size), blueDim);
+                        byte r = (byte)(redDim.Size == 2 ? Math.Clamp(rVal / 257.0, 0, 255) : Math.Clamp(rVal, 0, 255));
+                        byte g = (byte)(greenDim.Size == 2 ? Math.Clamp(gVal / 257.0, 0, 255) : Math.Clamp(gVal, 0, 255));
+                        byte b = (byte)(blueDim.Size == 2 ? Math.Clamp(bVal / 257.0, 0, 255) : Math.Clamp(bVal, 0, 255));
+                        color = new PclColor(r, g, b);
+                    }
+
+                    PclVector3? normal = null;
+                    if (nxDim != null && nyDim != null && nzDim != null)
+                    {
+                        double nx = ReadDimValue(rec.Slice(nxOff, nxDim.Size), nxDim);
+                        double ny = ReadDimValue(rec.Slice(nyOff, nyDim.Size), nyDim);
+                        double nz = ReadDimValue(rec.Slice(nzOff, nzDim.Size), nzDim);
+                        normal = new PclVector3(nx, ny, nz);
+                    }
+
+                    var pt = new PclPoint(new PclVector3(x, y, z), Color: color, Intensity: intensity,
+                        Normal: normal, Classification: classification, Index: (ulong)yielded);
+                    if (options.ApplyTransform)
+                        pt = pt with { Position = Transform.TransformPoint(pt.Position) };
+
+                    yield return pt;
+                    yielded++;
+                    if (yielded >= targetCount) yield break;
                 }
             }
         }
