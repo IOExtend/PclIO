@@ -88,6 +88,21 @@ public sealed class E57ExportTests
     }
 
     [Fact]
+    public void CliRejectsOverflowingQuaternionNormBeforeExport()
+    {
+        using var temp = new TempDirectory();
+        string source = temp.Write("source.e57", new E57Spec
+        {
+            PoseXml = E57Spec.DefaultPose.Replace(">1</w>", ">1e200</w>")
+        }.Build());
+        string output = temp.PathOf("target.e57");
+        using var stderr = new StringWriter();
+        Assert.Equal(3, Program.Run(["export", source, output], TextWriter.Null, stderr));
+        Assert.Contains("quaternion", stderr.ToString());
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
     public void AZeroLimitWritesAnEmptyScan()
     {
         using var doc = FakeDocument.Of(new PclPoint(new(1, 2, 3)));

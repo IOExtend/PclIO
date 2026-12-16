@@ -458,7 +458,8 @@ public sealed class E57Document : PclDocument
         double z = ParseDouble(rot, ns + "z") ?? 0;
 
         double norm = Math.Sqrt(w * w + x * x + y * y + z * z);
-        if (!(norm > 1e-9)) throw FormatError.Corrupted("E57 pose rotation is not a valid quaternion.");
+        if (!double.IsFinite(norm) || norm <= 1e-9)
+            throw FormatError.Corrupted("E57 pose rotation is not a valid quaternion.");
         w /= norm; x /= norm; y /= norm; z /= norm;
         rigidPose = new E57RigidPose(w, x, y, z, translation);
 
