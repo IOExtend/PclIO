@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Export unstructured Cartesian E57 scans through `PclE57Exporter` and `pclio export`; retain native E57 poses,
+  double-precision positions, byte RGB and optional float or scaled byte intensity.
+
 - Read ASPRS LAS 1.5 (R00, August 2025): point formats 6 to 10 with the 393-byte header; the GPS time encoding,
   time offset and minimum and maximum GPS time of the header are reported in the metadata. The coordinate system
   is read from WKT as 1.5 requires. Point formats 0 to 5, which 1.5 no longer defines, are rejected with a clear message.

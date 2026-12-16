@@ -34,3 +34,22 @@ The placement column describes positions returned with `ApplyTransform = true` (
 | `CcBin` | .bin (CCB2) | Yes | Optional | Optional | Optional | — | Matrix, global scale and shift | Supported point cloud entities and scalar intensity; packed normals in versions 41, 42 and 50. |
 
 For detailed layouts, channel encoding, warnings, configured size limits and reference-file requirements, see the [README](https://github.com/IOExtend/PclIO#supported-formats). The [private test fixture guide](test-fixtures.md) explains which file tests require local samples; the synthetic test suite does not require them.
+
+
+### E57 export
+
+Run `pclio export input.e57 output.e57` or select `--format e57`. Export writes one unstructured Cartesian scan per
+source scan, even if a filter leaves a scan empty. It writes float64 XYZ, optional byte RGB and float32 intensity
+without rescaling, with validity flags for missing colour and intensity. The optional `--e57-byte-intensity` packs
+intensity into 256 uniformly spaced levels over the valid intensity range of each scan; the stored scale and offset
+restore the original unit to within half a step. It does not store images, grids, normals,
+alpha, classification, or other source-specific metadata. Coordinates are stored as metres; the exporter does not
+infer a different unit or reproject the source coordinates.
+
+With transforms enabled, a native E57 scan keeps its rigid pose and local coordinates. The bounds filter still applies
+in project coordinates. A rotation that is a unit quaternion to within 1e-6 is written as read, so the copy places points
+exactly as the source does; any other rotation is written normalized, and placed coordinates can then differ in the last
+digits. Other sources supply already-transformed coordinates and do not store a separate pose.
+With `--no-transform`, local positions are written without a pose. Scan names must contain only characters allowed in XML 1.0.
+The XML section, including escaping, is limited to 32 MiB, the limit the reader applies; a larger one is refused while it is
+written.

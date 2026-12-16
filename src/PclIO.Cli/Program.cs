@@ -31,7 +31,7 @@ public static class Program
     private const long DefaultPointsLimit = 1000;
 
     private static readonly string[] PointsFormats = ["xyz", "pts", "json"];
-    private static readonly string[] ExportFormats = ["las", "xyz", "pts", "ply", "pcd", "json", "scene"];
+    private static readonly string[] ExportFormats = ["las", "xyz", "pts", "ply", "pcd", "e57", "json", "scene"];
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -57,7 +57,7 @@ public static class Program
           pclio info <file> [--json]
           pclio scans <file> [--json]
           pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform]
-          pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--force]
+          pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--e57-byte-intensity] [--force]
           pclio <input> [--json]               same as 'info'
           pclio <input> <output> [options]     same as 'export'
           pclio --help | -h
@@ -101,6 +101,7 @@ public static class Program
           xyz    ASCII lines "X Y Z", followed by "R G B" when the point has a colour, otherwise by the intensity when it has one
           pts    ASCII: a line with the point count, then "X Y Z intensity R G B" per point
           ply    PLY 1.0 vertices (binary little endian, or ASCII with --ply-ascii); optional RGBA, intensity, normals
+          e57    ASTM E57 Cartesian scans (float64 XYZ, optional RGB and intensity)
           pcd    PCD 0.7 points (binary little endian, or ASCII with --pcd-ascii); optional RGB, intensity, normals
           json   export: metadata and scans; with --limit also the first n points (--step and --no-transform are rejected)
                  points: one JSON object per line with x, y, z, intensity, r, g, b (null when the point lacks a value)
@@ -119,11 +120,12 @@ public static class Program
           --step <s>        Subsampling step, an integer >= 1 (default 1)
           --bounds <box>    Inclusive minX,minY,minZ,maxX,maxY,maxZ in output coordinates
           --class <n>       Classification code 0-255 (unclassified points do not match)
-                            Filters: points and LAS/XYZ/PTS/PLY/PCD export
+                            Filters: points and LAS/XYZ/PTS/PLY/PCD/E57 export
           --no-transform    Return coordinates as stored, without the scan transform
           --ply-ascii       export PLY as ASCII instead of binary little endian
           --pcd-ascii       export PCD as ASCII instead of binary little endian
           --pcd-double      export PCD XYZ and normals as float64 (default float32)
+          --e57-byte-intensity  quantize intensity to 256 levels per E57 scan
           --force           export only: replace an existing output file
           --json            info and scans: print JSON
           -h, --help        Show this help and exit
@@ -428,7 +430,7 @@ public static class Program
     private static int RunExport(string command, string[] args, TextWriter stdout, TextWriter stderr)
     {
         var parsed = Parse(command, args, ["--format", "--limit", "--step", "--bounds", "--class"],
-            ["--no-transform", "--force", "--ply-ascii", "--pcd-ascii", "--pcd-double"]);
+            ["--no-transform", "--force", "--ply-ascii", "--pcd-ascii", "--pcd-double", "--e57-byte-intensity"]);
         ExpectPositionals(command, parsed, 2, "<input> <output>");
 
         string outputArg = parsed.Positionals[1];
@@ -443,6 +445,9 @@ public static class Program
 
         if (parsed.Flags.Contains("--pcd-double") && format != "pcd")
             throw Usage("--pcd-double is only supported with --format pcd");
+
+        if (parsed.Flags.Contains("--e57-byte-intensity") && format != "e57")
+            throw Usage("--e57-byte-intensity is only supported with --format e57");
 
         if (format == "json")
         {
@@ -522,6 +527,15 @@ public static class Program
                 count = WriteThroughTempFile(output, stderr, force, fs =>
                 {
                     long n = PclPcdExporter.Export(doc, fs, options, pcdEncoding, doublePrecision, out long s);
+                    skipped = s;
+                    return n;
+                });
+                break;
+            case "e57":
+                label = "ASTM E57";
+                count = WriteThroughTempFile(output, stderr, force, fs =>
+                {
+                    long n = PclE57Exporter.Export(doc, fs, options, parsed.Flags.Contains("--e57-byte-intensity"), out long s);
                     skipped = s;
                     return n;
                 });

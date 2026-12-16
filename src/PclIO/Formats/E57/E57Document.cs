@@ -27,6 +27,7 @@ public sealed class E57Document : PclDocument
     private const int MaxXmlDepth = 64;
     private const int MaxXmlElements = 1_000_000;
     private const long MaxRecordCount = 1L << 40;
+    private const double UnitQuaternionTolerance = 1e-6;
 
     /// <inheritdoc />
     public override PclFileKind Kind => PclFileKind.E57;
@@ -170,7 +171,7 @@ public sealed class E57Document : PclDocument
                 if (start is { } s0) properties["AcquisitionStart"] = FormatDateTime(s0);
                 if (end is { } e0) properties["AcquisitionEnd"] = FormatDateTime(e0);
 
-                var info = new E57ScanInfo(scanGuid, scanName, count, fileOffset, ParseBounds(elem, ns), ParsePose(elem, ns),
+                var info = new E57ScanInfo(scanGuid, scanName, count, fileOffset, ParseBounds(elem, ns), ParsePose(elem, ns, out var pose), pose,
                     indexBounds, start, end, properties);
                 document._scans.Add(new E57Scan(info, path, pageSize, layout, unsupportedReason));
             }
@@ -437,8 +438,11 @@ public sealed class E57Document : PclDocument
         }
     }
 
-    private static PclTransform ParsePose(XElement scanElem, XNamespace ns)
+    private static PclTransform ParsePose(XElement scanElem, XNamespace ns) => ParsePose(scanElem, ns, out _);
+
+    private static PclTransform ParsePose(XElement scanElem, XNamespace ns, out E57RigidPose? rigidPose)
     {
+        rigidPose = null;
         var pose = scanElem.Element(ns + "pose");
         if (pose == null) return PclTransform.Identity;
 
@@ -454,8 +458,21 @@ public sealed class E57Document : PclDocument
         double y = ParseDouble(rot, ns + "y") ?? 0;
         double z = ParseDouble(rot, ns + "z") ?? 0;
 
+        return CreateTransform(new E57RigidPose(w, x, y, z, translation), out rigidPose);
+    }
+
+    internal static PclTransform CreateTransform(E57RigidPose pose, out E57RigidPose? rigidPose)
+    {
+        var (w, x, y, z, translation) = pose;
+        double tx = translation.X, ty = translation.Y, tz = translation.Z;
         double norm = Math.Sqrt(w * w + x * x + y * y + z * z);
-        if (!(norm > 1e-9)) throw FormatError.Corrupted("E57 pose rotation is not a valid quaternion.");
+        if (!double.IsFinite(norm) || norm <= 1e-9)
+            throw FormatError.Corrupted("E57 pose rotation is not a valid quaternion.");
+        // A quaternion that is already unit length (within what single-precision storage gives) is kept as read, so
+        // that a copy of the pose in another file normalizes to the same matrix. Others are kept normalized.
+        rigidPose = Math.Abs(norm - 1) <= UnitQuaternionTolerance
+            ? pose
+            : new E57RigidPose(w / norm, x / norm, y / norm, z / norm, translation);
         w /= norm; x /= norm; y /= norm; z /= norm;
 
         if (x == 0 && y == 0 && z == 0) return new PclTransform { Translation = translation };
