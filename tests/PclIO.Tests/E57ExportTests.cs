@@ -102,6 +102,30 @@ public sealed class E57ExportTests
         Assert.False(File.Exists(output));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SkipsOverflowingPlacedPositionOnlyWhenApplyingPose(bool transform)
+    {
+        using var temp = new TempDirectory();
+        byte[] x = new byte[8];
+        BinaryPrimitives.WriteDoubleLittleEndian(x, 1e308);
+        using var doc = PclFile.Open(temp.Write("source.e57", new E57Spec
+        {
+            PoseXml = E57Spec.DefaultPose.Replace(">1.5</x>", ">1e308</x>"),
+            PrototypeXml = E57Spec.DefaultPrototype.Replace("precision=\"single\"", "precision=\"double\""),
+            RecordCount = 1,
+            RawPackets = E57Spec.DataPacket([x, new byte[8], new byte[8], [0], [0], [0], [0]])
+        }.Build()));
+        using var output = new MemoryStream();
+        var options = new PclReadOptions { ApplyTransform = transform };
+        Assert.Equal(transform ? 0 : 1, PclE57Exporter.Export(doc, output, options, out long skipped));
+        Assert.Equal(transform ? 1 : 0, skipped);
+        using var actual = PclFile.Open(temp.Write("target.e57", output.ToArray()));
+        if (transform) Assert.Empty(actual.ReadAllPoints());
+        else Assert.Equal(1e308, Assert.Single(actual.ReadAllPoints()).X);
+    }
+
     [Fact]
     public void AZeroLimitWritesAnEmptyScan()
     {

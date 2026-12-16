@@ -102,10 +102,10 @@ public static class PclE57Exporter
     private static void Measure(Scan scan)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (var point in Read(scan))
+        foreach (var (point, finite) in Read(scan))
         {
             scan.Seen++;
-            if (!ExportValues.IsFinite(point.Position)) continue;
+            if (!finite) continue;
             if (++scan.Count > 1L << 40) throw new NotSupportedException("E57 scan exceeds the point count limit.");
             scan.Bounds = scan.Bounds.Encapsulate(point.Position);
             scan.Color |= point.Color.HasValue;
@@ -120,7 +120,7 @@ public static class PclE57Exporter
         scan.PointHash = hash.GetHashAndReset();
     }
 
-    private static IEnumerable<PclPoint> Read(Scan scan)
+    private static IEnumerable<(PclPoint Point, bool Finite)> Read(Scan scan)
     {
         var options = scan.Options;
         if (options.MaxPoints == 0 || options.Bounds is { IsEmpty: true }) yield break;
@@ -132,7 +132,7 @@ public static class PclE57Exporter
             if (options.Classification is { } code && point.Classification != code) continue;
             var position = scan.Pose.HasValue ? scan.Source.Transform.TransformPoint(point.Position) : point.Position;
             if (options.Bounds is { } bounds && !bounds.Contains(position)) continue;
-            yield return point;
+            yield return (point, ExportValues.IsFinite(position) && (!scan.Pose.HasValue || ExportValues.IsFinite(point.Position)));
             if (++seen == options.MaxPoints) yield break;
         }
     }
@@ -154,10 +154,10 @@ public static class PclE57Exporter
         int used = 0;
         long count = 0, seen = 0;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (var point in Read(scan))
+        foreach (var (point, finite) in Read(scan))
         {
             seen++;
-            if (!ExportValues.IsFinite(point.Position)) continue;
+            if (!finite) continue;
             if (++count > scan.Count || !scan.Color && point.Color.HasValue || !scan.Intensity && ValidIntensity(point))
                 throw ChangedSource();
             HashPoint(hash, point);
