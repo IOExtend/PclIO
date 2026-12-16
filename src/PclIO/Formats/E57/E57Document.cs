@@ -27,6 +27,7 @@ public sealed class E57Document : PclDocument
     private const int MaxXmlDepth = 64;
     private const int MaxXmlElements = 1_000_000;
     private const long MaxRecordCount = 1L << 40;
+    private const double UnitQuaternionTolerance = 1e-6;
 
     /// <inheritdoc />
     public override PclFileKind Kind => PclFileKind.E57;
@@ -460,8 +461,12 @@ public sealed class E57Document : PclDocument
         double norm = Math.Sqrt(w * w + x * x + y * y + z * z);
         if (!double.IsFinite(norm) || norm <= 1e-9)
             throw FormatError.Corrupted("E57 pose rotation is not a valid quaternion.");
+        // A quaternion that is already unit length (within what single-precision storage gives) is kept as read, so
+        // that a copy of the pose in another file normalizes to the same matrix. Others are kept normalized.
+        rigidPose = Math.Abs(norm - 1) <= UnitQuaternionTolerance
+            ? new E57RigidPose(w, x, y, z, translation)
+            : new E57RigidPose(w / norm, x / norm, y / norm, z / norm, translation);
         w /= norm; x /= norm; y /= norm; z /= norm;
-        rigidPose = new E57RigidPose(w, x, y, z, translation);
 
         if (x == 0 && y == 0 && z == 0) return new PclTransform { Translation = translation };
 

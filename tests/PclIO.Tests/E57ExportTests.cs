@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using PclIO.CommandLine;
 using PclIO.Export;
 using PclIO.Formats.E57;
@@ -127,6 +128,39 @@ public sealed class E57ExportTests
     }
 
     [Theory]
+    [InlineData("0", -10)]
+    [InlineData("1.725673441581533e308", -1e308)]
+    public void RotatedPoseGivesTheSamePlacementAtTheCropBoundary(string translationX, double y)
+    {
+        using var temp = new TempDirectory();
+        using var doc = PclFile.Open(temp.Write("source.e57", PoseSource(
+            RotatedPose("0.999350591692255", "0.036033246930303", translationX), y)));
+        PclVector3 placed = Assert.Single(doc.ReadAllPoints()).Position;
+        Assert.True(double.IsFinite(placed.X));
+        var crop = new PclReadOptions { Bounds = new PclBounds(placed, placed) };
+        using var output = new MemoryStream();
+        Assert.Equal(1, PclE57Exporter.Export(doc, output, crop, out long skipped));
+        Assert.Equal(0, skipped);
+        using var actual = PclFile.Open(temp.Write("target.e57", output.ToArray()));
+        Assert.Equal(placed, Assert.Single(actual.ReadAllPoints(crop)).Position);
+    }
+
+    [Theory]
+    [InlineData(0.999350591692255, 0.036033246930303, 0.999350591692255, 0.036033246930303)]
+    [InlineData(3.0, 4.0, 0.6, 0.8)]
+    public void KeepsNearUnitRotationComponentsAndNormalizesOthers(double w, double z, double savedW, double savedZ)
+    {
+        using var temp = new TempDirectory();
+        using var doc = PclFile.Open(temp.Write("source.e57", PoseSource(RotatedPose(
+            w.ToString("R", CultureInfo.InvariantCulture), z.ToString("R", CultureInfo.InvariantCulture), "0"), -10)));
+        using var output = new MemoryStream();
+        PclE57Exporter.Export(doc, output);
+        using var actual = PclFile.Open(temp.Write("target.e57", output.ToArray()));
+        E57RigidPose pose = Assert.IsType<E57Scan>(Assert.Single(actual.Scans)).Pose!.Value;
+        Assert.Equal((savedW, 0.0, 0.0, savedZ), (pose.W, pose.X, pose.Y, pose.Z));
+    }
+
+    [Theory]
     [InlineData(@"A\u0001B", 3)]
     [InlineData(@"A\rB", 0)]
     public void CliValidatesXmlScanNamesAndPreservesCarriageReturns(string jsonName, int exitCode)
@@ -185,5 +219,26 @@ public sealed class E57ExportTests
         using var doc = new FakeDocument(() => [new PclPoint(new(++pass, 0, 0))]);
         using var output = new MemoryStream();
         Assert.Throws<InvalidOperationException>(() => PclE57Exporter.Export(doc, output));
+    }
+
+    private static string RotatedPose(string w, string z, string translationX) => $"""
+        <pose type="Structure">
+          <rotation type="Structure"><w type="Float">{w}</w><x type="Float">0</x><y type="Float">0</y><z type="Float">{z}</z></rotation>
+          <translation type="Structure"><x type="Float">{translationX}</x><y type="Float">0</y><z type="Float">0</z></translation>
+        </pose>
+        """;
+
+    // One double-precision point at (0, y, 0) in the local frame of the scan.
+    private static byte[] PoseSource(string poseXml, double y)
+    {
+        byte[] bytes = new byte[8];
+        BinaryPrimitives.WriteDoubleLittleEndian(bytes, y);
+        return new E57Spec
+        {
+            PoseXml = poseXml,
+            PrototypeXml = E57Spec.DefaultPrototype.Replace("precision=\"single\"", "precision=\"double\""),
+            RecordCount = 1,
+            RawPackets = E57Spec.DataPacket([new byte[8], bytes, new byte[8], [0], [0], [0], [0]])
+        }.Build();
     }
 }
