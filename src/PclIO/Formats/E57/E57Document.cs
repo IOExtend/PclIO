@@ -170,7 +170,7 @@ public sealed class E57Document : PclDocument
                 if (start is { } s0) properties["AcquisitionStart"] = FormatDateTime(s0);
                 if (end is { } e0) properties["AcquisitionEnd"] = FormatDateTime(e0);
 
-                var info = new E57ScanInfo(scanGuid, scanName, count, fileOffset, ParseBounds(elem, ns), ParsePose(elem, ns),
+                var info = new E57ScanInfo(scanGuid, scanName, count, fileOffset, ParseBounds(elem, ns), ParsePose(elem, ns, out var pose), pose,
                     indexBounds, start, end, properties);
                 document._scans.Add(new E57Scan(info, path, pageSize, layout, unsupportedReason));
             }
@@ -437,8 +437,11 @@ public sealed class E57Document : PclDocument
         }
     }
 
-    private static PclTransform ParsePose(XElement scanElem, XNamespace ns)
+    private static PclTransform ParsePose(XElement scanElem, XNamespace ns) => ParsePose(scanElem, ns, out _);
+
+    private static PclTransform ParsePose(XElement scanElem, XNamespace ns, out E57RigidPose? rigidPose)
     {
+        rigidPose = null;
         var pose = scanElem.Element(ns + "pose");
         if (pose == null) return PclTransform.Identity;
 
@@ -457,6 +460,7 @@ public sealed class E57Document : PclDocument
         double norm = Math.Sqrt(w * w + x * x + y * y + z * z);
         if (!(norm > 1e-9)) throw FormatError.Corrupted("E57 pose rotation is not a valid quaternion.");
         w /= norm; x /= norm; y /= norm; z /= norm;
+        rigidPose = new E57RigidPose(w, x, y, z, translation);
 
         if (x == 0 && y == 0 && z == 0) return new PclTransform { Translation = translation };
 

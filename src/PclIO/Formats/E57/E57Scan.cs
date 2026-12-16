@@ -55,6 +55,8 @@ public sealed class E57Scan : PclScan
     /// <summary>When the scan ended, or null when the file does not say.</summary>
     public E57DateTime? AcquisitionEnd { get; }
 
+    internal E57RigidPose? Pose { get; }
+
     internal E57Scan(E57ScanInfo info, string filePath, ulong pageSize, E57PointLayout? layout, string? unsupportedReason)
     {
         Id = info.Id;
@@ -63,6 +65,7 @@ public sealed class E57Scan : PclScan
         FileOffset = info.FileOffset;
         Bounds = info.Bounds;
         Transform = info.Transform;
+        Pose = info.Pose;
         IndexBounds = info.IndexBounds;
         AcquisitionStart = info.AcquisitionStart;
         AcquisitionEnd = info.AcquisitionEnd;
@@ -309,7 +312,10 @@ internal sealed record E57ScanInfo(
     ulong FileOffset,
     PclBounds Bounds,
     PclTransform Transform,
+    E57RigidPose? Pose,
     E57IndexBounds? IndexBounds,
     E57DateTime? AcquisitionStart,
     E57DateTime? AcquisitionEnd,
     IReadOnlyDictionary<string, string> Properties);
+
+internal readonly record struct E57RigidPose(double W, double X, double Y, double Z, PclVector3 Translation);

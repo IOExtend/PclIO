@@ -120,7 +120,7 @@ internal sealed class E57StreamReader : IDisposable
     public void Dispose() => _file.Dispose();
 
     /// <summary>CRC-32C (Castagnoli, reflected polynomial 0x82F63B78), the checksum E57 uses for its pages.</summary>
-    private static class Crc32C
+    internal static class Crc32C
     {
         private static readonly uint[] Table = CreateTable();
 
