@@ -201,6 +201,26 @@ public sealed class E57ExportTests
         Assert.Single(actual.ReadAllPoints());
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void WritesValidityStreamsOnlyForPartiallyMissingChannels(bool missingColor, bool missingIntensity)
+    {
+        PclPoint[] source = [new(new(1, 2, 3), new PclColor(2, 4, 6), 2),
+            new(new(4, 5, 6), missingColor ? null : new PclColor(9, 8, 7), missingIntensity ? null : 10f)];
+        using var doc = FakeDocument.Of(source);
+        using var output = new MemoryStream();
+        Assert.Equal(2, PclE57Exporter.Export(doc, output));
+        var bytes = output.ToArray();
+        int dataOffset = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(64));
+        int fields = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(dataOffset + 4));
+        Assert.Equal(7 + (missingColor ? 1 : 0) + (missingIntensity ? 1 : 0), fields);
+        using var temp = new TempDirectory();
+        using var actual = PclFile.Open(temp.Write("validity.e57", bytes));
+        Assert.Equal(source, actual.ReadAllPoints().Select(p => p with { Index = 0 }).ToArray());
+    }
+
     [Fact]
     public void AZeroLimitWritesAnEmptyScan()
     {
