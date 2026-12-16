@@ -149,6 +149,24 @@ public sealed class PcdExportTests
     }
 
     [Fact]
+    public void AsciiSinglePrecisionWritesCompactRoundTripDecimals()
+    {
+        var point = new PclPoint(new(0.1, -0.2, float.MaxValue),
+            Intensity: 0.3f, Normal: new(0.6, 0.8, 0));
+        using var doc = FakeDocument.Of(point);
+        using var output = new MemoryStream();
+
+        Assert.Equal(1, PclPcdExporter.Export(doc, output, null, PclPcdEncoding.Ascii));
+
+        string text = Encoding.ASCII.GetString(output.ToArray());
+        Assert.EndsWith("DATA ascii\n0.1 -0.2 3.4028235E+38 0.3 0.6 0.8 0\n", text, StringComparison.Ordinal);
+        using var dir = new TempDirectory();
+        using var read = PcdDocument.Open(dir.Write("compact.pcd", output.ToArray()));
+        Assert.Equal(point with { Position = RoundToSingle(point.Position), Normal = RoundToSingle(point.Normal!.Value) },
+            Assert.Single(read.ReadAllPoints()));
+    }
+
+    [Fact]
     public void SourceChangingItsChannelsBetweenPassesFails()
     {
         int pass = 0;
