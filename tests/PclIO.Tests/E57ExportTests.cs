@@ -1,0 +1,104 @@
+using System.Buffers.Binary;
+using PclIO.CommandLine;
+using PclIO.Export;
+using PclIO.Formats.E57;
+using Xunit;
+
+namespace PclIO.Tests;
+
+public sealed class E57ExportTests
+{
+    [Fact]
+    public void RoundTripPreservesMixedChannelsAcrossPacketBoundaries()
+    {
+        PclPoint[] points = Enumerable.Range(0, 2053).Select(i => new PclPoint(
+            new PclVector3(i + 1.23456789012345, -i - 0.000000123456, i * 2),
+            i % 3 != 0 ? new PclColor((byte)i, 10, 255) : null,
+            i % 5 != 0 ? i - 12.125f : null)).ToArray();
+        using var doc = FakeDocument.Of([.. points, new PclPoint(new(double.NaN, 0, 0))]);
+        using var first = new MemoryStream();
+        using var second = new MemoryStream();
+        Assert.Equal(points.Length, PclE57Exporter.Export(doc, first, null, out long skipped));
+        Assert.Equal(1, skipped);
+        Assert.Equal(points.Length, PclE57Exporter.Export(doc, second));
+        byte[] bytes = first.ToArray();
+        Assert.Equal(bytes, second.ToArray());
+        Assert.Equal(0, bytes.Length % 1024);
+
+        using var temp = new TempDirectory();
+        using var actual = PclFile.Open(temp.Write("output.e57", bytes));
+        var scan = Assert.IsType<E57Scan>(Assert.Single(actual.Scans));
+        Assert.Equal(points.Length, scan.PointCount);
+        Assert.Equal(points[0].X, scan.Bounds.Min.X);
+        Assert.Equal(points[^1].X, scan.Bounds.Max.X);
+        Assert.Equal(points, scan.ReadPoints().Select(p => p with { Index = 0 }).ToArray());
+
+        int data = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(64));
+        int index = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(72));
+        Assert.True(index > data);
+        Assert.Equal(0, bytes[index]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CliCropUsesSelectedCoordinatesAndRetainsNativePoseWhenEnabled(bool transform)
+    {
+        using var temp = new TempDirectory();
+        string source = temp.Write("source.e57", new E57Spec
+        {
+            Points = [new(10, 20, 30, 32, 64, 128, 170), new(40, 50, 60, 0, 0, 0, 0)]
+        }.Build());
+        string output = temp.PathOf("target.e57");
+        string bounds = transform ? "11,22,33,12,23,34" : "9,19,29,11,21,31";
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        string[] args = ["export", source, output, "--bounds", bounds];
+        if (!transform) args = [.. args, "--no-transform"];
+        Assert.Equal(0, Program.Run(args, stdout, stderr));
+
+        using var actual = PclFile.Open(output);
+        PclPoint p = Assert.Single(actual.ReadAllPoints());
+        Assert.Equal(transform ? new(11.5, 22.5, 33.5) : new PclVector3(10, 20, 30), p.Position);
+        Assert.Equal(new PclVector3(10, 20, 30),
+            Assert.Single(actual.ReadAllPoints(new() { ApplyTransform = false })).Position);
+    }
+
+    [Fact]
+    public void AZeroLimitWritesAnEmptyScan()
+    {
+        using var doc = FakeDocument.Of(new PclPoint(new(1, 2, 3)));
+        using var output = new MemoryStream();
+        Assert.Equal(0, PclE57Exporter.Export(doc, output, new() { MaxPoints = 0 }));
+        using var temp = new TempDirectory();
+        using var actual = PclFile.Open(temp.Write("empty.e57", output.ToArray()));
+        Assert.Equal(0, Assert.Single(actual.Scans).PointCount);
+        Assert.Empty(actual.ReadAllPoints());
+    }
+
+    [Fact]
+    public void ScaledByteIntensityRetainsExtremaAndMissingValues()
+    {
+        using var doc = FakeDocument.Of(new(new(1, 2, 3), Intensity: -100),
+            new(new(2, 3, 4), Intensity: -7.5f), new(new(3, 4, 5), Intensity: 155),
+            new(new(4, 5, 6)));
+        using var bytes = new MemoryStream();
+        Assert.Equal(4, PclE57Exporter.Export(doc, bytes, null, byteIntensity: true, out _));
+        using var temp = new TempDirectory();
+        using var actual = PclFile.Open(temp.Write("scaled.e57", bytes.ToArray()));
+        var points = actual.ReadAllPoints().ToArray();
+        Assert.Equal(-100f, points[0].Intensity);
+        Assert.Equal(-8f, points[1].Intensity);
+        Assert.Equal(155f, points[2].Intensity);
+        Assert.Null(points[3].Intensity);
+    }
+
+    [Fact]
+    public void RejectsChangedCoordinatesEvenWhenTheCountIsUnchanged()
+    {
+        int pass = 0;
+        using var doc = new FakeDocument(() => [new PclPoint(new(++pass, 0, 0))]);
+        using var output = new MemoryStream();
+        Assert.Throws<InvalidOperationException>(() => PclE57Exporter.Export(doc, output));
+    }
+}
