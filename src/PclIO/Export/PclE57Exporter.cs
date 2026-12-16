@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using PclIO.Formats.E57;
 
@@ -78,8 +79,7 @@ public static class PclE57Exporter
             String("e57LibraryVersion", "PclIO"), data,
             new XElement(Ns + "images2D", new XAttribute("type", "Vector"),
                 new XAttribute("allowHeterogeneousChildren", "1")));
-        byte[] xmlBytes = Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
-            xml.ToString(SaveOptions.DisableFormatting));
+        byte[] xmlBytes = SerializeXml(xml, includeDeclaration: true);
         if (xmlBytes.Length > 32 * 1024 * 1024)
             throw new NotSupportedException("E57 scan metadata exceeds the XML size limit.");
 
@@ -243,7 +243,16 @@ public static class PclE57Exporter
 
     private static XElement ScanXml(Scan scan, int ordinal)
     {
-        var entry = Structure("vectorChild", String("name", scan.Source.Name));
+        string name = scan.Source.Name;
+        try
+        {
+            XmlConvert.VerifyXmlChars(name);
+        }
+        catch (XmlException ex)
+        {
+            throw new NotSupportedException("E57 scan name contains characters not allowed in XML 1.0.", ex);
+        }
+        var entry = Structure("vectorChild", String("name", name));
         if (!scan.Bounds.IsEmpty)
         {
             var b = scan.Bounds;
@@ -286,10 +295,24 @@ public static class PclE57Exporter
         BinaryPrimitives.WriteInt32LittleEndian(order, ordinal);
         hash.AppendData(order);
         hash.AppendData(scan.PointHash);
-        hash.AppendData(Encoding.UTF8.GetBytes(entry.ToString(SaveOptions.DisableFormatting)));
+        hash.AppendData(SerializeXml(entry, includeDeclaration: false));
         scan.Id = HashGuid(hash.GetHashAndReset());
         entry.AddFirst(String("guid", scan.Id.ToString("B")));
         return entry;
+    }
+
+    private static byte[] SerializeXml(XElement element, bool includeDeclaration)
+    {
+        using var bytes = new MemoryStream();
+        if (includeDeclaration) bytes.Write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"u8);
+        var settings = new XmlWriterSettings
+        {
+            Encoding = new UTF8Encoding(false),
+            OmitXmlDeclaration = true,
+            NewLineHandling = NewLineHandling.Entitize
+        };
+        using (var writer = XmlWriter.Create(bytes, settings)) element.WriteTo(writer);
+        return bytes.ToArray();
     }
 
     private static void HashPoint(IncrementalHash hash, PclPoint point)

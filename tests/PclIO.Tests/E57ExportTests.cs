@@ -126,6 +126,29 @@ public sealed class E57ExportTests
         else Assert.Equal(1e308, Assert.Single(actual.ReadAllPoints()).X);
     }
 
+    [Theory]
+    [InlineData(@"A\u0001B", 3)]
+    [InlineData(@"A\rB", 0)]
+    public void CliValidatesXmlScanNamesAndPreservesCarriageReturns(string jsonName, int exitCode)
+    {
+        using var temp = new TempDirectory();
+        string manifest = $$"""{ "DataObjects": [ { "HashId": "h1", "Locations": [ { "HashId": "{{jsonName}}" } ] } ] }""";
+        temp.Write("h1.bin", SyntheticFixtures.CreateSyntheticPinPointBin([(1, 2, 3)]));
+        string source = temp.WriteText("project.smf", manifest);
+        string output = temp.PathOf("target.e57");
+        using var stderr = new StringWriter();
+        Assert.Equal(exitCode, Program.Run(["export", source, output], TextWriter.Null, stderr));
+        if (exitCode != 0)
+        {
+            Assert.Contains("XML", stderr.ToString());
+            Assert.False(File.Exists(output));
+            return;
+        }
+        using var actual = PclFile.Open(output);
+        Assert.Equal("A\rB", Assert.Single(actual.Scans).Name);
+        Assert.Single(actual.ReadAllPoints());
+    }
+
     [Fact]
     public void AZeroLimitWritesAnEmptyScan()
     {

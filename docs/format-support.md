@@ -48,4 +48,4 @@ infer a different unit or reproject the source coordinates.
 
 With transforms enabled, a native E57 scan keeps its rigid pose and local coordinates. The bounds filter still applies
 in project coordinates. Other sources supply already-transformed coordinates and do not store a separate pose.
-With `--no-transform`, local positions are written without a pose.
+With `--no-transform`, local positions are written without a pose. Scan names must contain only characters allowed in XML 1.0.
