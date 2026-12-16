@@ -40,7 +40,7 @@ For detailed layouts, channel encoding, warnings, configured size limits and ref
 
 Run `pclio export input.e57 output.e57` or select `--format e57`. Export writes one unstructured Cartesian scan per
 source scan, even if a filter leaves a scan empty. It writes float64 XYZ, optional byte RGB and float32 intensity
-without rescaling, with validity flags for missing colour and intensity. The optional `--e57-byte-intensity` packs
+without rescaling, with per-channel validity flags only when some points in that channel have no value. The optional `--e57-byte-intensity` packs
 intensity into 256 uniformly spaced levels over the valid intensity range of each scan; the stored scale and offset
 restore the original unit to within half a step. It does not store images, grids, normals,
 alpha, classification, or other source-specific metadata. Coordinates are stored as metres; the exporter does not
