@@ -128,6 +128,24 @@ public sealed class E57ExportTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SkipsOverflowFromNormalizingTheSavedRotationOnlyWhenApplyingPose(bool transform)
+    {
+        using var temp = new TempDirectory();
+        using var doc = PclFile.Open(temp.Write("source.e57", PoseSource(RotatedPose("1", "1", "0"), -double.MaxValue)));
+        Assert.True(double.IsFinite(Assert.Single(doc.ReadAllPoints()).X));
+        using var output = new MemoryStream();
+        var options = new PclReadOptions { ApplyTransform = transform };
+        long written = PclE57Exporter.Export(doc, output, options, out long skipped);
+        using var actual = PclFile.Open(temp.Write("target.e57", output.ToArray()));
+        if (transform) Assert.Empty(actual.ReadAllPoints());
+        else Assert.Equal(new PclVector3(0, -double.MaxValue, 0), Assert.Single(actual.ReadAllPoints()).Position);
+        Assert.Equal(transform ? 0 : 1, written);
+        Assert.Equal(transform ? 1 : 0, skipped);
+    }
+
+    [Theory]
     [InlineData("0", -10)]
     [InlineData("1.725673441581533e308", -1e308)]
     public void RotatedPoseGivesTheSamePlacementAtTheCropBoundary(string translationX, double y)

@@ -127,6 +127,8 @@ public static class PclE57Exporter
     {
         var options = scan.Options;
         if (options.MaxPoints == 0 || options.Bounds is { IsEmpty: true }) yield break;
+        // Reading the saved quaternion normalizes it again, which can tip a finite coordinate into overflow.
+        var savedTransform = scan.Pose is { } pose ? E57Document.CreateTransform(pose, out _) : null;
         var raw = scan.Pose.HasValue ? options with { ApplyTransform = false, Bounds = null } : options;
         if (options.Bounds.HasValue || options.Classification.HasValue) raw = raw with { MaxPoints = null };
         long seen = 0;
@@ -135,7 +137,8 @@ public static class PclE57Exporter
             if (options.Classification is { } code && point.Classification != code) continue;
             var position = scan.Pose.HasValue ? scan.Source.Transform.TransformPoint(point.Position) : point.Position;
             if (options.Bounds is { } bounds && !bounds.Contains(position)) continue;
-            yield return (point, ExportValues.IsFinite(position) && (!scan.Pose.HasValue || ExportValues.IsFinite(point.Position)));
+            yield return (point, ExportValues.IsFinite(position) && (savedTransform is null ||
+                ExportValues.IsFinite(point.Position) && ExportValues.IsFinite(savedTransform.TransformPoint(point.Position))));
             if (++seen == options.MaxPoints) yield break;
         }
     }

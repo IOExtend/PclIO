@@ -458,13 +458,20 @@ public sealed class E57Document : PclDocument
         double y = ParseDouble(rot, ns + "y") ?? 0;
         double z = ParseDouble(rot, ns + "z") ?? 0;
 
+        return CreateTransform(new E57RigidPose(w, x, y, z, translation), out rigidPose);
+    }
+
+    internal static PclTransform CreateTransform(E57RigidPose pose, out E57RigidPose? rigidPose)
+    {
+        var (w, x, y, z, translation) = pose;
+        double tx = translation.X, ty = translation.Y, tz = translation.Z;
         double norm = Math.Sqrt(w * w + x * x + y * y + z * z);
         if (!double.IsFinite(norm) || norm <= 1e-9)
             throw FormatError.Corrupted("E57 pose rotation is not a valid quaternion.");
         // A quaternion that is already unit length (within what single-precision storage gives) is kept as read, so
         // that a copy of the pose in another file normalizes to the same matrix. Others are kept normalized.
         rigidPose = Math.Abs(norm - 1) <= UnitQuaternionTolerance
-            ? new E57RigidPose(w, x, y, z, translation)
+            ? pose
             : new E57RigidPose(w / norm, x / norm, y / norm, z / norm, translation);
         w /= norm; x /= norm; y /= norm; z /= norm;
 
