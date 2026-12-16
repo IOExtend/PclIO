@@ -111,13 +111,15 @@ public static class PclE57Exporter
             if (!finite) continue;
             if (++scan.Count > 1L << 40) throw new NotSupportedException("E57 scan exceeds the point count limit.");
             scan.Bounds = scan.Bounds.Encapsulate(point.Position);
-            scan.Color |= point.Color.HasValue;
+            if (point.Color.HasValue) scan.Color = true;
+            else scan.MissingColor = true;
             if (ValidIntensity(point))
             {
                 scan.Intensity = true;
                 scan.IntensityMin = Math.Min(scan.IntensityMin, point.Intensity!.Value);
                 scan.IntensityMax = Math.Max(scan.IntensityMax, point.Intensity!.Value);
             }
+            else scan.MissingIntensity = true;
             HashPoint(hash, point);
         }
         scan.PointHash = hash.GetHashAndReset();
@@ -220,11 +222,14 @@ public static class PclE57Exporter
                 foreach (var p in points)
                     packet[pos++] = (dim == 0 ? p.Color?.R : dim == 1 ? p.Color?.G : p.Color?.B) ?? 0;
             }
-            WriteShort(packet[table..], (n + 7) / 8);
-            table += 2;
-            for (int i = 0; i < n; i++)
-                if (!points[i].Color.HasValue) packet[pos + i / 8] |= (byte)(1 << (i % 8));
-            pos += (n + 7) / 8;
+            if (scan.MissingColor)
+            {
+                WriteShort(packet[table..], (n + 7) / 8);
+                table += 2;
+                for (int i = 0; i < n; i++)
+                    if (!points[i].Color.HasValue) packet[pos + i / 8] |= (byte)(1 << (i % 8));
+                pos += (n + 7) / 8;
+            }
         }
         if (scan.Intensity)
         {
@@ -240,9 +245,12 @@ public static class PclE57Exporter
                     BinaryPrimitives.WriteSingleLittleEndian(packet[pos..], ValidIntensity(p) ? p.Intensity!.Value : 0);
                 pos += scan.IntensityBytes;
             }
-            WriteShort(packet[table..], (n + 7) / 8);
-            for (int i = 0; i < n; i++)
-                if (!ValidIntensity(points[i])) packet[pos + i / 8] |= (byte)(1 << (i % 8));
+            if (scan.MissingIntensity)
+            {
+                WriteShort(packet[table..], (n + 7) / 8);
+                for (int i = 0; i < n; i++)
+                    if (!ValidIntensity(points[i])) packet[pos + i / 8] |= (byte)(1 << (i % 8));
+            }
         }
         pages.Write(packet);
     }
@@ -277,8 +285,8 @@ public static class PclE57Exporter
             entry.Add(Structure("colorLimits", Integer("colorRedMinimum", 0), Integer("colorRedMaximum", 255),
                 Integer("colorGreenMinimum", 0), Integer("colorGreenMaximum", 255),
                 Integer("colorBlueMinimum", 0), Integer("colorBlueMaximum", 255)));
-            prototype.Add(Integer("colorRed", 0, 255), Integer("colorGreen", 0, 255), Integer("colorBlue", 0, 255),
-                Integer("isColorInvalid", 0, 1));
+            prototype.Add(Integer("colorRed", 0, 255), Integer("colorGreen", 0, 255), Integer("colorBlue", 0, 255));
+            if (scan.MissingColor) prototype.Add(Integer("isColorInvalid", 0, 1));
         }
         if (scan.Intensity)
         {
@@ -289,7 +297,8 @@ public static class PclE57Exporter
                     new XAttribute("minimum", 0), new XAttribute("maximum", 255),
                     new XAttribute("scale", scan.IntensityScale), new XAttribute("offset", scan.IntensityMin), 0)
                 : Float("intensity", 0, single: true);
-            prototype.Add(intensity, Integer("isIntensityInvalid", 0, 1));
+            prototype.Add(intensity);
+            if (scan.MissingIntensity) prototype.Add(Integer("isIntensityInvalid", 0, 1));
         }
         entry.Add(new XElement(Ns + "points", new XAttribute("type", "CompressedVector"),
             new XAttribute("fileOffset", E57PageWriter.Physical(scan.Offset)), new XAttribute("recordCount", scan.Count),
@@ -412,7 +421,7 @@ public static class PclE57Exporter
         public E57RigidPose? Pose { get; } = pose;
         public long Offset { get; } = offset;
         public long Seen, Count;
-        public bool Color, Intensity;
+        public bool Color, Intensity, MissingColor, MissingIntensity;
         public bool ByteIntensity { get; } = byteIntensity;
         public double IntensityMin = double.PositiveInfinity, IntensityMax = double.NegativeInfinity;
         public double IntensityScale => IntensityMin == IntensityMax ? 1 : (IntensityMax - IntensityMin) / 255;
@@ -420,9 +429,10 @@ public static class PclE57Exporter
         public Guid Id;
         public byte[] PointHash = [];
         public PclBounds Bounds = PclBounds.Empty;
-        public int StreamCount => 3 + (Color ? 4 : 0) + (Intensity ? 2 : 0);
+        private int ValidityStreams => (Color && MissingColor ? 1 : 0) + (Intensity && MissingIntensity ? 1 : 0);
+        public int StreamCount => 3 + (Color ? 3 : 0) + (Intensity ? 1 : 0) + ValidityStreams;
         public int PacketSize(int n) => n == 0 ? 8 : (6 + 2 * StreamCount + n * (24 + (Color ? 3 : 0) + (Intensity ? IntensityBytes : 0)) +
-            (n + 7) / 8 * ((Color ? 1 : 0) + (Intensity ? 1 : 0)) + 3) & ~3;
+            (n + 7) / 8 * ValidityStreams + 3) & ~3;
         public long SectionLength => SectionHeaderSize + IndexPacketSize + Count / PacketPoints * PacketSize(PacketPoints) +
             (Count == 0 || Count % PacketPoints != 0 ? PacketSize((int)(Count % PacketPoints)) : 0);
     }
