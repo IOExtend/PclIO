@@ -656,12 +656,22 @@ public sealed class PcdScan : PclScan
             if (token.Equals("inf", StringComparison.OrdinalIgnoreCase)) return double.PositiveInfinity;
             if (token.Equals("+inf", StringComparison.OrdinalIgnoreCase)) return double.PositiveInfinity;
             if (token.Equals("-inf", StringComparison.OrdinalIgnoreCase)) return double.NegativeInfinity;
-            if (!double.TryParse(token, System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out double value))
+            const System.Globalization.NumberStyles style = System.Globalization.NumberStyles.Float;
+            var culture = System.Globalization.CultureInfo.InvariantCulture;
+            if (field.Size == 4)
+            {
+                // Parse directly at the declared precision: parsing as double first can round twice.
+                if (!float.TryParse(token, style, culture, out float single))
+                    throw FormatError.Corrupted($"PCD value '{token}' is not a number.");
+                if (float.IsInfinity(single) &&
+                    !token.AsSpan().TrimStart('+').TrimStart('-').Equals(
+                        culture.NumberFormat.PositiveInfinitySymbol, StringComparison.OrdinalIgnoreCase))
+                    throw FormatError.Corrupted($"PCD value '{token}' does not fit a float.");
+                return single;
+            }
+
+            if (!double.TryParse(token, style, culture, out double value))
                 throw FormatError.Corrupted($"PCD value '{token}' is not a number.");
-            if (field.Size == 4 && double.IsFinite(value) &&
-                (value > float.MaxValue || value < float.MinValue))
-                throw FormatError.Corrupted($"PCD value '{token}' does not fit a float.");
             return value;
         }
 
