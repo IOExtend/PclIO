@@ -221,6 +221,49 @@ public sealed class E57ExportTests
         Assert.Throws<InvalidOperationException>(() => PclE57Exporter.Export(doc, output));
     }
 
+    [Fact]
+    public void RejectsEscapedMetadataOverTheXmlLimitWithoutBufferingIt()
+    {
+        using var temp = new TempDirectory();
+        // 7.2 million characters in the names, but each ampersand is written as five bytes.
+        using var doc = OpenNamedLocations(temp, locations: 8, nameLength: 900_000);
+        using var output = new MemoryStream();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var ex = Assert.Throws<NotSupportedException>(() => PclE57Exporter.Export(doc, output));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Contains("XML size limit", ex.Message);
+        Assert.Equal(0, output.Length);
+        Assert.True(allocated < 8 * 1024 * 1024, $"Allocated {allocated} bytes before rejecting the metadata.");
+    }
+
+    [Fact]
+    public void AcceptsXmlUpToTheLimitAndRejectsOneMoreEscapedCharacter()
+    {
+        const int limit = 32 * 1024 * 1024;
+        // The XML grows by five bytes for each ampersand in the name, so a short name gives the fixed part.
+        using var temp = new TempDirectory();
+        long fixedBytes;
+        using (var small = OpenNamedLocations(temp, 1, 1000))
+        using (var output = new MemoryStream())
+        {
+            PclE57Exporter.Export(small, output);
+            fixedBytes = XmlLength(output.GetBuffer()) - 5 * 1000;
+        }
+
+        int fits = (int)((limit - fixedBytes) / 5);
+        using (var doc = OpenNamedLocations(temp, 1, fits))
+        using (var output = new MemoryStream())
+        {
+            Assert.Equal(1, PclE57Exporter.Export(doc, output));
+            Assert.InRange(XmlLength(output.GetBuffer()), limit - 4, limit);
+        }
+
+        using var tooLong = OpenNamedLocations(temp, 1, fits + 1);
+        using var rejected = new MemoryStream();
+        var ex = Assert.Throws<NotSupportedException>(() => PclE57Exporter.Export(tooLong, rejected));
+        Assert.Contains("XML size limit", ex.Message);
+    }
+
     private static string RotatedPose(string w, string z, string translationX) => $"""
         <pose type="Structure">
           <rotation type="Structure"><w type="Float">{w}</w><x type="Float">0</x><y type="Float">0</y><z type="Float">{z}</z></rotation>
@@ -241,4 +284,15 @@ public sealed class E57ExportTests
             RawPackets = E57Spec.DataPacket([new byte[8], bytes, new byte[8], [0], [0], [0], [0]])
         }.Build();
     }
+
+    // A PinPoint project of one-point locations whose names have the given number of ampersands.
+    private static PclDocument OpenNamedLocations(TempDirectory temp, int locations, int nameLength)
+    {
+        string location = $$"""{ "HashId": "{{new string('&', nameLength)}}" }""";
+        string manifest = $$"""{ "DataObjects": [ { "HashId": "h1", "Locations": [ {{string.Join(',', Enumerable.Repeat(location, locations))}} ] } ] }""";
+        temp.Write("h1.bin", SyntheticFixtures.CreateSyntheticPinPointBin([(1, 2, 3)]));
+        return PclFile.Open(temp.WriteText("project.smf", manifest));
+    }
+
+    private static long XmlLength(byte[] file) => BinaryPrimitives.ReadInt64LittleEndian(file.AsSpan(32));
 }

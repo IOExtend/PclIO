@@ -20,7 +20,9 @@ public static class PclE57Exporter
     private const int SectionHeaderSize = 32;
     private const int IndexPacketSize = 32;
     private const int FileHeaderSize = 48;
+    private const int MaxXmlBytes = 32 * 1024 * 1024;
     private static readonly XNamespace Ns = "http://www.astm.org/COMMIT/E57/2010-e57-v1.0";
+    private static readonly int NamespaceDeclarationBytes = Encoding.UTF8.GetByteCount($" xmlns=\"{Ns.NamespaceName}\"");
 
     /// <summary>Writes the scans to an empty caller-owned stream and returns the number of written points.</summary>
     public static long Export(PclDocument doc, Stream output, PclReadOptions? options = null) =>
@@ -56,12 +58,15 @@ public static class PclE57Exporter
         var data = new XElement(Ns + "data3D", new XAttribute("type", "Vector"),
             new XAttribute("allowHeterogeneousChildren", "1"));
         int xmlElements = 7;
+        long entryBytes = 0;
         foreach (var source in doc.Scans)
         {
             var pose = options.ApplyTransform ? (source as E57Scan)?.Pose : null;
             var scan = new Scan(source, options with { MaxPoints = remaining }, pose, offset, byteIntensity);
             Measure(scan);
-            XElement entry = ScanXml(scan, scans.Count);
+            // The entries so far are a lower bound of the XML, so the export stops when they alone cannot fit.
+            XElement entry = ScanXml(scan, scans.Count, MaxXmlBytes - entryBytes, out long bytes);
+            entryBytes += bytes;
             xmlElements += entry.DescendantsAndSelf().Count();
             if (xmlElements > 1_000_000) throw new NotSupportedException("E57 scan metadata exceeds the XML element limit.");
             data.Add(entry);
@@ -79,9 +84,7 @@ public static class PclE57Exporter
             String("e57LibraryVersion", "PclIO"), data,
             new XElement(Ns + "images2D", new XAttribute("type", "Vector"),
                 new XAttribute("allowHeterogeneousChildren", "1")));
-        byte[] xmlBytes = SerializeXml(xml, includeDeclaration: true);
-        if (xmlBytes.Length > 32 * 1024 * 1024)
-            throw new NotSupportedException("E57 scan metadata exceeds the XML size limit.");
+        byte[] xmlBytes = SerializeDocument(xml);
 
         var pages = new E57PageWriter(output);
         Span<byte> header = stackalloc byte[FileHeaderSize];
@@ -241,7 +244,7 @@ public static class PclE57Exporter
         pages.Write(packet);
     }
 
-    private static XElement ScanXml(Scan scan, int ordinal)
+    private static XElement ScanXml(Scan scan, int ordinal, long budget, out long bytes)
     {
         string name = scan.Source.Name;
         try
@@ -295,24 +298,40 @@ public static class PclE57Exporter
         BinaryPrimitives.WriteInt32LittleEndian(order, ordinal);
         hash.AppendData(order);
         hash.AppendData(scan.PointHash);
-        hash.AppendData(SerializeXml(entry, includeDeclaration: false));
+        // The entry goes straight into the hash, so a long name is never held a second time, and writing stops at the
+        // budget. Serialized alone, the entry repeats the namespace declaration that the root carries once.
+        using (var sink = new XmlSink(budget + NamespaceDeclarationBytes, hash))
+        {
+            WriteXml(entry, includeDeclaration: false, sink);
+            bytes = sink.Written - NamespaceDeclarationBytes;
+        }
         scan.Id = HashGuid(hash.GetHashAndReset());
         entry.AddFirst(String("guid", scan.Id.ToString("B")));
         return entry;
     }
 
-    private static byte[] SerializeXml(XElement element, bool includeDeclaration)
+    // The document is measured first, so that it is written once into an array of exactly its size.
+    private static byte[] SerializeDocument(XElement root)
     {
-        using var bytes = new MemoryStream();
-        if (includeDeclaration) bytes.Write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"u8);
+        using var counter = new XmlSink(MaxXmlBytes);
+        WriteXml(root, includeDeclaration: true, counter);
+        byte[] bytes = new byte[counter.Written];
+        using var sink = new XmlSink(bytes.Length, target: bytes);
+        WriteXml(root, includeDeclaration: true, sink);
+        return bytes;
+    }
+
+    private static void WriteXml(XElement element, bool includeDeclaration, XmlSink sink)
+    {
+        if (includeDeclaration) sink.Write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"u8);
         var settings = new XmlWriterSettings
         {
             Encoding = new UTF8Encoding(false),
             OmitXmlDeclaration = true,
             NewLineHandling = NewLineHandling.Entitize
         };
-        using (var writer = XmlWriter.Create(bytes, settings)) element.WriteTo(writer);
-        return bytes.ToArray();
+        using var writer = XmlWriter.Create(sink, settings);
+        element.WriteTo(writer);
     }
 
     private static void HashPoint(IncrementalHash hash, PclPoint point)
@@ -351,6 +370,37 @@ public static class PclE57Exporter
     private static void WriteShort(Span<byte> bytes, int value) =>
         BinaryPrimitives.WriteUInt16LittleEndian(bytes, checked((ushort)value));
     private static InvalidOperationException ChangedSource() => new("The point source changed between E57 export passes.");
+
+    // Write-only sink for the XML. It counts the bytes as the writer produces them and refuses any beyond its limit,
+    // so a document that cannot fit is rejected before it is buffered. Bytes can also feed a hash or fill an array.
+    private sealed class XmlSink(long limit, IncrementalHash? hash = null, byte[]? target = null) : Stream
+    {
+        public long Written { get; private set; }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (buffer.Length > limit - Written) throw new NotSupportedException("E57 scan metadata exceeds the XML size limit.");
+            hash?.AppendData(buffer);
+            if (target is not null) buffer.CopyTo(target.AsSpan(checked((int)Written)));
+            Written += buffer.Length;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
 
     private sealed class Scan(PclScan source, PclReadOptions options, E57RigidPose? pose, long offset, bool byteIntensity)
     {

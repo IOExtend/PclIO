@@ -51,3 +51,5 @@ in project coordinates. A rotation that is a unit quaternion to within 1e-6 is w
 exactly as the source does; any other rotation is written normalized, and placed coordinates can then differ in the last
 digits. Other sources supply already-transformed coordinates and do not store a separate pose.
 With `--no-transform`, local positions are written without a pose. Scan names must contain only characters allowed in XML 1.0.
+The XML section, including escaping, is limited to 32 MiB, the limit the reader applies; a larger one is refused while it is
+written.
