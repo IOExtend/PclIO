@@ -133,11 +133,14 @@ public static class PclPcdExporter
 
             if (text != null)
             {
-                text.Write(string.Create(CultureInfo.InvariantCulture, $"{position.X:R} {position.Y:R} {position.Z:R}"));
+                WriteAsciiVector(text, position, doublePrecision);
                 if (color) text.Write(string.Create(CultureInfo.InvariantCulture, $" {rgb}"));
-                // The reader checks float32 bounds after parsing the text as a double.
-                if (intensity) text.Write(string.Create(CultureInfo.InvariantCulture, $" {(double)i:R}"));
-                if (normals) text.Write(string.Create(CultureInfo.InvariantCulture, $" {n.X:R} {n.Y:R} {n.Z:R}"));
+                if (intensity) text.Write(string.Create(CultureInfo.InvariantCulture, $" {i:R}"));
+                if (normals)
+                {
+                    text.Write(' ');
+                    WriteAsciiVector(text, n, doublePrecision);
+                }
                 text.Write('\n');
             }
             else
@@ -181,6 +184,15 @@ public static class PclPcdExporter
         if (!ExportValues.IsFinite(rounded))
             throw new NotSupportedException("A PCD position or normal exceeds the float32 range. Select double precision to export it.");
         return rounded;
+    }
+
+    private static void WriteAsciiVector(StreamWriter text, PclVector3 vector, bool doublePrecision)
+    {
+        // Format at the declared field width, not the widened in-memory width.
+        if (doublePrecision)
+            text.Write(string.Create(CultureInfo.InvariantCulture, $"{vector.X:R} {vector.Y:R} {vector.Z:R}"));
+        else
+            text.Write(string.Create(CultureInfo.InvariantCulture, $"{(float)vector.X:R} {(float)vector.Y:R} {(float)vector.Z:R}"));
     }
 
     private static void WriteVector(Span<byte> record, PclVector3 value, bool doublePrecision)
