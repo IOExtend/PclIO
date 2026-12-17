@@ -425,6 +425,42 @@ public sealed class CliTests
     }
 
     [Fact]
+    public void Points_And_Export_Can_Preserve_Signed_Pts_Intensity()
+    {
+        using var dir = new TempDirectory();
+        string input = dir.WriteText("input.pts", "2\n0 1 2 -1500 5 6 7\n1 2 3 1900 8 9 10\n");
+        string output = dir.PathOf("output.pts");
+
+        var export = Run("export", input, output, "--pts-signed-intensity");
+        var points = Run("points", input, "--format", "pts", "--pts-signed-intensity");
+        var legacy = Run("points", input, "--format", "pts");
+
+        Assert.Equal(Program.ExitOk, export.Exit);
+        Assert.Equal(Program.ExitOk, points.Exit);
+        Assert.Equal(Program.ExitOk, legacy.Exit);
+        Assert.Equal("2\n0.0000 1.0000 2.0000 -1500 5 6 7\n1.0000 2.0000 3.0000 1900 8 9 10\n", points.Out);
+        Assert.Equal(points.Out, File.ReadAllText(output));
+        Assert.Equal("2\n0.0000 1.0000 2.0000 0 5 6 7\n1.0000 2.0000 3.0000 2047 8 9 10\n", legacy.Out);
+        Assert.Equal(Program.ExitUsage, Run("export", input, dir.PathOf("out.xyz"), "--pts-signed-intensity").Exit);
+        Assert.Equal(Program.ExitUsage, Run("points", input, "--pts-signed-intensity").Exit);
+    }
+
+    [Fact]
+    public void Export_Signed_Pts_Leaves_Previous_Output_When_Intensity_Cannot_Be_Preserved()
+    {
+        using var dir = new TempDirectory();
+        string input = dir.WriteText("input.pts", "2\n0 1 2 -1500\n1 2 3 2048\n");
+        string output = dir.WriteText("output.pts", "original");
+
+        var result = Run("export", input, output, "--force", "--pts-signed-intensity");
+
+        Assert.Equal(Program.ExitFormatError, result.Exit);
+        Assert.Contains("-2048..2047", result.Err);
+        Assert.Equal("original", File.ReadAllText(output));
+        Assert.Equal(2, Directory.GetFiles(dir.Root).Length);
+    }
+
+    [Fact]
     public void Export_Refuses_To_Overwrite_The_Input()
     {
         using var dir = new TempDirectory();

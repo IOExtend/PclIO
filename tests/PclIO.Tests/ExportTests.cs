@@ -133,6 +133,39 @@ public sealed class ExportTests
     }
 
     [Fact]
+    public void Pts_Can_Preserve_Signed_Intensity_And_Still_Skip_Invalid_Positions()
+    {
+        using var doc = FakeDocument.Of(At(1, 2, 3, intensity: -2048), At(2, 2, 3, intensity: -123),
+            At(3, 2, 3, intensity: 0), At(4, 2, 3, intensity: 2047), At(5, 2, 3),
+            At(double.NaN, 2, 3, intensity: float.PositiveInfinity));
+        using var output = new StringWriter();
+
+        long count = PclPtsExporter.Export(doc, output, null, preserveSignedIntensity: true, out long skipped);
+
+        Assert.Equal(5, count);
+        Assert.Equal(1, skipped);
+        Assert.Equal("5\n1.0000 2.0000 3.0000 -2048 255 255 255\n2.0000 2.0000 3.0000 -123 255 255 255\n"
+            + "3.0000 2.0000 3.0000 0 255 255 255\n4.0000 2.0000 3.0000 2047 255 255 255\n"
+            + "5.0000 2.0000 3.0000 2047 255 255 255\n", output.ToString());
+    }
+
+    [Theory]
+    [InlineData(-2049f)]
+    [InlineData(2048f)]
+    [InlineData(2.5f)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(float.NaN)]
+    public void Pts_Signed_Intensity_Rejects_Unrepresentable_Values_Before_Writing(float intensity)
+    {
+        using var doc = FakeDocument.Of(At(0, 0, 0, intensity: 10), At(1, 2, 3, intensity: intensity));
+        using var output = new StringWriter();
+
+        Assert.Throws<InvalidDataException>(() =>
+            PclPtsExporter.Export(doc, output, null, preserveSignedIntensity: true, out _));
+        Assert.Equal("", output.ToString());
+    }
+
+    [Fact]
     public void Pts_Does_Not_Count_Skipped_Points_In_The_Header()
     {
         using var doc = FakeDocument.Of(At(1, 1, 1), At(double.NaN, 1, 1), At(2, 2, 2));
