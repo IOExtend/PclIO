@@ -120,7 +120,7 @@ file that exceeds a limit is rejected with `InvalidDataException`, with the exce
 - PLY writes optional normals and raw float intensity; default binary little endian, or ASCII with `--ply-ascii`. A channel present on some vertices gets white colour, zero intensity or a zero vector for missing entries.
 - PTS defaults to scaling intensity from [0, 1] to [0, 2047]. For an input with native signed PTS intensity, use
   `pclio export input.pts output.pts --pts-signed-intensity` to preserve integers from -2048 to 2047 without rescaling.
-- PCD writes float32 XYZ and normals by default for viewer compatibility, plus packed unsigned RGB and raw float intensity when present. Use `--pcd-ascii` for text output and `--pcd-double` for float64 XYZ and normals. The output is unorganised with identity VIEWPOINT. Binary compressed output is not supported.
+- PCD writes float32 XYZ and normals by default for viewer compatibility, plus packed unsigned RGB and raw float intensity when present. Use `--pcd-ascii` for text output and `--pcd-double` for float64 XYZ and normals. Use `--pcd-rgba` to emit packed unsigned RGBA instead of RGB when the destination supports it. The output is unorganised with identity VIEWPOINT. Binary compressed output is not supported.
 - Rotation values of a `PclTransform` are stored for information and are not applied by `TransformPoint`.
 
 The supported surface is listed in [Public API](public-api.md); every type is in the [API reference](api/PclIO.yml).
