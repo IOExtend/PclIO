@@ -1166,12 +1166,17 @@ internal static class SyntheticFixtures
     private static string PcdAsciiValue(PcdSamplePoint p, (string Name, int Size, char Type, int Count) field, int index)
     {
         if (index > 0) return "0";
-        // Packed colour travels as the float holding its bits; other shapes hold no colour.
         if (field.Name is "rgb" or "rgba")
         {
-            if (field is not { Size: 4, Type: 'F' }) return "0";
-            uint bits = p.Color is { } c ? (uint)((c.R << 16) | (c.G << 8) | c.B) : 0xFFFFFF;
-            return BitConverter.UInt32BitsToSingle(bits).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            if (field.Size != 4) return "0";
+            uint bits = PcdPackedColor(p.Color, field.Name == "rgba");
+            var culture = System.Globalization.CultureInfo.InvariantCulture;
+            return field.Type switch
+            {
+                'F' => BitConverter.UInt32BitsToSingle(bits).ToString("R", culture),
+                'U' => bits.ToString(culture),
+                _ => "0",
+            };
         }
 
         double value = PcdFieldValue(p, field);
@@ -1224,12 +1229,18 @@ internal static class SyntheticFixtures
         _ => 0,
     };
 
+    private static uint PcdPackedColor(PclColor? value, bool alpha)
+    {
+        var color = value ?? new PclColor(255, 255, 255);
+        return (alpha ? (uint)color.A << 24 : 0) | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
+    }
+
     private static byte[] PcdFieldBytes(PcdSamplePoint p, (string Name, int Size, char Type, int Count) field, int index)
     {
         // Packed colour travels as its four bytes; other shapes hold no colour.
         if (field.Name is "rgb" or "rgba")
         {
-            uint bits = p.Color is { } c ? (uint)((c.R << 16) | (c.G << 8) | c.B) : 0xFFFFFF;
+            uint bits = PcdPackedColor(p.Color, field.Name == "rgba");
             byte[] colour = new byte[field.Size];
             if (field.Size >= 4) BinaryPrimitives.WriteUInt32LittleEndian(colour, bits);
             return colour;
