@@ -18,7 +18,7 @@ public enum PclPcdEncoding
 /// The source is enumerated twice to determine the exact point count and the global property list,
 /// then write the records; no seeking or buffering of the point cloud is needed. XYZ and normals use single precision
 /// by default for viewer compatibility, with an option to write double precision. Intensity uses single precision
-/// without normalisation and colours use packed unsigned RGB (alpha is discarded).
+/// without normalisation. Colours use packed unsigned RGB by default, or packed unsigned RGBA when requested.
 /// Non-finite positions are skipped. A channel is included if any retained point has a finite value
 /// (for colours, any value); absent entries in that channel are filled with white, zero intensity,
 /// or a zero normal respectively. PCD cannot distinguish those defaults from actual values.
@@ -64,7 +64,21 @@ public static class PclPcdExporter
     /// <exception cref="InvalidOperationException">The source count or property list changed between the two passes.</exception>
     /// <exception cref="NotSupportedException">A position or normal exceeds the selected precision's finite range.</exception>
     public static long Export(PclDocument doc, Stream output, PclReadOptions? options, PclPcdEncoding encoding,
-        bool doublePrecision, out long skippedPoints)
+        bool doublePrecision, out long skippedPoints) =>
+        Export(doc, output, options, encoding, doublePrecision, includeAlpha: false, out skippedPoints);
+
+    /// <summary>Writes PCD with optional packed RGBA colours and reports the points skipped.</summary>
+    /// <param name="doc">The source document.</param>
+    /// <param name="output">The caller-owned destination stream, which need not be seekable.</param>
+    /// <param name="options">The point reading options.</param>
+    /// <param name="encoding">The point record encoding.</param>
+    /// <param name="doublePrecision">Whether to write XYZ and normals as double precision.</param>
+    /// <param name="includeAlpha">Whether to write packed RGBA instead of RGB when the cloud has colours.</param>
+    /// <param name="skippedPoints">The number of points skipped because a position was non-finite.</param>
+    /// <exception cref="InvalidOperationException">The source count or property list changed between the two passes.</exception>
+    /// <exception cref="NotSupportedException">A position or normal exceeds the selected precision's finite range.</exception>
+    public static long Export(PclDocument doc, Stream output, PclReadOptions? options, PclPcdEncoding encoding,
+        bool doublePrecision, bool includeAlpha, out long skippedPoints)
     {
         ArgumentNullException.ThrowIfNull(doc);
         ArgumentNullException.ThrowIfNull(output);
@@ -95,7 +109,7 @@ public static class PclPcdExporter
         var sizes = new StringBuilder("SIZE ").Append(vectorSizes);
         var types = new StringBuilder("TYPE F F F");
         var counts = new StringBuilder("COUNT 1 1 1");
-        if (color) { fields.Append(" rgb"); sizes.Append(" 4"); types.Append(" U"); counts.Append(" 1"); }
+        if (color) { fields.Append(includeAlpha ? " rgba" : " rgb"); sizes.Append(" 4"); types.Append(" U"); counts.Append(" 1"); }
         if (intensity) { fields.Append(" intensity"); sizes.Append(" 4"); types.Append(" F"); counts.Append(" 1"); }
         if (normals)
         {
@@ -127,14 +141,14 @@ public static class PclPcdExporter
 
             PclVector3 position = ToPrecision(point.Position, doublePrecision);
             PclColor c = point.Color ?? new PclColor(255, 255, 255);
-            uint rgb = ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
+            uint packedColor = (includeAlpha ? (uint)c.A << 24 : 0) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
             float i = FiniteIntensity(point) ? point.Intensity!.Value : 0f;
             PclVector3 n = FiniteNormal(point) ? ToPrecision(point.Normal!.Value, doublePrecision) : PclVector3.Zero;
 
             if (text != null)
             {
                 WriteAsciiVector(text, position, doublePrecision);
-                if (color) text.Write(string.Create(CultureInfo.InvariantCulture, $" {rgb}"));
+                if (color) text.Write(string.Create(CultureInfo.InvariantCulture, $" {packedColor}"));
                 if (intensity) text.Write(string.Create(CultureInfo.InvariantCulture, $" {i:R}"));
                 if (normals)
                 {
@@ -149,7 +163,7 @@ public static class PclPcdExporter
                 int offset = vectorSize;
                 if (color)
                 {
-                    BinaryPrimitives.WriteUInt32LittleEndian(record[offset..], rgb);
+                    BinaryPrimitives.WriteUInt32LittleEndian(record[offset..], packedColor);
                     offset += 4;
                 }
                 if (intensity)

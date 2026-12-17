@@ -223,8 +223,61 @@ public sealed class PcdExportTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CliExportsUnsignedPackedRgbaOnlyOnRequest(bool ascii)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.WriteText("input.ply", """
+            ply
+            format ascii 1.0
+            element vertex 3
+            property float x
+            property float y
+            property float z
+            property uchar red
+            property uchar green
+            property uchar blue
+            property uchar alpha
+            end_header
+            1 2 3 163 18 52 0
+            2 2 3 163 18 52 64
+            3 2 3 163 18 52 255
+
+            """);
+        foreach (bool rgba in new[] { false, true })
+        {
+            string output = dir.PathOf(rgba ? "rgba.pcd" : "rgb.pcd");
+            string[] args = ["export", input, output];
+            if (ascii) args = [.. args, "--pcd-ascii"];
+            if (rgba) args = [.. args, "--pcd-rgba"];
+            Assert.Equal(Program.ExitOk, Program.Run(args, new StringWriter(), new StringWriter()));
+
+            byte[] bytes = File.ReadAllBytes(output);
+            string content = Encoding.ASCII.GetString(bytes);
+            Assert.Contains(rgba ? "FIELDS x y z rgba\n" : "FIELDS x y z rgb\n", content);
+            Assert.Contains("SIZE 4 4 4 4\nTYPE F F F U\n", content);
+            if (ascii)
+            {
+                uint[] expected = rgba ? [10687028u, 1084428852u, 4288877108u] : [10687028u, 10687028u, 10687028u];
+                string[] lines = content.Split("DATA ascii\n", 2)[1].Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                Assert.Equal(expected, lines.Select(line => uint.Parse(line.Split(' ')[3], CultureInfo.InvariantCulture)));
+            }
+            else
+            {
+                int data = content.IndexOf("DATA binary\n", StringComparison.Ordinal) + "DATA binary\n".Length;
+                Assert.Equal(rgba ? 0xFFA31234u : 0x00A31234u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(data + 44)));
+            }
+            using var read = PcdDocument.Open(output);
+            byte[] alphas = rgba ? [0, 64, 255] : [255, 255, 255];
+            Assert.Equal(alphas, read.ReadAllPoints().Select(point => point.Color!.Value.A).ToArray());
+        }
+    }
+
+    [Theory]
     [InlineData("--pcd-ascii")]
     [InlineData("--pcd-double")]
+    [InlineData("--pcd-rgba")]
     public void CliRejectsPcdFlagForOtherFormats(string flag)
     {
         using var dir = new TempDirectory();

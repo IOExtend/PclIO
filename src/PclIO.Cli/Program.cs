@@ -57,7 +57,7 @@ public static class Program
           pclio info <file> [--json]
           pclio scans <file> [--json]
           pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform] [--pts-signed-intensity]
-          pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--e57-byte-intensity] [--force]
+          pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--pcd-rgba] [--e57-byte-intensity] [--force]
           pclio <input> [--json]               same as 'info'
           pclio <input> <output> [options]     same as 'export'
           pclio --help | -h
@@ -102,7 +102,7 @@ public static class Program
           pts    ASCII: a line with the point count, then "X Y Z intensity R G B" per point
           ply    PLY 1.0 vertices (binary little endian, or ASCII with --ply-ascii); optional RGBA, intensity, normals
           e57    ASTM E57 Cartesian scans (float64 XYZ, optional RGB and intensity)
-          pcd    PCD 0.7 points (binary little endian, or ASCII with --pcd-ascii); optional RGB, intensity, normals
+          pcd    PCD 0.7 points (binary little endian, or ASCII with --pcd-ascii); optional colour, intensity, normals
           json   export: metadata and scans; with --limit also the first n points (--step and --no-transform are rejected)
                  points: one JSON object per line with x, y, z, intensity, r, g, b (null when the point lacks a value)
           scene  IOScene scene JSON (also inferred from the extension .scene.json): one element per scan, point geometry
@@ -126,6 +126,7 @@ public static class Program
           --ply-ascii       export PLY as ASCII instead of binary little endian
           --pcd-ascii       export PCD as ASCII instead of binary little endian
           --pcd-double      export PCD XYZ and normals as float64 (default float32)
+          --pcd-rgba        retain alpha in a packed rgba field (default rgb)
           --e57-byte-intensity  quantize intensity to 256 levels per E57 scan
           --force           export only: replace an existing output file
           --json            info and scans: print JSON
@@ -441,7 +442,7 @@ public static class Program
     private static int RunExport(string command, string[] args, TextWriter stdout, TextWriter stderr)
     {
         var parsed = Parse(command, args, ["--format", "--limit", "--step", "--bounds", "--class"],
-            ["--no-transform", "--force", "--pts-signed-intensity", "--ply-ascii", "--pcd-ascii", "--pcd-double", "--e57-byte-intensity"]);
+            ["--no-transform", "--force", "--pts-signed-intensity", "--ply-ascii", "--pcd-ascii", "--pcd-double", "--pcd-rgba", "--e57-byte-intensity"]);
         ExpectPositionals(command, parsed, 2, "<input> <output>");
 
         string outputArg = parsed.Positionals[1];
@@ -457,6 +458,9 @@ public static class Program
 
         if (parsed.Flags.Contains("--pcd-double") && format != "pcd")
             throw Usage("--pcd-double is only supported with --format pcd");
+
+        if (parsed.Flags.Contains("--pcd-rgba") && format != "pcd")
+            throw Usage("--pcd-rgba is only supported with --format pcd");
 
         if (parsed.Flags.Contains("--e57-byte-intensity") && format != "e57")
             throw Usage("--e57-byte-intensity is only supported with --format e57");
@@ -536,9 +540,10 @@ public static class Program
                 label = "PCD";
                 var pcdEncoding = parsed.Flags.Contains("--pcd-ascii") ? PclPcdEncoding.Ascii : PclPcdEncoding.BinaryLittleEndian;
                 bool doublePrecision = parsed.Flags.Contains("--pcd-double");
+                bool includeAlpha = parsed.Flags.Contains("--pcd-rgba");
                 count = WriteThroughTempFile(output, stderr, force, fs =>
                 {
-                    long n = PclPcdExporter.Export(doc, fs, options, pcdEncoding, doublePrecision, out long s);
+                    long n = PclPcdExporter.Export(doc, fs, options, pcdEncoding, doublePrecision, includeAlpha, out long s);
                     skipped = s;
                     return n;
                 });
