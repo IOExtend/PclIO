@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve alpha from packed PCD rgba fields and read binary packed colours without floating-point conversion.
+
 - Binary EPT tiles are read in bounded record batches, so a small point limit no longer loads an entire tile into memory.
 
 - LAS, PLY and PCD reads with both `MaxPoints` and `SubsampleStep` return up to `MaxPoints` points, as the other
