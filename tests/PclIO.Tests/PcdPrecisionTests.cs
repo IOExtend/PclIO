@@ -43,6 +43,28 @@ public sealed class PcdPrecisionTests
         Assert.Empty(doc.ReadAllPoints());
     }
 
+    [Theory]
+    [InlineData("ascii", 'U')]
+    [InlineData("ascii", 'F')]
+    [InlineData("binary", 'U')]
+    [InlineData("binary", 'F')]
+    [InlineData("binary_compressed", 'U')]
+    [InlineData("binary_compressed", 'F')]
+    public void ReadPcdPreservesPackedRgbaAlpha(string encoding, char colorType)
+    {
+        using var dir = new TempDirectory();
+        var colors = new List<PclColor> { new(17, 29, 43, 0), new(70, 80, 90, 64) };
+        // FF A3 12 34 viewed as float32 is a signalling NaN. Binary colour must not quiet it.
+        if (encoding != "ascii" || colorType == 'U')
+            colors.Add(new PclColor(0xA3, 0x12, 0x34, 0xFF));
+        var points = colors.Select((color, i) => new PcdSamplePoint(i + 1, 2, 3, Color: color)).ToArray();
+        using var doc = PcdDocument.Open(dir.Write("alpha.pcd", SyntheticFixtures.CreateSyntheticPcd(points,
+            fields: [("x", 4, 'F', 1), ("y", 4, 'F', 1), ("z", 4, 'F', 1), ("rgba", 4, colorType, 1)],
+            data: encoding)));
+
+        Assert.Equal(colors.Select(c => (PclColor?)c), doc.ReadAllPoints().Select(p => p.Color));
+    }
+
     private static PcdDocument OpenAscii(TempDirectory dir, string body)
     {
         const string header = """
