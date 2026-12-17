@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Preserve signed integer PTS intensity on export and in `points --format pts` with `--pts-signed-intensity`; default scaling is unchanged.
 - Export unstructured Cartesian E57 scans through `PclE57Exporter` and `pclio export`; retain native E57 poses,
   double-precision positions, byte RGB and optional float or scaled byte intensity.
 
