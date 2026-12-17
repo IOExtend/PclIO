@@ -7,7 +7,7 @@ namespace PclIO.Formats.Pcd;
 /// <para>
 /// Supported: the 0.7 header (entries in the documented order, with or without a COUNT line), ASCII, binary and
 /// binary compressed (LZF) point data, the declared fields, organised and unorganised clouds, and the viewpoint
-/// (kept as metadata). Positions come from the x, y and z fields; colour from a packed rgb or rgba field;
+/// (kept as metadata). Positions come from the x, y and z fields; colour from a packed rgb or rgba field (including alpha for rgba);
 /// intensity from an intensity field; normals from normal_x, normal_y and normal_z. Points whose coordinates are
 /// not finite are not returned, like points the file marks as not-a-number.
 /// </para>
@@ -367,6 +367,7 @@ public sealed class PcdScan : PclScan
     private readonly int _y;
     private readonly int _z;
     private readonly int _rgb;
+    private readonly bool _hasAlpha;
     private readonly int _intensity;
     private readonly int _normalX;
     private readonly int _normalY;
@@ -384,6 +385,7 @@ public sealed class PcdScan : PclScan
         _y = Find("y");
         _z = Find("z");
         _rgb = FindColor();
+        _hasAlpha = _rgb >= 0 && header.Fields[_rgb].Name == "rgba";
         _intensity = InterpretableIndex("intensity");
         _normalX = InterpretableIndex("normal_x");
         _normalY = InterpretableIndex("normal_y");
@@ -646,7 +648,8 @@ public sealed class PcdScan : PclScan
         }
 
         if (t != tokens.Length) throw FormatError.Corrupted("PCD point line holds the wrong number of values.");
-        return AssemblePoint(numbers, out valid);
+        uint colorBits = _rgb >= 0 ? ColorBits(numbers[_starts[_rgb]], _header.Fields[_rgb]) : 0;
+        return AssemblePoint(numbers, colorBits, out valid);
     }
 
     private static double ParseNumber(string token, PcdDocument.PcdField field)
@@ -698,15 +701,22 @@ public sealed class PcdScan : PclScan
     private PclPoint ParseBinaryPoint(ReadOnlySpan<byte> record, out bool valid)
     {
         double[] numbers = new double[_starts[^1] + _header.Fields[^1].Count];
+        uint colorBits = 0;
         for (int f = 0; f < _header.Fields.Length; f++)
         {
             var field = _header.Fields[f];
+            if (f == _rgb)
+            {
+                // Packed colour is bits even when declared as F; widening a NaN can change a colour channel.
+                colorBits = Bytes.ReadUInt32LE(record[field.Offset..]);
+                continue;
+            }
             var bytes = record.Slice(field.Offset, field.Bytes);
             for (int c = 0; c < field.Count; c++)
                 numbers[_starts[f] + c] = ReadValue(bytes.Slice(c * field.Size, field.Size), field);
         }
 
-        return AssemblePoint(numbers, out valid);
+        return AssemblePoint(numbers, colorBits, out valid);
     }
 
     private static double ReadValue(ReadOnlySpan<byte> bytes, PcdDocument.PcdField field) =>
@@ -728,7 +738,7 @@ public sealed class PcdScan : PclScan
         };
 
     // Builds a point from the flat values: x, y and z decide validity, the rest fills the channels.
-    private PclPoint AssemblePoint(double[] numbers, out bool valid)
+    private PclPoint AssemblePoint(double[] numbers, uint colorBits, out bool valid)
     {
         valid = true;
         double x = numbers[_starts[_x]];
@@ -743,8 +753,8 @@ public sealed class PcdScan : PclScan
         PclColor? color = null;
         if (_rgb >= 0)
         {
-            uint bits = ColorBits(numbers[_starts[_rgb]], _header.Fields[_rgb]);
-            color = new PclColor((byte)((bits >> 16) & 0xFF), (byte)((bits >> 8) & 0xFF), (byte)(bits & 0xFF));
+            color = new PclColor((byte)(colorBits >> 16), (byte)(colorBits >> 8), (byte)colorBits,
+                _hasAlpha ? (byte)(colorBits >> 24) : (byte)255);
         }
 
         float? intensity = _intensity >= 0 ? (float)numbers[_starts[_intensity]] : null;
