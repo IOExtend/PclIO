@@ -56,8 +56,8 @@ public static class Program
         Usage:
           pclio info <file> [--json]
           pclio scans <file> [--json]
-          pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform]
-          pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--e57-byte-intensity] [--force]
+          pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform] [--pts-signed-intensity]
+          pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--e57-byte-intensity] [--force]
           pclio <input> [--json]               same as 'info'
           pclio <input> <output> [options]     same as 'export'
           pclio --help | -h
@@ -122,6 +122,7 @@ public static class Program
           --class <n>       Classification code 0-255 (unclassified points do not match)
                             Filters: points and LAS/XYZ/PTS/PLY/PCD/E57 export
           --no-transform    Return coordinates as stored, without the scan transform
+          --pts-signed-intensity  preserve source integers in -2048..2047 (PTS only)
           --ply-ascii       export PLY as ASCII instead of binary little endian
           --pcd-ascii       export PCD as ASCII instead of binary little endian
           --pcd-double      export PCD XYZ and normals as float64 (default float32)
@@ -380,9 +381,11 @@ public static class Program
 
     private static int RunPoints(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        var parsed = Parse("points", args, ["--scan", "--limit", "--step", "--format", "--bounds", "--class"], ["--no-transform"]);
+        var parsed = Parse("points", args, ["--scan", "--limit", "--step", "--format", "--bounds", "--class"],
+            ["--no-transform", "--pts-signed-intensity"]);
         ExpectPositionals("points", parsed, 1, "<file>");
         string format = ParseFormat(parsed, PointsFormats) ?? "xyz";
+        bool signedPtsIntensity = SignedPtsIntensity(parsed, format);
         var options = BuildOptions(parsed, DefaultPointsLimit);
         string input = ResolveInput(parsed.Positionals[0]);
 
@@ -417,7 +420,7 @@ public static class Program
             // The same writers as 'export', so both commands produce identical lines.
             long skipped;
             if (format == "pts")
-                PclPtsExporter.Export(source, stdout, options, out skipped);
+                PclPtsExporter.Export(source, stdout, options, signedPtsIntensity, out skipped);
             else
                 PclXyzExporter.Export(source, stdout, options, out skipped);
 
@@ -427,14 +430,23 @@ public static class Program
         return ExitOk;
     }
 
+    private static bool SignedPtsIntensity(ParsedArgs parsed, string format)
+    {
+        bool enabled = parsed.Flags.Contains("--pts-signed-intensity");
+        if (enabled && format != "pts")
+            throw Usage("--pts-signed-intensity is only supported with PTS output");
+        return enabled;
+    }
+
     private static int RunExport(string command, string[] args, TextWriter stdout, TextWriter stderr)
     {
         var parsed = Parse(command, args, ["--format", "--limit", "--step", "--bounds", "--class"],
-            ["--no-transform", "--force", "--ply-ascii", "--pcd-ascii", "--pcd-double", "--e57-byte-intensity"]);
+            ["--no-transform", "--force", "--pts-signed-intensity", "--ply-ascii", "--pcd-ascii", "--pcd-double", "--e57-byte-intensity"]);
         ExpectPositionals(command, parsed, 2, "<input> <output>");
 
         string outputArg = parsed.Positionals[1];
         string format = ParseFormat(parsed, ExportFormats) ?? FormatFromExtension(outputArg);
+        bool signedPtsIntensity = SignedPtsIntensity(parsed, format);
         var options = BuildOptions(parsed, defaultLimit: null);
 
         if (parsed.Flags.Contains("--ply-ascii") && format != "ply")
@@ -554,7 +566,7 @@ public static class Program
                 label = "PTS";
                 count = WriteThroughTempFile(output, stderr, force, fs => WriteText(fs, sw =>
                 {
-                    long n = PclPtsExporter.Export(doc, sw, options, out long s);
+                    long n = PclPtsExporter.Export(doc, sw, options, signedPtsIntensity, out long s);
                     skipped = s;
                     return n;
                 }));

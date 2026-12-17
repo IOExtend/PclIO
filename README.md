@@ -170,7 +170,7 @@ outside the file is fetched.
 | --- | --- | --- |
 | LAS 1.2, point format 2<br>LAS 1.4, point formats 6 to 8 | `PclLasExporter` (`PclLasOptions` selects version, format, scale, offset and coordinate system record) | Position, intensity, classification, RGB (formats 2 and 7/8; format 8 adds a zero near infrared). 1 mm scale and offset from the data by default. A projected `EPSG:NNNN` coordinate system of the source is written as a GeoTIFF record for LAS 1.2 only when asked; LAS 1.4 requires WKT, which the exporter does not produce, so a 1.4 file carries no coordinate system record. |
 | XYZ | `PclXyzExporter` | `X Y Z R G B` when the point has a colour, else `X Y Z I` when it has an intensity, else `X Y Z`. |
-| PTS | `PclPtsExporter` | A line with the point count, then `X Y Z Intensity R G B` per point. |
+| PTS | `PclPtsExporter` | A line with the point count, then `X Y Z Intensity R G B` per point. Default intensity maps [0, 1] to [0, 2047]; `--pts-signed-intensity` preserves source integers in [-2048, 2047]. |
 | PLY | `PclPlyExporter` | Binary little endian by default, or ASCII with `--ply-ascii`; double XYZ and normals, optional RGBA and raw intensity. |
 | PCD | `PclPcdExporter` | PCD 0.7 binary little endian by default or ASCII with `--pcd-ascii`. XYZ and normals use float32, or float64 with `--pcd-double`. Optional packed unsigned RGB and raw intensity. Alpha, classification and scan boundaries are not preserved. VIEWPOINT is identity. |
 | ASTM E57 | `PclE57Exporter` | One unstructured scan per source scan, double-precision Cartesian coordinates, optional 8-bit RGB and raw float intensity (or 256 scaled levels with `--e57-byte-intensity`). Preserves native E57 poses when transforms are enabled. See [E57 export limitations](docs/format-support.md#e57-export). |
@@ -197,8 +197,8 @@ The command line writes the same scene: `pclio export site.e57 site.scene.json`.
 ```text
 pclio info <file> [--json]
 pclio scans <file> [--json]
-pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform]
-pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--e57-byte-intensity] [--force]
+pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform] [--pts-signed-intensity]
+pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--e57-byte-intensity] [--force]
 pclio <input> [--json]               same as 'info'
 pclio <input> <output> [options]     same as 'export'
 ```
@@ -269,6 +269,7 @@ See the [public API](docs/public-api.md) for the supported surface and [dependen
 - LAS, PTS, PLY, PCD and E57 export read the source twice (the header needs the count), so the source must be re-enumerable; memory does not depend on the number of points. LAS and PTS write a point without intensity with full intensity and one without colour as white, because these formats have no "missing" value. LAS stores coordinates with the configured scale (1 mm by default), so the extent of each axis must fit 32-bit integers at that scale; the default offset is the minimum of the data.
 - PLY exports normals when present. Its shared vertex schema fills missing colour with opaque white, intensity with zero, and normals with a zero vector; absent channels are omitted. XYZ and normals use double precision, and intensity is not normalised. Classification and scan placement metadata are not written separately.
 - PCD follows the same missing-channel defaults, but writes RGB without alpha in a packed unsigned 32-bit field and merges scans into a single unorganised cloud with identity VIEWPOINT. Binary compressed PCD is read-only.
+- To preserve signed PTS intensity, use `pclio export input.pts output.pts --pts-signed-intensity` (also available with `points --format pts`). Values must already be integers from -2048 to 2047; values outside this representation are rejected rather than clipped or rounded. Missing intensity stays 2047.
 - PCD defaults to float32 XYZ and normals for compatibility with viewers that expect 4-byte fields. If a finite component exceeds the float32 range, export fails before writing the header. Use `--pcd-double` with readers that support float64 fields when you need the original double precision.
 - The exporter creates a new file; it does not modify source scan containers.
 

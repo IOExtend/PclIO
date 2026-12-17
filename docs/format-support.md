@@ -36,6 +36,12 @@ The placement column describes positions returned with `ApplyTransform = true` (
 For detailed layouts, channel encoding, warnings, configured size limits and reference-file requirements, see the [README](https://github.com/IOExtend/PclIO#supported-formats). The [private test fixture guide](test-fixtures.md) explains which file tests require local samples; the synthetic test suite does not require them.
 
 
+### PTS export
+
+The default export maps intensity from [0, 1] to [0, 2047]. Use `--pts-signed-intensity` with PTS output to retain
+signed integer samples from -2048 to 2047. The writer rejects values that cannot be represented exactly in this mode;
+as in default mode, a point without intensity is written with 2047.
+
 ### E57 export
 
 Run `pclio export input.e57 output.e57` or select `--format e57`. Export writes one unstructured Cartesian scan per

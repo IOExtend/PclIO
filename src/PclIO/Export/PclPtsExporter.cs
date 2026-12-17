@@ -11,9 +11,10 @@ namespace PclIO.Export;
 /// The header must state the exact number of lines that follow, so the source is enumerated twice
 /// (<see cref="PclDocument.ReadAllPoints"/> is re-enumerable): pass one counts, pass two writes.
 /// Memory use does not depend on the number of points. Coordinates have 4 decimals. Points with
-/// non-finite coordinates are skipped and are not counted in the header. Intensity is clamped to 0..1
-/// and written as an integer 0..2047; a point without intensity gets 2047, a point without colour gets
-/// 255 255 255 (every line has all seven columns). Normals are not exported.
+/// non-finite coordinates are skipped and are not counted in the header. By default, intensity is
+/// clamped to 0..1 and written as an integer 0..2047. Callers with signed PTS samples can opt into
+/// preserving integers from -2048 to 2047. A point without intensity gets 2047, and a point without
+/// colour gets 255 255 255 (every line has all seven columns). Normals are not exported.
 /// </remarks>
 public static class PclPtsExporter
 {
@@ -33,7 +34,20 @@ public static class PclPtsExporter
     /// <param name="skippedPoints">Number of points skipped because a coordinate was NaN or infinite.</param>
     /// <returns>Number of point lines written.</returns>
     /// <exception cref="InvalidOperationException">The source returned different points in the two passes.</exception>
-    public static long Export(PclDocument doc, TextWriter writer, PclReadOptions? options, out long skippedPoints)
+    public static long Export(PclDocument doc, TextWriter writer, PclReadOptions? options, out long skippedPoints) =>
+        Export(doc, writer, options, preserveSignedIntensity: false, out skippedPoints);
+
+    /// <summary>Writes the document's points with optional preservation of signed PTS intensity.</summary>
+    /// <param name="doc">Source document.</param>
+    /// <param name="writer">Destination text writer; the caller owns it and must flush or dispose it.</param>
+    /// <param name="options">Read options (limit, subsampling, transform); null for defaults.</param>
+    /// <param name="preserveSignedIntensity">Write source integers in -2048..2047 without rescaling.</param>
+    /// <param name="skippedPoints">Number of points skipped because a coordinate was NaN or infinite.</param>
+    /// <returns>Number of point lines written.</returns>
+    /// <exception cref="InvalidDataException">Signed intensity was requested but a point's intensity cannot be represented.</exception>
+    /// <exception cref="InvalidOperationException">The source returned a different number of points in the two passes.</exception>
+    public static long Export(PclDocument doc, TextWriter writer, PclReadOptions? options, bool preserveSignedIntensity,
+        out long skippedPoints)
     {
         ArgumentNullException.ThrowIfNull(doc);
         ArgumentNullException.ThrowIfNull(writer);
@@ -44,8 +58,14 @@ public static class PclPtsExporter
         skippedPoints = 0;
         foreach (var pt in doc.ReadAllPoints(options))
         {
-            if (ExportValues.IsFinite(pt.Position)) count++;
-            else skippedPoints++;
+            if (!ExportValues.IsFinite(pt.Position))
+            {
+                skippedPoints++;
+                continue;
+            }
+
+            if (preserveSignedIntensity) _ = SignedIntensity(pt.Intensity);
+            count++;
         }
 
         writer.Write(count.ToString(CultureInfo.InvariantCulture));
@@ -59,7 +79,9 @@ public static class PclPtsExporter
             if (++written > count)
                 throw new InvalidOperationException("The point source changed between the two export passes.");
 
-            int intensity = (int)((ExportValues.Intensity01(pt.Intensity) ?? 1.0f) * 2047.0f);
+            int intensity = preserveSignedIntensity
+                ? SignedIntensity(pt.Intensity)
+                : (int)((ExportValues.Intensity01(pt.Intensity) ?? 1.0f) * 2047.0f);
             byte r = pt.Color?.R ?? 255;
             byte g = pt.Color?.G ?? 255;
             byte b = pt.Color?.B ?? 255;
@@ -72,5 +94,15 @@ public static class PclPtsExporter
             throw new InvalidOperationException("The point source changed between the two export passes.");
 
         return written;
+    }
+
+    private static int SignedIntensity(float? value)
+    {
+        if (value is not { } intensity) return 2047;
+
+        if (!float.IsFinite(intensity) || intensity < -2048 || intensity > 2047 || intensity != MathF.Truncate(intensity))
+            throw new InvalidDataException("Preserving signed PTS intensity requires integers in -2048..2047.");
+
+        return (int)intensity;
     }
 }
