@@ -77,6 +77,8 @@ public static class PclPlyExporter
         long written = 0, skippedAgain = 0;
         bool seenColor = false, seenIntensity = false, seenNormal = false;
         Span<byte> record = stackalloc byte[56];
+        // Enough for six round-trip doubles, one float, four byte fields and separators.
+        Span<char> row = stackalloc char[256];
         foreach (PclPoint point in doc.ReadAllPoints(options))
         {
             if (!ExportValues.IsFinite(point.Position)) { skippedAgain++; continue; }
@@ -92,11 +94,29 @@ public static class PclPlyExporter
 
             if (text != null)
             {
-                text.Write(string.Create(CultureInfo.InvariantCulture, $"{point.X:R} {point.Y:R} {point.Z:R}"));
-                if (color) text.Write(string.Create(CultureInfo.InvariantCulture, $" {c.R} {c.G} {c.B} {c.A}"));
-                if (intensity) text.Write(string.Create(CultureInfo.InvariantCulture, $" {i:R}"));
-                if (normals) text.Write(string.Create(CultureInfo.InvariantCulture, $" {n.X:R} {n.Y:R} {n.Z:R}"));
-                text.Write('\n');
+                int length = 0;
+                Append(row, ref length, point.X, "R");
+                Append(row, ref length, point.Y, "R");
+                Append(row, ref length, point.Z, "R");
+                if (color)
+                {
+                    Append(row, ref length, c.R);
+                    Append(row, ref length, c.G);
+                    Append(row, ref length, c.B);
+                    Append(row, ref length, c.A);
+                }
+                if (intensity)
+                {
+                    Append(row, ref length, i, "R");
+                }
+                if (normals)
+                {
+                    Append(row, ref length, n.X, "R");
+                    Append(row, ref length, n.Y, "R");
+                    Append(row, ref length, n.Z, "R");
+                }
+                row[length++] = '\n';
+                text.Write(row[..length]);
             }
             else
             {
@@ -125,6 +145,22 @@ public static class PclPlyExporter
             seenIntensity != intensity || seenNormal != normals)
             throw ChangedSource();
         return written;
+    }
+
+    private static void Append<T>(Span<char> row, ref int length, T value, ReadOnlySpan<char> format = default)
+        where T : ISpanFormattable
+    {
+        if (length != 0)
+        {
+            row[length++] = ' ';
+        }
+
+        if (!value.TryFormat(row[length..], out int written, format, CultureInfo.InvariantCulture))
+        {
+            throw new InvalidOperationException("The ASCII PLY vertex exceeds the formatting buffer.");
+        }
+
+        length += written;
     }
 
     private static bool FiniteIntensity(PclPoint point) => point.Intensity is float value && float.IsFinite(value);
