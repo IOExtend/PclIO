@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Format ASCII PLY vertices in a reusable buffer without per-point strings. Output bytes are unchanged.
+
 ## [0.1.4] - 2026-12-19
 
 ### Added
