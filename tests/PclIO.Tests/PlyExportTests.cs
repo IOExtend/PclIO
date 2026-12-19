@@ -81,6 +81,23 @@ public sealed class PlyExportTests
     }
 
     [Fact]
+    public void AsciiExportDoesNotAllocateStringsForEachVertex()
+    {
+        const int vertexCount = 4096;
+        var point = new PclPoint(new(1.2345678901234567, -8.25, double.Epsilon),
+            new PclColor(1, 20, 230, 40), -1.25f, new PclVector3(double.MaxValue, double.MinValue, -0d));
+        using var doc = FakeDocument.Of(Enumerable.Repeat(point, vertexCount).ToArray());
+
+        PclPlyExporter.Export(doc, Stream.Null, null, PclPlyEncoding.Ascii);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        long written = PclPlyExporter.Export(doc, Stream.Null, null, PclPlyEncoding.Ascii);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(vertexCount, written);
+        Assert.True(allocated < 128 * 1024, $"Allocated {allocated:N0} bytes for {written:N0} ASCII vertices.");
+    }
+
+    [Fact]
     public void DefaultIsBinaryAndOptionsAreAppliedBeforeWritingHeader()
     {
         using var doc = FakeDocument.Of(new PclPoint(new(1, 2, 3)), new PclPoint(new(4, 5, 6)));
