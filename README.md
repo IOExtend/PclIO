@@ -2,6 +2,8 @@
   <img src="docs/images/pclio-banner.png" alt="PclIO" width="640">
 </p>
 
+[![NuGet downloads for all PclIO packages](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FIOExtend%2F.github%2Fnuget-stats%2Fdownloads.json&query=%24.totals.PclIO&label=NuGet%20downloads&style=flat-square&color=2DD4BF&logo=nuget)](https://github.com/IOExtend/.github/blob/nuget-stats/README.md#pclio)
+
 PclIO is a .NET library and command line tool that reads point cloud files from several scanner and project formats and exports the points to LAS, XYZ, PTS, PLY, PCD, E57 and JSON, without the software that wrote the files. The `PclIO.Scene` adapter turns a cloud into an [IOScene](https://github.com/IOExtend/IOScene) scene for viewers and coordination tools.
 
 ## What it does
