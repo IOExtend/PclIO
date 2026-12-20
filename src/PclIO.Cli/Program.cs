@@ -29,6 +29,7 @@ public static class Program
     public const int ExitUnexpected = 4;
 
     private const long DefaultPointsLimit = 1000;
+    private const int MaxPointSample = 1_000_000;
 
     private static readonly string[] PointsFormats = ["xyz", "pts", "json"];
     private static readonly string[] ExportFormats = ["las", "xyz", "pts", "ply", "pcd", "e57", "json", "scene"];
@@ -56,7 +57,7 @@ public static class Program
         Usage:
           pclio info <file> [--json]
           pclio scans <file> [--json]
-          pclio points <file> [--scan <id>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform] [--pts-signed-intensity]
+          pclio points <file> [--scan <id>] [--limit <n> | --sample <n> [--seed <n>]] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform] [--pts-signed-intensity]
           pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--pcd-rgba] [--e57-byte-intensity] [--force]
           pclio <input> [--json]               same as 'info'
           pclio <input> <output> [options]     same as 'export'
@@ -66,7 +67,7 @@ public static class Program
         Commands:
           info        Print format, file size, scan count, point count, bounds, coordinate system, metadata and warnings.
           scans       List the scans with point counts, available channels, bounds and translation.
-          points      Print points to standard output. At most 1000 points unless --limit is given.
+          points      Print points to standard output. At most 1000 points unless --limit or --sample is given.
                       With --format xyz or pts the lines are the same as in the exported file.
           export      Write points to a file. The output is written to a temporary file next to the
                       target and moved into place when complete. Export refuses to write to the input
@@ -119,6 +120,8 @@ public static class Program
           --limit <n>       Maximum number of points, an integer >= 1 (points: default 1000; export: default all)
           --step <s>        Subsampling step, an integer >= 1 (default 1)
           --bounds <box>    Inclusive minX,minY,minZ,maxX,maxY,maxZ in output coordinates
+          --sample <n>      points only: choose up to n points uniformly after filters (1-1000000); scans the input
+          --seed <n>        Signed integer seed for --sample (default: 0); cannot use --limit with --sample
           --class <n>       Classification code 0-255 (unclassified points do not match)
                             Filters: points and LAS/XYZ/PTS/PLY/PCD/E57 export
           --no-transform    Return coordinates as stored, without the scan transform
@@ -382,12 +385,23 @@ public static class Program
 
     private static int RunPoints(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        var parsed = Parse("points", args, ["--scan", "--limit", "--step", "--format", "--bounds", "--class"],
+        var parsed = Parse("points", args, ["--scan", "--limit", "--sample", "--seed", "--step", "--format", "--bounds", "--class"],
             ["--no-transform", "--pts-signed-intensity"]);
         ExpectPositionals("points", parsed, 1, "<file>");
         string format = ParseFormat(parsed, PointsFormats) ?? "xyz";
         bool signedPtsIntensity = SignedPtsIntensity(parsed, format);
-        var options = BuildOptions(parsed, DefaultPointsLimit);
+        int? sampleSize = (int?)ParseCount(parsed, "--sample", MaxPointSample);
+        if (sampleSize.HasValue && parsed.Values.ContainsKey("--limit"))
+            throw Usage("--sample cannot be combined with --limit");
+        int seed = 0;
+        if (parsed.Values.TryGetValue("--seed", out string? seedText))
+        {
+            if (!sampleSize.HasValue)
+                throw Usage("--seed requires --sample");
+            if (!int.TryParse(seedText, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out seed))
+                throw Usage("--seed expects a signed 32-bit integer");
+        }
+        var options = BuildOptions(parsed, sampleSize.HasValue ? null : DefaultPointsLimit);
         string input = ResolveInput(parsed.Positionals[0]);
 
         using var doc = PclFile.Open(input, options);
@@ -399,6 +413,9 @@ public static class Program
             var scan = FindScan(doc, scanFilter) ?? throw Usage($"scan '{scanFilter}' not found");
             source = new SingleScanDocument(doc, scan);
         }
+
+        if (sampleSize is int count)
+            source = new SampledDocument(source, SamplePoints(source.ReadAllPoints(options), count, seed));
 
         if (format == "json")
         {
@@ -429,6 +446,25 @@ public static class Program
         }
 
         return ExitOk;
+    }
+
+    private static List<(long Ordinal, PclPoint Point)> SamplePoints(IEnumerable<PclPoint> points, int count, int seed)
+    {
+        var random = new Random(seed);
+        var selected = new List<(long Ordinal, PclPoint Point)>(Math.Min(count, 4096));
+        long seen = 0;
+        foreach (var point in points)
+        {
+            long slot = seen < count ? seen : random.NextInt64(seen + 1);
+            if (slot < count)
+            {
+                if (seen < count) selected.Add((seen, point));
+                else selected[(int)slot] = (seen, point);
+            }
+            seen++;
+        }
+        selected.Sort(static (a, b) => a.Ordinal.CompareTo(b.Ordinal));
+        return selected;
     }
 
     private static bool SignedPtsIntensity(ParsedArgs parsed, string format)
@@ -861,6 +897,16 @@ public static class Program
         public override PclFileKind Kind => source.Kind;
 
         public override IReadOnlyList<PclScan> Scans { get; } = [scan];
+    }
+
+    // PTS enumerates twice to write its count. Both passes must use the same sample without rescanning the source.
+    private sealed class SampledDocument(PclDocument source, List<(long Ordinal, PclPoint Point)> points)
+        : PclDocument(source.FilePath, source.FileSize)
+    {
+        public override PclFileKind Kind => source.Kind;
+        public override IReadOnlyList<PclScan> Scans => source.Scans;
+        public override IEnumerable<PclPoint> ReadAllPoints(PclReadOptions? options = null) =>
+            points.Select(entry => entry.Point);
     }
 
     private sealed class CliException(int exitCode, string message) : Exception(message)
