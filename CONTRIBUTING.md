@@ -87,6 +87,7 @@ projects, scanner serial numbers, GUIDs, local paths or counts taken from privat
 
 Write commit messages in the imperative mood, for example,
 "Fix E57 page checksum check".
+When squash-merging, provide the final commit message explicitly and omit automatic attribution trailers.
 
 ## Releases
 

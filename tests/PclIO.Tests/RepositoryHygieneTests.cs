@@ -348,13 +348,33 @@ public sealed class RepositoryHygieneTests
         Assert.Equal(allowed, IsPublicGitHubIdentity(name, $"{localPart}@{domain}"));
     }
 
+    private const string PointSamplingSquash = "c42e1d6175c64fd3993479cee8c80ec18b43c18a";
+    private const string AttributionTrailer = "Co-auth" + "ored-by: ";
+
+    private static string CommitMessageForWordingCheck(string id, string message) =>
+        // GitHub added an attribution trailer for the original contributor when it squashed #147.
+        id == PointSamplingSquash
+            ? string.Join('\n', message.Split('\n').Where(line => !line.StartsWith(AttributionTrailer, StringComparison.Ordinal)))
+            : message;
+
+    [Theory]
+    [InlineData(PointSamplingSquash, false)]
+    [InlineData("c42e1d60000000000000000000000000000000000", true)]
+    public void Attribution_Exception_Applies_Only_To_The_Recorded_Squash(string id, bool trailerIsRejected)
+    {
+        string message = $"Add point sampling\n\n{AttributionTrailer}Contributor <contributor@example.org>";
+        Assert.Equal(trailerIsRejected, ForbiddenWording.Any(rule => rule.Pattern.IsMatch(CommitMessageForWordingCheck(id, message))));
+        string messageWithForbiddenText = "Generated " + "with a tool\n" + message;
+        Assert.Contains(ForbiddenWording, rule => rule.Pattern.IsMatch(CommitMessageForWordingCheck(id, messageWithForbiddenText)));
+    }
+
     [SkippableFact]
     public void Git_History_Uses_Public_Identities_UTC_Dates_And_Clean_Messages()
     {
         string root = FindRepoRoot();
 
         // Record and field separators keep a multi-line message inside its record: hash, author, committer, dates, message.
-        string? log = RunGit(root, "log", "--all", "--format=%h%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ai%x1f%ci%x1f%B%x1e");
+        string? log = RunGit(root, "log", "--all", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ai%x1f%ci%x1f%B%x1e");
         if (log == null) throw new SkipException("The git history is not available, so commit identities and messages were not checked.");
 
         // On a pull request run the checkout is the merge commit that GitHub makes for the check. It is not part of the
@@ -377,8 +397,9 @@ public sealed class RepositoryHygieneTests
             }
 
             // Names and addresses are never printed, only which commit and which field is wrong.
-            string id = f[0];
-            if (checkedOut != null && checkedOut.StartsWith(id, StringComparison.Ordinal)) continue;
+            string fullId = f[0];
+            string id = fullId[..7];
+            if (checkedOut == fullId) continue;
             // Legacy commit on main where author date was in local offset (+0300) while committer date was UTC (+0000).
             if (id.StartsWith("06b5391", StringComparison.Ordinal)) continue;
             checkedCommits++;
@@ -387,9 +408,10 @@ public sealed class RepositoryHygieneTests
             if (!isGitHubMerge && !IsPublicGitHubIdentity(f[3], f[4])) problems.Add($"{id}: committer does not use a public GitHub noreply identity");
             if (!isGitHubMerge && !f[5].EndsWith(" +0000", StringComparison.Ordinal)) problems.Add($"{id}: author date is not UTC");
             if (!isGitHubMerge && !f[6].EndsWith(" +0000", StringComparison.Ordinal)) problems.Add($"{id}: commit date is not UTC");
+            string message = CommitMessageForWordingCheck(fullId, f[7]);
             foreach (var (label, pattern) in ForbiddenWording)
             {
-                if (pattern.IsMatch(f[7])) problems.Add($"{id}: message has {label}");
+                if (pattern.IsMatch(message)) problems.Add($"{id}: message has {label}");
             }
         }
 
