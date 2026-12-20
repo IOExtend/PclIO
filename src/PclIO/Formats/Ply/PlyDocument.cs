@@ -430,6 +430,7 @@ public sealed class PlyScan : PclScan
 
         using var fs = File.OpenRead(FilePath);
         long yielded = 0;
+        var numbers = new double[_vertex.Properties.Length];
 
         if (_header.Data == PlyDocument.PlyData.Ascii)
         {
@@ -445,7 +446,7 @@ public sealed class PlyScan : PclScan
                 if (line == null) throw FormatError.Truncated("vertex data");
                 if ((i % step) != 0) continue;
 
-                var point = ParseAsciiVertex(line, out bool valid);
+                var point = ParseAsciiVertex(line, numbers, out bool valid);
                 if (!valid) continue;
                 point = point with { Index = (ulong)yielded };
                 if (options.ApplyTransform)
@@ -463,7 +464,6 @@ public sealed class PlyScan : PclScan
         int stride = _vertex.Stride;
         int recordsPerChunk = Math.Max(1, MaxChunkBytes / Math.Max(1, stride));
         byte[] chunk = new byte[(long)recordsPerChunk * stride];
-        var record = new byte[stride];
 
         // The open checked that every declared vertex fits the file, so the records past the limit can be read.
         for (long start = 0; start < PointCount; start += recordsPerChunk)
@@ -479,9 +479,7 @@ public sealed class PlyScan : PclScan
             for (int i = 0; i < want; i++)
             {
                 if ((start + i) % step != 0) continue;
-                Array.Copy(chunk, i * stride, record, 0, stride);
-
-                var point = ParseBinaryVertex(record, littleEndian, out bool valid);
+                var point = ParseBinaryVertex(chunk.AsSpan(i * stride, stride), numbers, littleEndian, out bool valid);
                 if (!valid) continue;
                 point = point with { Index = (ulong)yielded };
                 if (options.ApplyTransform)
@@ -495,20 +493,35 @@ public sealed class PlyScan : PclScan
     }
 
     // Parses one ASCII vertex line with exactly one value per property.
-    private PclPoint ParseAsciiVertex(string line, out bool valid)
+    private PclPoint ParseAsciiVertex(ReadOnlySpan<char> line, double[] numbers, out bool valid)
     {
-        string[] tokens = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length != _vertex.Properties.Length)
-            throw FormatError.Corrupted("PLY vertex line holds the wrong number of values.");
+        int index = 0;
+        foreach (var property in _vertex.Properties)
+        {
+            line = TrimSeparators(line);
+            if (line.IsEmpty) throw WrongValueCount();
 
-        double[] numbers = new double[tokens.Length];
-        for (int i = 0; i < tokens.Length; i++)
-            numbers[i] = ParseNumber(tokens[i], _vertex.Properties[i]);
+            int end = line.IndexOfAny(' ', '\t');
+            if (end < 0) end = line.Length;
+            numbers[index++] = ParseNumber(line[..end], property);
+            line = line[end..];
+        }
 
+        if (!TrimSeparators(line).IsEmpty) throw WrongValueCount();
         return AssemblePoint(numbers, out valid);
+
+        static ReadOnlySpan<char> TrimSeparators(ReadOnlySpan<char> text)
+        {
+            int start = 0;
+            while (start < text.Length && text[start] is ' ' or '\t') start++;
+            return text[start..];
+        }
+
+        static InvalidDataException WrongValueCount() =>
+            FormatError.Corrupted("PLY vertex line holds the wrong number of values.");
     }
 
-    private static double ParseNumber(string token, PlyDocument.PlyProperty property)
+    private static double ParseNumber(ReadOnlySpan<char> token, PlyDocument.PlyProperty property)
     {
         if (property.IsFloat)
         {
@@ -526,15 +539,15 @@ public sealed class PlyScan : PclScan
                 return value;
             }
 
-            throw FormatError.Corrupted($"PLY value '{token}' is not a number.");
+            throw FormatError.Corrupted($"PLY value '{token.ToString()}' is not a number.");
         }
 
         if (!long.TryParse(token, NumberStyles.Integer,
             CultureInfo.InvariantCulture, out long integer))
-            throw FormatError.Corrupted($"PLY value '{token}' is not an integer.");
+            throw FormatError.Corrupted($"PLY value '{token.ToString()}' is not an integer.");
 
         (long min, long max) = IntegerRange(property);
-        if (integer < min || integer > max) throw FormatError.Corrupted($"PLY value '{token}' does not fit its property.");
+        if (integer < min || integer > max) throw FormatError.Corrupted($"PLY value '{token.ToString()}' does not fit its property.");
         return integer;
     }
 
@@ -553,13 +566,12 @@ public sealed class PlyScan : PclScan
         };
 
     // Reads one binary vertex: every property in declared order.
-    private PclPoint ParseBinaryVertex(byte[] record, bool littleEndian, out bool valid)
+    private PclPoint ParseBinaryVertex(ReadOnlySpan<byte> record, double[] numbers, bool littleEndian, out bool valid)
     {
-        double[] numbers = new double[_vertex.Properties.Length];
         for (int i = 0; i < _vertex.Properties.Length; i++)
         {
             var property = _vertex.Properties[i];
-            numbers[i] = ReadValue(record.AsSpan(property.Offset, property.Size), property, littleEndian);
+            numbers[i] = ReadValue(record.Slice(property.Offset, property.Size), property, littleEndian);
         }
 
         return AssemblePoint(numbers, out valid);
