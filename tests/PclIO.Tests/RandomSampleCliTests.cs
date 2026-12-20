@@ -49,6 +49,36 @@ public sealed class RandomSampleCliTests
         Assert.Equal(count + 1, lines.Length);
     }
 
+    [Fact]
+    public void Points_Samples_PinPoint_Points_Beyond_The_Manifest_Count_With_And_Without_Bounds()
+    {
+        using var dir = new TempDirectory();
+        byte[] bin = SyntheticFixtures.CreateSyntheticPinPointBin(
+            Enumerable.Range(0, 10).Select(i => ((float)i, 0f, 0f)).ToArray());
+        string manifest = SyntheticFixtures.PinPointManifest("Pos1", "h1", 3);
+        string project = SyntheticFixtures.WritePinPointProject(dir, bin, manifest);
+
+        int[] Sample(params string[] extra)
+        {
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            int exit = Program.Run(["points", project, "--sample", "5", "--seed", "7", "--no-transform",
+                "--format", "json", .. extra], output, error);
+            Assert.True(exit == Program.ExitOk, error.ToString());
+            return output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line).GetProperty("x").GetInt32()).ToArray();
+        }
+
+        var all = Sample();
+        Assert.Equal(5, all.Length);
+        Assert.Equal(all, all.Distinct().Order().ToArray());
+        Assert.All(all, x => Assert.InRange(x, 0, 9));
+
+        // The filter wrapper clears the explicit limit, so the crop read must also run to the end of the channel.
+        var cropped = Sample("--bounds", "5,0,0,9,0,0");
+        Assert.Equal([5, 6, 7, 8, 9], cropped);
+    }
+
     [Theory]
     [InlineData("--limit", "2", "--sample", "3")]
     [InlineData("--sample", "1000001", "--seed", "0")]
