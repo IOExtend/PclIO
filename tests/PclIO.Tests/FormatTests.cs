@@ -3459,6 +3459,52 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void Ply_Ascii_Reads_Reordered_Properties_With_Mixed_Separators()
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format ascii 1.0", "element vertex 2",
+            "property uchar blue", "property double z", "property uchar alpha",
+            "property double x", "property int label", "property uchar red",
+            "property float y", "property uchar green", "end_header",
+            "  5\t3  64\t1000000.000000001\t-3 7 0.1 9  \t",
+            "\t4 6\t 255 2 0 8 -0.1 1",
+        ], []);
+        using var doc = PlyDocument.Open(dir.Write("sample.ply", bytes));
+
+        Assert.Collection(doc.Scans[0].ReadPoints(NoTransform),
+            p =>
+            {
+                Assert.Equal(new PclVector3(1000000.000000001, 0.1f, 3), p.Position);
+                Assert.Equal(new PclColor(7, 9, 5, 64), p.Color);
+            },
+            p =>
+            {
+                Assert.Equal(new PclVector3(2, -0.1f, 6), p.Position);
+                Assert.Equal(new PclColor(8, 1, 4, 255), p.Color);
+            });
+    }
+
+    [Theory]
+    [InlineData("1 2 3 4 5")]
+    [InlineData("1 2 3 256")]
+    [InlineData("1 2 3 label")]
+    public void Ply_Ascii_Rejects_Extra_Values_And_Invalid_Unused_Properties(string row)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format ascii 1.0", "element vertex 1",
+            "property float x", "property float y", "property float z", "property uchar label",
+            "end_header", row,
+        ], []);
+        using var doc = PlyDocument.Open(dir.Write("sample.ply", bytes));
+
+        Assert.Throws<InvalidDataException>(() => doc.Scans[0].ReadPoints().ToList());
+    }
+
+    [Fact]
     public void Ply_Faces_Are_Ignored()
     {
         foreach (string format in new[] { "ascii", "binary_little_endian", "binary_big_endian" })
