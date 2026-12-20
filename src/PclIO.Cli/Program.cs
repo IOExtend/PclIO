@@ -121,7 +121,8 @@ public static class Program
           --step <s>        Subsampling step, an integer >= 1 (default 1)
           --bounds <box>    Inclusive minX,minY,minZ,maxX,maxY,maxZ in output coordinates
           --sample <n>      points only: choose up to n points uniformly after filters (1-1000000); scans the input
-          --seed <n>        Signed integer seed for --sample (default: 0); cannot use --limit with --sample
+          --seed <n>        Signed integer seed for --sample (default: 0); opposite signs give the same sample
+                            --sample cannot be combined with --limit
           --class <n>       Classification code 0-255 (unclassified points do not match)
                             Filters: points and LAS/XYZ/PTS/PLY/PCD/E57 export
           --no-transform    Return coordinates as stored, without the scan transform
