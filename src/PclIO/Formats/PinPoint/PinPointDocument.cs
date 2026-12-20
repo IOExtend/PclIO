@@ -495,7 +495,8 @@ public sealed class PinPointScan : PclScan
         options ??= PclReadOptions.Default;
         if (BinFilePath == null) yield break;
 
-        long targetCount = options.MaxPoints ?? (PointCount > 0 ? PointCount : long.MaxValue);
+        // A manifest count is metadata; the point data file holds the points that are read.
+        long targetCount = options.MaxPoints ?? long.MaxValue;
         int step = Math.Max(1, options.SubsampleStep);
 
         using var fs = File.OpenRead(BinFilePath);
