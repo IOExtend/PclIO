@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Format ASCII PLY vertices in a reusable buffer without per-point strings. Output bytes are unchanged.
+- LAS 1.4 export writes the source WKT coordinate system as an OGC WKT record with the WKT global encoding bit
+  and fails when no usable WKT is available.
 
 ## [0.1.4] - 2026-12-19
 
