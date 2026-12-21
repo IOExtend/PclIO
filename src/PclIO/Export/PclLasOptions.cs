@@ -74,9 +74,8 @@ public sealed record PclLasOptions
     /// <summary>
     /// Whether to write the coordinate system of the source as a GeoTIFF variable length record for LAS 1.2 when it
     /// names a projected EPSG code that fits in 16 bits (the <c>EPSG:NNNN</c> form). Geographic codes and anything else
-    /// are skipped without a record. LAS 1.4 point formats 6 to 8 always write the source's WKT coordinate system as
-    /// an OGC WKT record and set the WKT global encoding bit; export fails when the source has no usable WKT. The
-    /// default is false.
+    /// are skipped without a record. LAS 1.4 point formats 6 to 8 always write the source's OGC WKT1 coordinate system
+    /// and set the WKT global encoding bit; export rejects missing, malformed or unsupported CRS text. The default is false.
     /// </summary>
     public bool WriteCoordinateSystem { get; init; }
 }

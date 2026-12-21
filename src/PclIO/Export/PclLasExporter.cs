@@ -15,9 +15,9 @@ namespace PclIO.Export;
 /// (<see cref="PclDocument.ReadAllPoints"/> is re-enumerable): pass one computes count and bounds, pass two writes
 /// the records. Memory use does not depend on the number of points. The output stream does not need to be seekable.
 /// The export rejects scales and offsets that produce non-finite coordinates after quantization.
-/// LAS 1.2 rejects classification codes above 31 instead of changing them; use LAS 1.4 to preserve such codes.
-/// LAS 1.4 formats 6 to 8 require the source's WKT coordinate system, which is written as an OGC WKT variable length
-/// record with the WKT global encoding bit set; export fails when the source cannot supply WKT.
+/// LAS 1.2 rejects classification codes above 31 and the Overlap flag; use LAS 1.4 to preserve them.
+/// LAS 1.4 formats 6 to 8 require an OGC WKT1 coordinate system, written as a variable length record
+/// with the WKT global encoding bit set. Export rejects missing, malformed or unsupported CRS text, including WKT2.
 /// Points with non-finite coordinates are skipped. Intensity is clamped to 0..1 and stored as 16 bit;
 /// a point without intensity is written with full intensity, a point without colour is written white
 /// (the format has no "missing" value). Return number is always 1 of 1; normals are not exported.
@@ -277,37 +277,22 @@ public static class PclLasExporter
     // A WKT coordinate system record (LASF_Projection, record 2112) is mandatory for LAS 1.4 formats 6 to 10.
     private static byte[] WktVlr(string? coordinateSystem)
     {
-        string wkt = WktText(coordinateSystem)
-            ?? throw new NotSupportedException("LAS 1.4 point formats 6 to 8 require a WKT coordinate system; the source does not provide one that can be written.");
-        byte[] data = Encoding.UTF8.GetBytes(wkt + "\0");
-        if (data.Length > ushort.MaxValue)
+        var wkt = coordinateSystem.AsSpan().Trim();
+        int dataLength = Encoding.UTF8.GetByteCount(wkt) + 1; // includes the trailing NUL
+        if (dataLength > ushort.MaxValue)
             throw new NotSupportedException("The WKT coordinate system is too long for a LAS variable length record.");
+        if (!LasWkt1.IsCoordinateSystem(wkt))
+            throw new NotSupportedException("LAS 1.4 point formats 6 to 8 require a complete OGC WKT1 coordinate system; missing, malformed or unsupported CRS text (including WKT2) cannot be written.");
 
-        byte[] vlr = new byte[54 + data.Length];
+        byte[] vlr = new byte[54 + dataLength];
         Encoding.ASCII.GetBytes("LASF_Projection").CopyTo(vlr, 2);
         BinaryPrimitives.WriteUInt16LittleEndian(vlr.AsSpan(18, 2), 2112); // OGC WKT coordinate system
-        BinaryPrimitives.WriteUInt16LittleEndian(vlr.AsSpan(20, 2), (ushort)data.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(vlr.AsSpan(20, 2), (ushort)dataLength);
         Encoding.ASCII.GetBytes("OGC Coordinate System WKT").CopyTo(vlr, 22);
-        data.CopyTo(vlr, 54);
+        var payload = vlr.AsSpan(54, dataLength - 1);
+        Encoding.UTF8.GetBytes(wkt, payload);
+        LasWkt1.UseSquareBrackets(payload);
         return vlr;
-    }
-
-    // Accepts the OGC WKT form (a keyword followed by a bracketed expression) and rejects codes such as EPSG:NNNN.
-    private static string? WktText(string? coordinateSystem)
-    {
-        if (string.IsNullOrWhiteSpace(coordinateSystem)) return null;
-        string wkt = coordinateSystem.Trim();
-        if (wkt.IndexOf('\0') >= 0 || !wkt.EndsWith(']')) return null;
-
-        int open = wkt.IndexOf('[');
-        if (open <= 0 || open > 32 || !char.IsAsciiLetter(wkt[0])) return null;
-        for (int i = 0; i < open; i++)
-        {
-            char c = wkt[i];
-            if (!char.IsAsciiLetterOrDigit(c) && c != '_') return null;
-        }
-
-        return wkt;
     }
 
     private static int Quantize(double value, double offset, double scale)

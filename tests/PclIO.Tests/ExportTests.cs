@@ -41,7 +41,16 @@ internal sealed class FakeDocument(Func<IEnumerable<PclPoint>> source, string fi
 
 public sealed class ExportTests
 {
-    private const string SampleWkt = "PROJCS[\"WGS 84 / Synthetic\",GEOGCS[\"WGS 84\"]]";
+    private const string GeographicWkt = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],"
+        + "PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
+    private const string SampleWkt = "PROJCS[\"WGS 84 / UTM zone 32N\"," + GeographicWkt
+        + ",PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],"
+        + "PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1]]";
+    private const string IncompleteWkt = "PROJCS[\"WGS 84 / Synthetic\",GEOGCS[\"WGS 84\"]]";
+    private const string DynamicWkt2 = "GEOGCRS[\"ITRF2014\",DYNAMIC[FRAMEEPOCH[2010]],"
+        + "DATUM[\"International Terrestrial Reference Frame 2014\",ELLIPSOID[\"GRS 1980\",6378137,298.257222101,LENGTHUNIT[\"metre\",1]]],"
+        + "CS[ellipsoidal,2],AXIS[\"geodetic latitude (Lat)\",north,ORDER[1]],AXIS[\"geodetic longitude (Lon)\",east,ORDER[2]],"
+        + "ANGLEUNIT[\"degree\",0.0174532925199433]]";
 
     private static int WktVlrSize => 54 + Encoding.UTF8.GetByteCount(SampleWkt) + 1;
 
@@ -313,6 +322,61 @@ public sealed class ExportTests
         Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output, "--las14"], stdout, stderr));
         Assert.Contains("WKT", stderr.ToString());
         Assert.False(File.Exists(output));
+    }
+
+    [Theory]
+    [InlineData(4, IncompleteWkt)]
+    [InlineData(5, DynamicWkt2)]
+    public void Cli_Las14_Rejects_Unwritable_Crs_Without_Replacing_Destination(int sourceVersion, string wkt)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("input.las", SyntheticFixtures.CreateSyntheticLas([new(1, 2, 3)],
+            versionMinor: sourceVersion, pointFormat: 7, vlrs: [SyntheticFixtures.LasWktVlr(wkt)],
+            globalEncoding: 0x10, legacyCountOverride: 0));
+        byte[] original = [1, 2, 3];
+        string output = dir.Write("output.las", original);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        using var doc = PclFile.Open(input);
+        Assert.Equal(wkt, doc.CoordinateSystem);
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output, "--las14", "--force"], stdout, stderr));
+        Assert.Contains("WKT", stderr.ToString());
+        Assert.Equal(original, File.ReadAllBytes(output));
+        Assert.Equal(2, Directory.GetFiles(dir.Root).Length);
+    }
+
+    [Theory]
+    [InlineData(4, SampleWkt)]
+    [InlineData(5, SampleWkt)]
+    [InlineData(4, GeographicWkt)]
+    [InlineData(5, "COMPD_CS[\"UTM and height\"," + SampleWkt
+        + ",VERT_CS[\"Gravity-related height\",VERT_DATUM[\"Geoid\",2005],UNIT[\"metre\",1],AXIS[\"Height\",UP]]]")]
+    public void Las14_Writes_Complete_Wkt1_With_Parentheses(int sourceVersion, string bracketedWkt)
+    {
+        using var dir = new TempDirectory();
+        string wkt = bracketedWkt.Replace('[', '(').Replace(']', ')');
+        using var doc = PclFile.Open(dir.Write("input.las", SyntheticFixtures.CreateSyntheticLas([new(1, 2, 3)],
+            versionMinor: sourceVersion, pointFormat: 7, vlrs: [SyntheticFixtures.LasWktVlr(wkt)],
+            globalEncoding: 0x10, legacyCountOverride: 0)));
+
+        byte[] result = Las(doc, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 });
+        using var readback = PclFile.Open(dir.Write("output.las", result));
+        Assert.Equal(bracketedWkt, readback.CoordinateSystem);
+        Assert.Equal(new PclVector3(1, 2, 3), Assert.Single(readback.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void Las14_Preserves_Delimiters_Inside_Quoted_Wkt_Names()
+    {
+        const string Input = "VERT_CS(\"Elevation (local) [test]\",VERT_DATUM(\"a \"\"quoted\"\" datum\",2005),UNIT(\"metre\",1))";
+        const string Expected = "VERT_CS[\"Elevation (local) [test]\",VERT_DATUM[\"a \"\"quoted\"\" datum\",2005],UNIT[\"metre\",1]]";
+        using var dir = new TempDirectory();
+        using var doc = new FakeDocument(() => [], "sample.xyz", 0, Input);
+
+        byte[] result = Las(doc, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 });
+        using var readback = PclFile.Open(dir.Write("output.las", result));
+        Assert.Equal(Expected, readback.CoordinateSystem);
     }
 
     [Fact]
@@ -700,6 +764,10 @@ public sealed class ExportTests
     [InlineData("")]
     [InlineData("EPSG:3857")]
     [InlineData("PROJCS[\"unterminated\"")]
+    [InlineData(GeographicWkt + "]")]
+    [InlineData(GeographicWkt + "," + GeographicWkt)]
+    [InlineData("PROJCS[\"Wrong nested dialect\"," + DynamicWkt2 + ",PROJECTION[\"Transverse_Mercator\"],UNIT[\"metre\",1]]")]
+    [InlineData("PROJCS[\"Invalid units\"," + GeographicWkt + ",PROJECTION[\"Transverse_Mercator\"],UNIT[\"metre\",0]]")]
     public void Las14_Rejects_A_Source_Without_A_Wkt_Coordinate_System_Before_Writing(string? coordinateSystem)
     {
         using var doc = new FakeDocument(() => [], "sample.xyz", 0, coordinateSystem);
