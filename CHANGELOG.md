@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Read Potree 2.x uncompressed points by hierarchy node and report unsupported point encodings instead of treating compressed bytes as raw coordinates.
+
 - Preserve alpha from packed PCD rgba fields and read binary packed colours without floating-point conversion.
 
 - Binary EPT tiles are read in bounded record batches, so a small point limit no longer loads an entire tile into memory.
