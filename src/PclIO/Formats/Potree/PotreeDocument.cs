@@ -14,7 +14,7 @@ namespace PclIO.Formats.Potree;
 /// <item><description>Potree 1.x datasets with cloud.js manifest, reading bounding boxes, coordinate scale/offset,
 /// point attributes (POSITION_CARTESIAN, COLOR_PACKED, RGB, INTENSITY, CLASSIFICATION, NORMAL_SPHEREMAPPED, NORMAL_OCT16, NORMAL_FLOATS),
 /// and node binary files (.bin) guided by hierarchy (.hrc) or data node enumeration.</description></item>
-/// <item><description>Potree 2.x datasets with metadata.json, uncompressed octree.bin point streams and hierarchy.bin node ranges.</description></item>
+/// <item><description>Potree 2.x datasets with metadata.json, uncompressed or Brotli octree.bin point streams and hierarchy.bin node ranges.</description></item>
 /// <item><description>Opening from cloud.js, metadata.json, a .hrc hierarchy file, a .bin node file (with companion manifest),
 /// or a dataset directory.</description></item>
 /// </list>
@@ -311,14 +311,16 @@ public sealed class PotreeDocument : PclDocument
 
             string version = root.TryGetProperty("version", out var vElem) ? (vElem.GetString() ?? "2.0") : "2.0";
             long declaredPoints = root.TryGetProperty("points", out var pElem) ? pElem.GetInt64() : 0;
+            bool useBrotli = false;
             if (root.TryGetProperty("encoding", out var encodingElement))
             {
                 if (encodingElement.ValueKind != JsonValueKind.String)
                     throw FormatError.Corrupted("Potree 2.x 'encoding' must be a string.");
 
                 string? encoding = encodingElement.GetString();
-                if (encoding is not ("DEFAULT" or "UNCOMPRESSED"))
-                    throw FormatError.Unsupported($"Potree 2.x point encoding '{encoding}' is not supported. Use uncompressed point data.");
+                useBrotli = encoding == "BROTLI";
+                if (!useBrotli && encoding is not ("DEFAULT" or "UNCOMPRESSED"))
+                    throw FormatError.Unsupported($"Potree 2.x point encoding '{encoding}' is not supported.");
             }
 
             PclVector3 scale = PclVector3.One;
@@ -358,6 +360,7 @@ public sealed class PotreeDocument : PclDocument
             if (!root.TryGetProperty("attributes", out var attrsElem) || attrsElem.ValueKind != JsonValueKind.Array)
                 throw FormatError.Corrupted("Potree 2.x metadata is missing 'attributes' array.");
 
+            var brotliLayout = useBrotli ? new PotreeBrotliLayout(attrsElem) : null;
             PotreeLayout layout = PotreeLayout.Parse2x(attrsElem, scale, offset);
             if (layout.RecordSize <= 0)
                 throw FormatError.Corrupted("Potree point record size is 0 or invalid.");
@@ -384,13 +387,15 @@ public sealed class PotreeDocument : PclDocument
                 if (!File.Exists(hierarchyPath))
                     throw FormatError.Truncated("Potree 2.x dataset is missing hierarchy.bin.");
 
-                nodes = ReadHierarchy2x(hierarchyPath, firstChunkSize, octreeBinPath, binLength, layout.RecordSize);
+                nodes = ReadHierarchy2x(hierarchyPath, firstChunkSize, octreeBinPath, binLength, layout.RecordSize, useBrotli);
                 pointCount = nodes.Sum(node => node.PointCount);
                 if (root.TryGetProperty("points", out _) && pointCount != declaredPoints)
                     warnings.Add($"Potree 2.x hierarchy stores {pointCount} points, but the metadata declares {declaredPoints}.");
             }
             else
             {
+                if (useBrotli)
+                    throw FormatError.Corrupted("Potree Brotli requires a hierarchy description.");
                 // Older flat inputs can lack a hierarchy entirely.
                 if (File.Exists(hierarchyPath))
                     throw FormatError.Corrupted("Potree 2.x manifest is missing the hierarchy description.");
@@ -402,7 +407,7 @@ public sealed class PotreeDocument : PclDocument
             }
 
             string scanName = root.TryGetProperty("name", out var nameElem) ? (nameElem.GetString() ?? "Potree") : "Potree";
-            var scan = new PotreeScan("0", scanName, pointCount, bounds, layout, nodes, sharedNodeFile: octreeBinPath);
+            var scan = new PotreeScan("0", scanName, pointCount, bounds, layout, nodes, sharedNodeFile: octreeBinPath, brotliLayout: brotliLayout);
 
             return new PotreeDocument(
                 metadataJsonPath,
@@ -418,7 +423,7 @@ public sealed class PotreeDocument : PclDocument
     }
 
     private static List<PotreeNode> ReadHierarchy2x(
-        string hierarchyPath, long firstChunkSize, string octreePath, long octreeLength, int recordSize)
+        string hierarchyPath, long firstChunkSize, string octreePath, long octreeLength, int recordSize, bool compressed)
     {
         using var hierarchy = File.OpenRead(hierarchyPath);
         var ranges = new HashSet<long>();
@@ -473,7 +478,8 @@ public sealed class PotreeDocument : PclDocument
 
                 if (kind is not (0 or 1))
                     throw FormatError.Corrupted("Potree 2.x hierarchy contains an unknown node type.");
-                if (offset < 0 || length != count * recordSize || length > octreeLength || offset > octreeLength - length)
+                if (offset < 0 || length < 0 || length > octreeLength || offset > octreeLength - length
+                    || (compressed ? count > 0 && length == 0 : length != count * recordSize))
                     throw FormatError.Corrupted("Potree 2.x node range or point count does not match octree.bin.");
                 if (count != 0)
                     nodes.Add(new PotreeNode(octreePath, offset, length, count));
