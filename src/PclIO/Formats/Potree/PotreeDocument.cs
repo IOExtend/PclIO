@@ -371,6 +371,7 @@ public sealed class PotreeDocument : PclDocument
             string hierarchyPath = Path.Combine(baseDir, "hierarchy.bin");
             IReadOnlyList<PotreeNode> nodes;
             long pointCount;
+            var warnings = new List<string>();
             if (root.TryGetProperty("hierarchy", out var hierarchy))
             {
                 if (hierarchy.ValueKind != JsonValueKind.Object
@@ -385,7 +386,7 @@ public sealed class PotreeDocument : PclDocument
                 nodes = ReadHierarchy2x(hierarchyPath, firstChunkSize, octreeBinPath, binLength, layout.RecordSize);
                 pointCount = nodes.Sum(node => node.PointCount);
                 if (root.TryGetProperty("points", out _) && pointCount != declaredPoints)
-                    throw FormatError.Corrupted("Potree 2.x hierarchy point count does not match the manifest.");
+                    warnings.Add($"Potree 2.x hierarchy stores {pointCount} points, but the metadata declares {declaredPoints}.");
             }
             else
             {
@@ -410,7 +411,8 @@ public sealed class PotreeDocument : PclDocument
                 offset,
                 null,
                 [scan],
-                bounds);
+                bounds,
+                warnings);
         }
     }
 

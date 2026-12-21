@@ -5959,8 +5959,23 @@ public sealed class FormatTests
         var scan = Assert.Single(doc.Scans);
         Assert.Equal(2, doc.TotalPoints);
         Assert.Equal("2", scan.Properties["NodeCount"]);
+        Assert.Empty(doc.Warnings);
         Assert.Equal(new[] { 10.0, 30.0 }, scan.ReadPoints().Select(p => p.Position.X));
         Assert.Equal(10.0, Assert.Single(scan.ReadPoints(new PclReadOptions { MaxPoints = 1 })).Position.X);
+    }
+
+    [Fact]
+    public void Potree2x_Reports_Manifest_Point_Count_Mismatch_As_Warning()
+    {
+        using var dir = new TempDirectory();
+        string manifest = WritePotree2xPagedFixture(dir, declaredPoints: 10);
+
+        using var doc = PotreeDocument.Open(manifest);
+        var scan = Assert.Single(doc.Scans);
+        Assert.Equal(2, doc.TotalPoints);
+        Assert.Equal(2, scan.PointCount);
+        Assert.Contains("declares 10", Assert.Single(doc.Warnings), StringComparison.Ordinal);
+        Assert.Equal(new[] { 10.0, 30.0 }, scan.ReadPoints().Select(p => p.Position.X));
     }
 
     [Theory]
@@ -5984,13 +5999,13 @@ public sealed class FormatTests
         Assert.Throws<InvalidDataException>(() => PotreeDocument.Open(manifest));
     }
 
-    private static string WritePotree2xPagedFixture(TempDirectory dir)
+    private static string WritePotree2xPagedFixture(TempDirectory dir, long declaredPoints = 2)
     {
         var (metadata, bytes) = SyntheticFixtures.CreateSyntheticPotree2x(
             [new(10, 2, 3), new(20, 2, 3), new(30, 2, 3)], PclVector3.One, PclVector3.Zero,
             hasColors: false, hasNormals: false, hasIntensity: false, hasClassification: false);
         var manifest = System.Text.Json.Nodes.JsonNode.Parse(metadata)!.AsObject();
-        manifest["points"] = 2;
+        manifest["points"] = declaredPoints;
         manifest["encoding"] = "DEFAULT";
         manifest["hierarchy"] = new System.Text.Json.Nodes.JsonObject { ["firstChunkSize"] = 44 };
         string path = dir.WriteText("metadata.json", manifest.ToJsonString());
