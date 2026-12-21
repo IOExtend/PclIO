@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using PclIO.Export;
+using PclIO.CommandLine;
 using Xunit;
 
 namespace PclIO.Tests;
@@ -222,6 +223,63 @@ public sealed class ExportTests
         using var ms = new MemoryStream();
         PclLasExporter.Export(doc, ms, null, lasOptions);
         return ms.ToArray();
+    }
+
+    [Theory]
+    [InlineData(32)]
+    [InlineData(34)]
+    [InlineData(255)]
+    public void Las12_Rejects_Unrepresentable_Classification_Before_Writing(byte classification)
+    {
+        using var doc = FakeDocument.Of(At(1, 2, 3) with { Classification = 31 },
+            At(4, 5, 6) with { Classification = classification });
+        using var output = new MemoryStream();
+        var ex = Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output));
+        Assert.Contains("use LAS 1.4", ex.Message);
+        Assert.Equal(0, output.Length);
+    }
+
+    [Fact]
+    public void Las12_Preserves_Five_Bits_And_Ignores_A_Class_On_A_Skipped_Point()
+    {
+        using var doc = FakeDocument.Of(At(1, 2, 3) with { Classification = 31 },
+            At(double.NaN, 0, 0) with { Classification = 255 }, At(4, 5, 6));
+        using var output = new MemoryStream();
+        Assert.Equal(2, PclLasExporter.Export(doc, output, null, out long skipped));
+        Assert.Equal(1, skipped);
+        byte[] bytes = output.ToArray();
+        Assert.Equal(31, bytes[LasHeaderSize + 15]);
+        Assert.Equal(0, bytes[LasHeaderSize + LasRecordSize + 15]);
+    }
+
+    [Fact]
+    public void Cli_Las14_Preserves_Extended_Classes_Instead_Of_Truncating()
+    {
+        using var dir = new TempDirectory();
+        string input = Path.Combine(dir.Root, "input.las");
+        string output = Path.Combine(dir.Root, "output.las");
+        using (var source = FakeDocument.Of(At(1, 2, 3, new PclColor(12, 34, 56)) with { Classification = 34 },
+            At(4, 5, 6) with { Classification = 255 }))
+        {
+            File.WriteAllBytes(input, Las(source, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 }));
+        }
+
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output], stdout, stderr));
+        Assert.Contains("Classification 34", stderr.ToString());
+        Assert.False(File.Exists(output));
+        Assert.Single(Directory.GetFiles(dir.Root));
+
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output, "--las14"], stdout, stderr));
+        byte[] bytes = File.ReadAllBytes(output);
+        Assert.Equal(4, bytes[25]);
+        Assert.Equal(7, bytes[104]);
+        using var done = PclFile.Open(output);
+        var points = done.ReadAllPoints().ToArray();
+        Assert.Equal(new byte?[] { 34, 255 }, points.Select(p => p.Classification));
+        Assert.Equal(new PclColor(12, 34, 56), points[0].Color);
+        Assert.Equal(new PclVector3(4, 5, 6), points[1].Position);
     }
 
     [Fact]
