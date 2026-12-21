@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
 using PclIO.Internal;
@@ -12,7 +13,7 @@ namespace PclIO.Formats.Potree;
 /// <item><description>Potree 1.x datasets with cloud.js manifest, reading bounding boxes, coordinate scale/offset,
 /// point attributes (POSITION_CARTESIAN, COLOR_PACKED, RGB, INTENSITY, CLASSIFICATION, NORMAL_SPHEREMAPPED, NORMAL_OCT16, NORMAL_FLOATS),
 /// and node binary files (.bin) guided by hierarchy (.hrc) or data node enumeration.</description></item>
-/// <item><description>Potree 2.x datasets with metadata.json manifest and octree.bin point streams.</description></item>
+/// <item><description>Potree 2.x datasets with metadata.json, uncompressed octree.bin point streams and hierarchy.bin node ranges.</description></item>
 /// <item><description>Opening from cloud.js, metadata.json, a .hrc hierarchy file, a .bin node file (with companion manifest),
 /// or a dataset directory.</description></item>
 /// </list>
@@ -26,6 +27,8 @@ namespace PclIO.Formats.Potree;
 public sealed class PotreeDocument : PclDocument
 {
     private const int MaxManifestBytes = KindDetector.MaxPotreeManifestBytes;
+    private const int HierarchyRecordSize = 22;
+    private const int MaxHierarchyRecords = 1_000_000;
 
     /// <inheritdoc />
     public override PclFileKind Kind => PclFileKind.Potree;
@@ -307,6 +310,15 @@ public sealed class PotreeDocument : PclDocument
 
             string version = root.TryGetProperty("version", out var vElem) ? (vElem.GetString() ?? "2.0") : "2.0";
             long declaredPoints = root.TryGetProperty("points", out var pElem) ? pElem.GetInt64() : 0;
+            if (root.TryGetProperty("encoding", out var encodingElement))
+            {
+                if (encodingElement.ValueKind != JsonValueKind.String)
+                    throw FormatError.Corrupted("Potree 2.x 'encoding' must be a string.");
+
+                string? encoding = encodingElement.GetString();
+                if (encoding is not ("DEFAULT" or "UNCOMPRESSED"))
+                    throw FormatError.Unsupported($"Potree 2.x point encoding '{encoding}' is not supported. Use uncompressed point data.");
+            }
 
             PclVector3 scale = PclVector3.One;
             if (root.TryGetProperty("scale", out var scElem) && scElem.ValueKind == JsonValueKind.Array && scElem.GetArrayLength() == 3)
@@ -355,16 +367,40 @@ public sealed class PotreeDocument : PclDocument
             if (!File.Exists(octreeBinPath))
                 throw new FileNotFoundException($"Potree 2.x data file 'octree.bin' not found in '{baseDir}'.", octreeBinPath);
 
-            var binFi = new FileInfo(octreeBinPath);
-            long binLength = binFi.Length;
-            if (binLength % layout.RecordSize != 0)
-                throw FormatError.Truncated($"Potree 2.x 'octree.bin' has size {binLength} bytes which is not a multiple of point record size {layout.RecordSize} bytes.");
+            long binLength = new FileInfo(octreeBinPath).Length;
+            string hierarchyPath = Path.Combine(baseDir, "hierarchy.bin");
+            IReadOnlyList<PotreeNode> nodes;
+            long pointCount;
+            if (root.TryGetProperty("hierarchy", out var hierarchy))
+            {
+                if (hierarchy.ValueKind != JsonValueKind.Object
+                    || !hierarchy.TryGetProperty("firstChunkSize", out var firstChunk)
+                    || firstChunk.ValueKind != JsonValueKind.Number
+                    || !firstChunk.TryGetInt64(out long firstChunkSize))
+                    throw FormatError.Corrupted("Potree 2.x hierarchy must declare 'firstChunkSize'.");
 
-            long pointCount = binLength / layout.RecordSize;
+                if (!File.Exists(hierarchyPath))
+                    throw FormatError.Truncated("Potree 2.x dataset is missing hierarchy.bin.");
 
-            var node = new PotreeNode(octreeBinPath, 0, binLength, pointCount);
+                nodes = ReadHierarchy2x(hierarchyPath, firstChunkSize, octreeBinPath, binLength, layout.RecordSize);
+                pointCount = nodes.Sum(node => node.PointCount);
+                if (root.TryGetProperty("points", out _) && pointCount != declaredPoints)
+                    throw FormatError.Corrupted("Potree 2.x hierarchy point count does not match the manifest.");
+            }
+            else
+            {
+                // Older flat inputs can lack a hierarchy entirely.
+                if (File.Exists(hierarchyPath))
+                    throw FormatError.Corrupted("Potree 2.x manifest is missing the hierarchy description.");
+                if (binLength % layout.RecordSize != 0)
+                    throw FormatError.Truncated($"Potree 2.x 'octree.bin' has size {binLength} bytes which is not a multiple of point record size {layout.RecordSize} bytes.");
+
+                pointCount = binLength / layout.RecordSize;
+                nodes = [new PotreeNode(octreeBinPath, 0, binLength, pointCount)];
+            }
+
             string scanName = root.TryGetProperty("name", out var nameElem) ? (nameElem.GetString() ?? "Potree") : "Potree";
-            var scan = new PotreeScan("0", scanName, pointCount, bounds, layout, [node]);
+            var scan = new PotreeScan("0", scanName, pointCount, bounds, layout, nodes, sharedNodeFile: octreeBinPath);
 
             return new PotreeDocument(
                 metadataJsonPath,
@@ -376,6 +412,83 @@ public sealed class PotreeDocument : PclDocument
                 [scan],
                 bounds);
         }
+    }
+
+    private static List<PotreeNode> ReadHierarchy2x(
+        string hierarchyPath, long firstChunkSize, string octreePath, long octreeLength, int recordSize)
+    {
+        using var hierarchy = File.OpenRead(hierarchyPath);
+        var ranges = new HashSet<long>();
+        var chunks = new Queue<(long Offset, long Length)>();
+        var nodes = new List<PotreeNode>();
+        long totalRecords = 0;
+
+        void AddChunk(long offset, long length)
+        {
+            if (offset < 0 || length <= 0 || offset % HierarchyRecordSize != 0
+                || length % HierarchyRecordSize != 0 || length > hierarchy.Length || offset > hierarchy.Length - length)
+                throw FormatError.Corrupted("Potree 2.x hierarchy chunk is outside hierarchy.bin or is not aligned.");
+
+            if (!ranges.Add(offset))
+                throw FormatError.Corrupted("Potree 2.x hierarchy references the same chunk more than once.");
+            totalRecords += length / HierarchyRecordSize;
+            if (totalRecords > MaxHierarchyRecords)
+                throw FormatError.Unsupported($"Potree 2.x hierarchy exceeds the {MaxHierarchyRecords:N0}-record limit.");
+            chunks.Enqueue((offset, length));
+        }
+
+        AddChunk(0, firstChunkSize);
+        Span<byte> entry = stackalloc byte[HierarchyRecordSize];
+        var pages = new List<(long Offset, long Length)>();
+        while (chunks.TryDequeue(out var chunk))
+        {
+            pages.Add(chunk);
+            hierarchy.Position = chunk.Offset;
+            for (long left = chunk.Length; left > 0; left -= entry.Length)
+            {
+                if (hierarchy.ReadAtLeast(entry, entry.Length, throwOnEndOfStream: false) != entry.Length)
+                    throw FormatError.Truncated("Potree 2.x hierarchy ended inside a node record.");
+
+                byte kind = entry[0];
+                long count = BinaryPrimitives.ReadUInt32LittleEndian(entry[2..]);
+                long offset = BinaryPrimitives.ReadInt64LittleEndian(entry[6..]);
+                long length = BinaryPrimitives.ReadInt64LittleEndian(entry[14..]);
+                if (kind == 2)
+                {
+                    // This entry names another hierarchy chunk, not point data.
+                    AddChunk(offset, length);
+                    continue;
+                }
+
+                if (kind is not (0 or 1))
+                    throw FormatError.Corrupted("Potree 2.x hierarchy contains an unknown node type.");
+                if (offset < 0 || length != count * recordSize || length > octreeLength || offset > octreeLength - length)
+                    throw FormatError.Corrupted("Potree 2.x node range or point count does not match octree.bin.");
+                if (count != 0)
+                    nodes.Add(new PotreeNode(octreePath, offset, length, count));
+            }
+        }
+
+        pages.Sort((a, b) => a.Offset.CompareTo(b.Offset));
+        long end = 0;
+        foreach (var page in pages)
+        {
+            if (page.Offset < end)
+                throw FormatError.Corrupted("Potree 2.x hierarchy chunks overlap.");
+            end = page.Offset + page.Length;
+        }
+
+        // Keep the previous file order for point limits and subsampling.
+        nodes.Sort((a, b) => a.ByteOffset.CompareTo(b.ByteOffset));
+        end = 0;
+        foreach (var node in nodes)
+        {
+            if (node.ByteOffset < end)
+                throw FormatError.Corrupted("Potree 2.x point node ranges overlap.");
+            end = node.ByteOffset + node.ByteLength;
+        }
+
+        return nodes;
     }
 
     private static List<PotreeNode> CollectNodes1x(string dataDir, int recordSize)
