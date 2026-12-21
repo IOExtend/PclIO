@@ -12,6 +12,7 @@ namespace PclIO.Export;
 /// (<see cref="PclDocument.ReadAllPoints"/> is re-enumerable): pass one computes count and bounds, pass two writes
 /// the records. Memory use does not depend on the number of points. The output stream does not need to be seekable.
 /// The export rejects scales and offsets that produce non-finite coordinates after quantization.
+/// LAS 1.2 rejects classification codes above 31 instead of changing them; use LAS 1.4 to preserve such codes.
 /// Points with non-finite coordinates are skipped. Intensity is clamped to 0..1 and stored as 16 bit;
 /// a point without intensity is written with full intensity, a point without colour is written white
 /// (the format has no "missing" value). Return number is always 1 of 1; normals are not exported.
@@ -93,6 +94,7 @@ public static class PclLasExporter
                 skippedPoints++;
                 continue;
             }
+            if (!is14) _ = LegacyClassification(pt.Classification);
             if (!is14 && count >= uint.MaxValue)
                 throw new NotSupportedException("LAS 1.2 cannot hold more than 4294967295 points.");
             count++;
@@ -183,7 +185,7 @@ public static class PclLasExporter
             if (format == 2)
             {
                 rec[14] = 0x09; // return number 1 of 1
-                rec[15] = (byte)((pt.Classification ?? 0) & 0x1F); // upper bits are flags in LAS 1.2
+                rec[15] = LegacyClassification(pt.Classification); // upper bits are flags in LAS 1.2
                 rec[16] = 0; // scan angle
                 rec[17] = 0; // user data
                 BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(18, 2), 0); // point source id
@@ -229,6 +231,14 @@ public static class PclLasExporter
             throw new InvalidOperationException("The point source changed between the two export passes.");
 
         return written;
+    }
+
+    private static byte LegacyClassification(byte? classification)
+    {
+        if (classification is > 31)
+            throw new NotSupportedException($"Classification {classification} does not fit LAS 1.2 (0–31); use LAS 1.4 point format 6, 7 or 8.");
+
+        return classification ?? 0;
     }
 
     private static int Quantize(double value, double offset, double scale)
