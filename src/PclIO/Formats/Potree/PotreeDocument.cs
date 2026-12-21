@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Numerics;
 using System.Text.Json;
 using PclIO.Internal;
 
@@ -446,12 +447,20 @@ public sealed class PotreeDocument : PclDocument
         {
             pages.Add(chunk);
             hierarchy.Position = chunk.Offset;
+            // Records are stored breadth-first: the first record is the chunk root and
+            // each child slot must be filled by a following record in the same chunk.
+            long slots = 1;
             for (long left = chunk.Length; left > 0; left -= entry.Length)
             {
                 if (hierarchy.ReadAtLeast(entry, entry.Length, throwOnEndOfStream: false) != entry.Length)
                     throw FormatError.Truncated("Potree 2.x hierarchy ended inside a node record.");
 
+                if (slots == 0)
+                    throw FormatError.Corrupted("Potree 2.x hierarchy chunk contains an unreachable node record.");
+                slots--;
+
                 byte kind = entry[0];
+                byte children = entry[1];
                 long count = BinaryPrimitives.ReadUInt32LittleEndian(entry[2..]);
                 long offset = BinaryPrimitives.ReadInt64LittleEndian(entry[6..]);
                 long length = BinaryPrimitives.ReadInt64LittleEndian(entry[14..]);
@@ -468,7 +477,11 @@ public sealed class PotreeDocument : PclDocument
                     throw FormatError.Corrupted("Potree 2.x node range or point count does not match octree.bin.");
                 if (count != 0)
                     nodes.Add(new PotreeNode(octreePath, offset, length, count));
+                if (kind == 0)
+                    slots += BitOperations.PopCount(children);
             }
+            if (slots != 0)
+                throw FormatError.Corrupted("Potree 2.x hierarchy chunk is missing referenced child records.");
         }
 
         pages.Sort((a, b) => a.Offset.CompareTo(b.Offset));

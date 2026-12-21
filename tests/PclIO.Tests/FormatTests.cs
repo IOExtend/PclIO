@@ -5979,6 +5979,24 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData((byte)0, (byte)0, 2)]
+    [InlineData((byte)1, (byte)0, 2)]
+    [InlineData((byte)0, (byte)1, 1)]
+    [InlineData((byte)0, (byte)3, 2)]
+    public void Potree2x_Rejects_Hierarchy_Child_Mask_Mismatch(byte rootKind, byte rootChildren, int recordCount)
+    {
+        using var dir = new TempDirectory();
+        string manifest = WritePotree2xHierarchyFixture(dir, declaredPoints: 2, writer =>
+        {
+            WriteEntry(writer, rootKind, rootChildren, 1, 0, 12);
+            if (recordCount > 1)
+                WriteEntry(writer, 1, 0, 1, 12, 12);
+        });
+
+        Assert.Throws<InvalidDataException>(() => PotreeDocument.Open(manifest));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Potree2x_Rejects_Missing_Or_Truncated_Hierarchy(bool truncated)
@@ -6012,19 +6030,47 @@ public sealed class FormatTests
         File.WriteAllBytes(Path.Combine(dir.Root, "octree.bin"), bytes);
         using var hierarchy = new BinaryWriter(File.Create(Path.Combine(dir.Root, "hierarchy.bin")));
         // Root points are physically last, and the child entry points to a second page.
-        WriteEntry(0, 1, 1, 24, 12);
-        WriteEntry(2, 0, 1, 44, 22);
-        WriteEntry(1, 0, 1, 0, 12);
+        WriteEntry(hierarchy, 0, 1, 1, 24, 12);
+        WriteEntry(hierarchy, 2, 0, 1, 44, 22);
+        WriteEntry(hierarchy, 1, 0, 1, 0, 12);
         return path;
 
-        void WriteEntry(byte kind, byte children, uint count, long offset, long length)
+        void WriteEntry(BinaryWriter writer, byte kind, byte children, uint count, long offset, long length)
         {
-            hierarchy.Write(kind);
-            hierarchy.Write(children);
-            hierarchy.Write(count);
-            hierarchy.Write(offset);
-            hierarchy.Write(length);
+            writer.Write(kind);
+            writer.Write(children);
+            writer.Write(count);
+            writer.Write(offset);
+            writer.Write(length);
         }
+    }
+
+    private static string WritePotree2xHierarchyFixture(TempDirectory dir, long declaredPoints, Action<BinaryWriter> writeHierarchy)
+    {
+        var (metadata, bytes) = SyntheticFixtures.CreateSyntheticPotree2x(
+            [new(10, 2, 3), new(20, 2, 3)], PclVector3.One, PclVector3.Zero,
+            hasColors: false, hasNormals: false, hasIntensity: false, hasClassification: false);
+        using var hierarchy = new MemoryStream();
+        using (var writer = new BinaryWriter(hierarchy))
+            writeHierarchy(writer);
+        byte[] hierarchyBytes = hierarchy.ToArray();
+        var manifest = System.Text.Json.Nodes.JsonNode.Parse(metadata)!.AsObject();
+        manifest["points"] = declaredPoints;
+        manifest["encoding"] = "DEFAULT";
+        manifest["hierarchy"] = new System.Text.Json.Nodes.JsonObject { ["firstChunkSize"] = hierarchyBytes.Length };
+        string path = dir.WriteText("metadata.json", manifest.ToJsonString());
+        File.WriteAllBytes(Path.Combine(dir.Root, "octree.bin"), bytes);
+        File.WriteAllBytes(Path.Combine(dir.Root, "hierarchy.bin"), hierarchyBytes);
+        return path;
+    }
+
+    private static void WriteEntry(BinaryWriter writer, byte kind, byte children, uint count, long offset, long length)
+    {
+        writer.Write(kind);
+        writer.Write(children);
+        writer.Write(count);
+        writer.Write(offset);
+        writer.Write(length);
     }
 
     [Fact]
