@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using PclIO.Export;
 using PclIO.CommandLine;
 using Xunit;
@@ -343,6 +344,38 @@ public sealed class ExportTests
         var point = Assert.Single(readback.ReadAllPoints());
         Assert.Equal((byte)34, point.Classification);
         Assert.Equal(Flags, point.ClassificationFlags);
+        Assert.Equal(new PclVector3(10, 20, 30), point.Position);
+        Assert.Equal(new PclColor(200, 100, 50), point.Color);
+    }
+
+    [Fact]
+    public void Cli_Las14_Preserves_Ept_Manifest_Wkt_And_Class()
+    {
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, extension) = SyntheticFixtures.CreateSyntheticEpt(
+            [new(10, 20, 30, new PclColor(200, 100, 50), Classification: 34)]);
+        var json = JsonNode.Parse(manifest)!.AsObject();
+        json["srs"] = new JsonObject { ["wkt"] = SampleWkt, ["horizontal"] = "32632" };
+        string input = dir.WriteText("ept.json", json.ToJsonString());
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{extension}", data);
+        string output = dir.PathOf("output.las");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output], stdout, stderr));
+        Assert.Contains("Classification 34", stderr.ToString());
+        Assert.False(File.Exists(output));
+        stderr.GetStringBuilder().Clear();
+        int exitCode = Program.Run(["export", input, output, "--las14"], stdout, stderr);
+        Assert.True(exitCode == Program.ExitOk, stderr.ToString());
+
+        using var source = PclFile.Open(input);
+        Assert.Equal(SampleWkt, source.CoordinateSystem);
+        using var readback = PclFile.Open(output);
+        Assert.Equal(SampleWkt, readback.CoordinateSystem);
+        var point = Assert.Single(readback.ReadAllPoints());
+        Assert.Equal((byte)34, point.Classification);
         Assert.Equal(new PclVector3(10, 20, 30), point.Position);
         Assert.Equal(new PclColor(200, 100, 50), point.Color);
     }

@@ -73,6 +73,7 @@ public sealed class EptDocument : PclDocument
         DeclaredPoints = declaredPoints;
         Span = span;
         Srs = srs;
+        CoordinateSystem = srs;
         _schema = schema;
         _nodes = nodes;
 
