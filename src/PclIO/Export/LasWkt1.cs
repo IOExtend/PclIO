@@ -8,6 +8,7 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
 {
     private ReadOnlySpan<char> _rest = text;
     private const int MaxDepth = 32;
+    private enum AxisRole { Any, Horizontal, Vertical }
 
     public static bool IsCoordinateSystem(ReadOnlySpan<char> text)
     {
@@ -27,33 +28,34 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         }
     }
 
-    private bool Crs(int depth, bool horizontal = false)
+    private bool Crs(int depth, AxisRole role = AxisRole.Any)
     {
         if (depth == MaxDepth) return false;
         string kind = Word();
-        if (horizontal && kind is not ("GEOGCS" or "PROJCS" or "LOCAL_CS")) return false;
+        if (role == AxisRole.Horizontal && kind is not ("GEOGCS" or "PROJCS" or "LOCAL_CS")) return false;
         if (!Open(out char end) || !Quoted()) return false;
         bool valid = kind switch
         {
-            "GEOGCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT") && Axes(2, 2) && Authority(),
+            "GEOGCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT") && Axes(2, 2, role) && Authority(),
             "PROJCS" => Comma() && CrsNamed("GEOGCS", depth) && Child("PROJECTION") && Parameters()
-                && Child("UNIT") && Axes(2, 2) && Authority(),
+                && Child("UNIT") && Axes(2, 2, role) && Authority(),
             "GEOCCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT") && Axes(3, 3) && Authority(),
-            "VERT_CS" => Child("VERT_DATUM") && Child("UNIT") && Axes(1, 1) && Authority(),
-            "LOCAL_CS" => Child("LOCAL_DATUM") && Child("UNIT") && Child("AXIS")
-                && (horizontal ? Child("AXIS") : Axes(0, int.MaxValue)) && Authority(),
+            "VERT_CS" => Child("VERT_DATUM") && Child("UNIT") && Axes(1, 1, role) && Authority(),
+            "LOCAL_CS" => Child("LOCAL_DATUM") && Child("UNIT") && Child("AXIS", role)
+                && (role == AxisRole.Horizontal ? Child("AXIS", role) : Axes(0, int.MaxValue)) && Authority(),
             // LAS XYZ fits a two-axis horizontal CRS followed by a one-axis vertical CRS.
-            "COMPD_CS" => Comma() && Crs(depth + 1, horizontal: true) && Comma() && CrsNamed("VERT_CS", depth) && Authority(),
+            "COMPD_CS" => Comma() && Crs(depth + 1, AxisRole.Horizontal) && Comma()
+                && CrsNamed("VERT_CS", depth, AxisRole.Vertical) && Authority(),
             "FITTED_CS" => Comma() && Transform(depth + 1) && Comma() && Crs(depth + 1),
             _ => false,
         };
         return valid && Take(end);
     }
 
-    private bool CrsNamed(string kind, int depth)
+    private bool CrsNamed(string kind, int depth, AxisRole role = AxisRole.Any)
     {
         var lookahead = this;
-        return lookahead.Identifier().Equals(kind, StringComparison.OrdinalIgnoreCase) && Crs(depth + 1);
+        return lookahead.Identifier().Equals(kind, StringComparison.OrdinalIgnoreCase) && Crs(depth + 1, role);
     }
 
     private bool Transform(int depth)
@@ -82,7 +84,7 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         return Take(end);
     }
 
-    private bool Child(string kind)
+    private bool Child(string kind, AxisRole role = AxisRole.Any)
     {
         if (!Comma() || !Identifier().Equals(kind, StringComparison.OrdinalIgnoreCase) || !Open(out char end)) return false;
         if (kind == "TOWGS84")
@@ -107,7 +109,7 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
             "PRIMEM" or "VERT_DATUM" or "LOCAL_DATUM" => Comma() && Number(out _) && Authority(),
             "PARAMETER" => Comma() && Number(out _),
             "AUTHORITY" => Comma() && Quoted(),
-            "AXIS" => Comma() && Word() is "NORTH" or "SOUTH" or "EAST" or "WEST" or "UP" or "DOWN" or "OTHER",
+            "AXIS" => Comma() && AxisDirection(role),
             _ => false,
         };
         return valid && Take(end);
@@ -120,11 +122,19 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         return true;
     }
 
-    private bool Axes(int minWhenPresent, int max)
+    private bool AxisDirection(AxisRole role) => Word() switch
+    {
+        "NORTH" or "SOUTH" or "EAST" or "WEST" => role is AxisRole.Any or AxisRole.Horizontal,
+        "UP" or "DOWN" => role is AxisRole.Any or AxisRole.Vertical,
+        "OTHER" => role == AxisRole.Any,
+        _ => false,
+    };
+
+    private bool Axes(int minWhenPresent, int max, AxisRole role = AxisRole.Any)
     {
         int count = 0;
         while (HasChild("AXIS"))
-            if (++count > max || !Child("AXIS")) return false;
+            if (++count > max || !Child("AXIS", role)) return false;
         return count == 0 || count >= minWhenPresent;
     }
 

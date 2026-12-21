@@ -44,7 +44,8 @@ turning them into different classes. LAS 1.4 retains the full 0–255 code. It w
 system (`LASF_Projection`, record 2112) and sets the WKT bit in Global Encoding. Export checks the WKT1 structure
 and required fields, accepting either delimiter and writing square brackets for interoperability. It rejects missing or malformed WKT,
 WKT2 (including dynamic CRS), and nonstandard extensions. A compound CRS must combine a two-axis geographic, projected
-or local CRS with a one-axis vertical CRS, in that order. Export does not resolve authority codes or projection methods.
+or local CRS with a one-axis vertical CRS, in that order. Explicit horizontal axes must point north, south, east or west;
+an explicit vertical axis must point up or down. Export does not resolve authority codes or projection methods.
 Legacy classes 8 (Model Key-Point) and 12 (Overlap) from LAS-family point
 formats 0 to 5 are written as class 0 with the Key-Point and Overlap flags in formats 6 to 8.
 LAS 1.0 files use the full classification byte without flags, and their codes are not translated.
