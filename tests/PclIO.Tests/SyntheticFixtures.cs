@@ -966,7 +966,10 @@ internal static class SyntheticFixtures
         bool cyclicHierarchy = false,
         bool corruptVlrSize = false,
         bool truncateData = false,
-        bool nonFiniteCoordinates = false)
+        bool nonFiniteCoordinates = false,
+        PclClassificationFlags classificationFlags = PclClassificationFlags.None,
+        string? wkt = null,
+        bool wktInEvlr = false)
     {
         byte[] hdr = new byte[375];
         "LASF"u8.CopyTo(hdr);
@@ -975,9 +978,24 @@ internal static class SyntheticFixtures
         BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(94, 2), 375);
 
         ushort vlrDataLen = (ushort)(corruptVlrSize ? 100 : 160);
-        uint offsetToPoints = (uint)(375 + 54 + vlrDataLen);
+        byte[] crsRecord = [];
+        if (wkt != null)
+        {
+            var (userId, recordId, data) = LasWktVlr(wkt);
+            int recordHeaderSize = wktInEvlr ? 60 : 54;
+            crsRecord = new byte[recordHeaderSize + data.Length];
+            Encoding.ASCII.GetBytes(userId).CopyTo(crsRecord, 2);
+            BinaryPrimitives.WriteUInt16LittleEndian(crsRecord.AsSpan(18, 2), recordId);
+            if (wktInEvlr)
+                BinaryPrimitives.WriteUInt64LittleEndian(crsRecord.AsSpan(20, 8), (ulong)data.Length);
+            else
+                BinaryPrimitives.WriteUInt16LittleEndian(crsRecord.AsSpan(20, 2), checked((ushort)data.Length));
+            data.CopyTo(crsRecord, recordHeaderSize);
+            BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(6, 2), 0x10);
+        }
+        uint offsetToPoints = (uint)(375 + 54 + vlrDataLen + (wktInEvlr ? 0 : crsRecord.Length));
         BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(96, 4), offsetToPoints);
-        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(100, 4), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(100, 4), wkt != null && !wktInEvlr ? 2u : 1u);
         hdr[104] = (byte)(pointFormat | 0x80);
         ushort recordLen = (ushort)(pointFormat == 7 ? 36 : 26);
         BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(105, 2), recordLen);
@@ -1051,6 +1069,7 @@ internal static class SyntheticFixtures
         color ??= new PclColor(200, 100, 50);
         if (pointFormat == 7)
         {
+            pt0[15] = (byte)classificationFlags;
             pt0[16] = classification;
             BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(30, 2), (ushort)(color.Value.R * 257));
             BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(32, 2), (ushort)(color.Value.G * 257));
@@ -1069,7 +1088,15 @@ internal static class SyntheticFixtures
         if (!cyclicHierarchy)
             BinaryPrimitives.WriteInt32LittleEndian(hierPage.AsSpan(24, 4), chunk.Length);
 
-        byte[] full = [.. hdr, .. vlrHdr, .. vlrPayload, .. hierPage, .. chunk];
+        if (wkt != null && wktInEvlr)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(hdr.AsSpan(235, 8), offsetToPoints + (ulong)hierPage.Length + (ulong)chunk.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(243, 4), 1);
+        }
+
+        byte[] full = wktInEvlr
+            ? [.. hdr, .. vlrHdr, .. vlrPayload, .. hierPage, .. chunk, .. crsRecord]
+            : [.. hdr, .. vlrHdr, .. vlrPayload, .. crsRecord, .. hierPage, .. chunk];
         if (truncateData)
             return full[..(full.Length - 10)];
         return full;

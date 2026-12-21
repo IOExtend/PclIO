@@ -310,6 +310,38 @@ public sealed class ExportTests
         Assert.Equal(new PclVector3(4, 5, 6), points[1].Position);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cli_Las14_Preserves_Copc_Crs_Class_And_Flags(bool wktInEvlr)
+    {
+        using var dir = new TempDirectory();
+        const PclClassificationFlags Flags = PclClassificationFlags.Withheld | PclClassificationFlags.Overlap;
+        string input = dir.Write("input.copc.laz", SyntheticFixtures.CreateSyntheticCopc(pointFormat: 7,
+            classification: 34, classificationFlags: Flags, wkt: SampleWkt, wktInEvlr: wktInEvlr));
+        string output = dir.PathOf("output.las");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output], stdout, stderr));
+        Assert.Contains("Classification 34", stderr.ToString());
+        Assert.False(File.Exists(output));
+        stderr.GetStringBuilder().Clear();
+        int exitCode = Program.Run(["export", input, output, "--las14"], stdout, stderr);
+        Assert.True(exitCode == Program.ExitOk, stderr.ToString());
+
+        using var source = PclFile.Open(input);
+        Assert.Equal(SampleWkt, source.CoordinateSystem);
+        Assert.Equal(SampleWkt, source.Metadata["CoordinateSystem"]);
+        using var readback = PclFile.Open(output);
+        Assert.Equal(SampleWkt, readback.CoordinateSystem);
+        var point = Assert.Single(readback.ReadAllPoints());
+        Assert.Equal((byte)34, point.Classification);
+        Assert.Equal(Flags, point.ClassificationFlags);
+        Assert.Equal(new PclVector3(10, 20, 30), point.Position);
+        Assert.Equal(new PclColor(200, 100, 50), point.Color);
+    }
+
     [Fact]
     public void Cli_Las14_Fails_Explicitly_When_The_Source_Has_No_Wkt()
     {
