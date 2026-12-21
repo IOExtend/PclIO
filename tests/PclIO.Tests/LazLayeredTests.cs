@@ -463,6 +463,7 @@ public sealed class LazLayeredTests
             Assert.Equal(BinaryPrimitives.ReadInt32LittleEndian(r.AsSpan(8)) * 0.01, p.Position.Z, 9);
             Assert.Equal(BinaryPrimitives.ReadUInt16LittleEndian(r.AsSpan(12)) / 65535.0f, p.Intensity);
             Assert.Equal(r[16], p.Classification);
+            Assert.Equal((PclClassificationFlags)(r[15] & 0x0F), p.ClassificationFlags);
             if (pointFormat is 7 or 8 or 10)
             {
                 var expected = new PclColor(

@@ -44,6 +44,8 @@ turning them into different classes. LAS 1.4 retains the full 0–255 code. It w
 system as an OGC WKT record (`LASF_Projection`, record 2112) and sets the WKT bit in Global Encoding; export fails
 when the source provides no usable WKT. Legacy classes 8 (Model Key-Point) and 12 (Overlap) from LAS or LAZ point
 formats 0 to 5 are written as class 0 with the Key-Point and Overlap flags in formats 6 to 8.
+LAS, LAZ and COPC readers expose the per-point classification flags. LAS export preserves those flags and
+adds any flag from a translated legacy class. LAS 1.2 rejects the Overlap flag, which it cannot store.
 
 ### PTS export
 

@@ -99,7 +99,7 @@ public static class PclLasExporter
                 skippedPoints++;
                 continue;
             }
-            if (!is14) _ = LegacyClassification(pt.Classification);
+            if (!is14) _ = LegacyClassification(pt);
             if (!is14 && count >= uint.MaxValue)
                 throw new NotSupportedException("LAS 1.2 cannot hold more than 4294967295 points.");
             count++;
@@ -196,7 +196,7 @@ public static class PclLasExporter
             if (format == 2)
             {
                 rec[14] = 0x09; // return number 1 of 1
-                rec[15] = LegacyClassification(pt.Classification); // upper bits are flags in LAS 1.2
+                rec[15] = LegacyClassification(pt); // upper bits are flags in LAS 1.2
                 rec[16] = 0; // scan angle
                 rec[17] = 0; // user data
                 BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(18, 2), 0); // point source id
@@ -209,17 +209,17 @@ public static class PclLasExporter
             else
             {
                 byte classification = pt.Classification ?? 0;
-                byte classificationFlags = 0;
+                var classificationFlags = pt.ClassificationFlags;
                 if (legacyClassification && classification is 8 or 12)
                 {
                     // Formats 0 to 5 use the legacy classification table, where 8 is Model Key-Point and 12 is
                     // Overlap. Formats 6 to 10 reserve those codes and carry the meanings in the flags instead.
-                    classificationFlags = classification == 8 ? (byte)0x02 : (byte)0x08;
+                    classificationFlags |= classification == 8 ? PclClassificationFlags.KeyPoint : PclClassificationFlags.Overlap;
                     classification = 0;
                 }
 
                 rec[14] = 0x11; // return number 1 of 1
-                rec[15] = classificationFlags;
+                rec[15] = (byte)((byte)classificationFlags & 0x0F);
                 rec[16] = classification;
                 rec[17] = 0; // user data
                 BinaryPrimitives.WriteInt16LittleEndian(rec.Slice(18, 2), 0); // scan angle
@@ -254,12 +254,15 @@ public static class PclLasExporter
         return written;
     }
 
-    private static byte LegacyClassification(byte? classification)
+    private static byte LegacyClassification(PclPoint point)
     {
+        byte? classification = point.Classification;
         if (classification is > 31)
             throw new NotSupportedException($"Classification {classification} does not fit LAS 1.2 (0–31); use LAS 1.4 point format 6, 7 or 8.");
 
-        return classification ?? 0;
+        if ((point.ClassificationFlags & PclClassificationFlags.Overlap) != 0)
+            throw new NotSupportedException("The Overlap classification flag does not fit LAS 1.2; use LAS 1.4 point format 6, 7 or 8.");
+        return (byte)((classification ?? 0) | (((byte)point.ClassificationFlags & 0x07) << 5));
     }
 
     // LAS point formats 0 to 5 use the legacy classification table, whose codes 8 and 12 have separate meanings.

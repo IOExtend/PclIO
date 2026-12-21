@@ -17,6 +17,9 @@ public readonly record struct PclPoint(
     byte? Classification = null,
     ulong Index = 0)
 {
+    /// <summary>Classification flags from LAS-family sources; none when not supplied.</summary>
+    public PclClassificationFlags ClassificationFlags { get; init; }
+
     /// <summary>X coordinate of <see cref="Position"/>.</summary>
     public double X => Position.X;
 

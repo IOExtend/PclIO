@@ -132,7 +132,10 @@ public sealed class LazScan : PclScan
                         PclColor? color = hasColor ? new PclColor((byte)(rawR0 / 257), (byte)(rawG0 / 257), (byte)(rawB0 / 257)) : null;
 
                         var pt = new PclPoint(new PclVector3(x, y, z), Color: color, Intensity: intensity,
-                            Classification: classification, Index: (ulong)yielded);
+                            Classification: classification, Index: (ulong)yielded)
+                        {
+                            ClassificationFlags = (PclClassificationFlags)(rawClass0 >> 5),
+                        };
                         if (options.ApplyTransform)
                             pt = pt with { Position = Transform.TransformPoint(pt.Position) };
 
@@ -203,7 +206,10 @@ public sealed class LazScan : PclScan
                                 PclColor? color = hasColor ? new PclColor((byte)(pr / 257), (byte)(pg / 257), (byte)(pb / 257)) : null;
 
                                 var pt = new PclPoint(new PclVector3(x, y, z), Color: color, Intensity: intensity,
-                                    Classification: classification, Index: (ulong)yielded);
+                                    Classification: classification, Index: (ulong)yielded)
+                                {
+                                    ClassificationFlags = (PclClassificationFlags)(pClassification >> 5),
+                                };
                                 if (options.ApplyTransform)
                                     pt = pt with { Position = Transform.TransformPoint(pt.Position) };
 
@@ -284,7 +290,10 @@ public sealed class LazScan : PclScan
         }
 
         point = new PclPoint(new PclVector3(x, y, z), Color: color,
-            Intensity: Bytes.ReadUInt16LE(record.Slice(12, 2)) / 65535.0f, Classification: record[16]);
+            Intensity: Bytes.ReadUInt16LE(record.Slice(12, 2)) / 65535.0f, Classification: record[16])
+        {
+            ClassificationFlags = (PclClassificationFlags)(record[15] & 0x0F),
+        };
         return true;
     }
 }

@@ -325,8 +325,12 @@ public sealed class ExportTests
             new LasSamplePoint(4, 5, 6, 1.0f, new PclColor(40, 50, 60), 8),
             new LasSamplePoint(7, 8, 9, 1.0f, new PclColor(70, 80, 90), 12),
         };
-        string input = dir.Write("legacy.las", SyntheticFixtures.CreateSyntheticLas(legacyPoints,
-            versionMinor: 2, pointFormat: 2, vlrs: [SyntheticFixtures.LasWktVlr(SampleWkt)]));
+        byte[] inputBytes = SyntheticFixtures.CreateSyntheticLas(legacyPoints,
+            versionMinor: 2, pointFormat: 2, vlrs: [SyntheticFixtures.LasWktVlr(SampleWkt)]);
+        int inputStart = (int)BinaryPrimitives.ReadUInt32LittleEndian(inputBytes.AsSpan(96, 4));
+        inputBytes[inputStart + 26 + 15] |= 0x20; // synthetic key-point
+        inputBytes[inputStart + (2 * 26) + 15] |= 0x80; // withheld overlap
+        string input = dir.Write("legacy.las", inputBytes);
         string output12 = dir.PathOf("out12.las");
         string output14 = dir.PathOf("out14.las");
         using var stdout = new StringWriter();
@@ -337,7 +341,7 @@ public sealed class ExportTests
         Assert.Equal(2, legacy[25]);
         Assert.Equal(2, legacy[104]);
         int legacyStart = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(legacy.AsSpan(96, 4)));
-        Assert.Equal(new byte[] { 2, 8, 12 },
+        Assert.Equal(new byte[] { 2, 0x28, 0x8C },
             Enumerable.Range(0, 3).Select(i => legacy[legacyStart + (i * 26) + 15]).ToArray());
 
         Assert.Equal(Program.ExitOk, Program.Run(["export", input, output14, "--las14"], stdout, stderr));
@@ -348,10 +352,49 @@ public sealed class ExportTests
         int start = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(las14.AsSpan(96, 4)));
         Assert.Equal(Las14DataStart, start);
         // Legacy class 8 becomes Key-Point and 12 becomes Overlap; the reserved codes themselves are cleared.
-        Assert.Equal(new byte[] { 0x00, 0x02, 0x08 },
+        Assert.Equal(new byte[] { 0x00, 0x03, 0x0C },
             Enumerable.Range(0, 3).Select(i => las14[start + (i * 36) + 15]).ToArray());
         Assert.Equal(new byte[] { 2, 0, 0 },
             Enumerable.Range(0, 3).Select(i => las14[start + (i * 36) + 16]).ToArray());
+        using var doc = PclFile.Open(output14);
+        Assert.Equal(new[] { PclClassificationFlags.None, PclClassificationFlags.Synthetic | PclClassificationFlags.KeyPoint,
+            PclClassificationFlags.Withheld | PclClassificationFlags.Overlap }, doc.ReadAllPoints().Select(p => p.ClassificationFlags));
+    }
+
+    [Fact]
+    public void Cli_Las14_Preserves_Modern_Classification_Flags()
+    {
+        using var dir = new TempDirectory();
+        byte[] inputBytes = SyntheticFixtures.CreateSyntheticLas([new(1, 2, 3, Classification: 2), new(4, 5, 6)],
+            versionMinor: 4, pointFormat: 7, vlrs: [SyntheticFixtures.LasWktVlr(SampleWkt)],
+            globalEncoding: 0x10, legacyCountOverride: 0);
+        int start = (int)BinaryPrimitives.ReadUInt32LittleEndian(inputBytes.AsSpan(96, 4));
+        inputBytes[start + 15] = 0xF4; // withheld, with unrelated bits in the upper nibble
+        inputBytes[start + 36 + 15] = 0x0F; // all four classification flags
+        string input = dir.Write("modern.las", inputBytes);
+        string output = dir.PathOf("out14.las");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output, "--las14"], stdout, stderr));
+        byte[] result = File.ReadAllBytes(output);
+        int resultStart = (int)BinaryPrimitives.ReadUInt32LittleEndian(result.AsSpan(96, 4));
+        Assert.Equal(0x04, result[resultStart + 15]);
+        Assert.Equal(0x0F, result[resultStart + 36 + 15]);
+        using var doc = PclFile.Open(output);
+        var points = doc.ReadAllPoints().ToArray();
+        Assert.Equal(new byte?[] { 2, 0 }, points.Select(p => p.Classification));
+        Assert.Equal(PclClassificationFlags.Withheld, points[0].ClassificationFlags);
+        Assert.Equal((PclClassificationFlags)0x0F, points[1].ClassificationFlags);
+    }
+
+    [Fact]
+    public void Las12_Rejects_Overlap_Flag_Before_Writing()
+    {
+        using var doc = FakeDocument.Of(At(1, 2, 3) with { ClassificationFlags = PclClassificationFlags.Overlap });
+        using var output = new MemoryStream();
+        Assert.Contains("Overlap", Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output)).Message);
+        Assert.Equal(0, output.Length);
     }
 
     [Fact]

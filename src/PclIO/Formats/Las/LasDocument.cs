@@ -523,7 +523,10 @@ public sealed class LasScan : PclScan
                 }
 
                 var pt = new PclPoint(new PclVector3(x, y, z), Color: color, Intensity: intensity,
-                    Classification: classification, Index: (ulong)yielded);
+                    Classification: classification, Index: (ulong)yielded)
+                {
+                    ClassificationFlags = (PclClassificationFlags)(legacy ? record[15] >> 5 : record[15] & 0x0F),
+                };
 
                 if (options.ApplyTransform)
                     pt = pt with { Position = Transform.TransformPoint(pt.Position) };
