@@ -1,5 +1,8 @@
 using System.Buffers.Binary;
 using System.Text;
+using PclIO.Formats.Copc;
+using PclIO.Formats.Las;
+using PclIO.Formats.Laz;
 
 namespace PclIO.Export;
 
@@ -128,6 +131,7 @@ public static class PclLasExporter
             : lasOptions.WriteCoordinateSystem ? CoordinateSystemVlr(doc.CoordinateSystem) : [];
         uint vlrCount = vlrs.Length > 0 ? 1u : 0u;
         uint pointDataOffset = checked((uint)headerSize + (uint)vlrs.Length);
+        bool legacyClassification = UsesLegacyClassification(doc);
 
         byte[] header = new byte[headerSize];
         "LASF"u8.CopyTo(header.AsSpan(0, 4));
@@ -204,9 +208,19 @@ public static class PclLasExporter
             }
             else
             {
+                byte classification = pt.Classification ?? 0;
+                byte classificationFlags = 0;
+                if (legacyClassification && classification is 8 or 12)
+                {
+                    // Formats 0 to 5 use the legacy classification table, where 8 is Model Key-Point and 12 is
+                    // Overlap. Formats 6 to 10 reserve those codes and carry the meanings in the flags instead.
+                    classificationFlags = classification == 8 ? (byte)0x02 : (byte)0x08;
+                    classification = 0;
+                }
+
                 rec[14] = 0x11; // return number 1 of 1
-                rec[15] = 0; // classification flags
-                rec[16] = pt.Classification ?? 0;
+                rec[15] = classificationFlags;
+                rec[16] = classification;
                 rec[17] = 0; // user data
                 BinaryPrimitives.WriteInt16LittleEndian(rec.Slice(18, 2), 0); // scan angle
                 BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(20, 2), 0); // point source id
@@ -247,6 +261,15 @@ public static class PclLasExporter
 
         return classification ?? 0;
     }
+
+    // LAS point formats 0 to 5 use the legacy classification table, whose codes 8 and 12 have separate meanings.
+    private static bool UsesLegacyClassification(PclDocument doc) => doc switch
+    {
+        LasDocument { PointFormat: < 6 } => true,
+        LazDocument { PointFormat: < 6 } => true,
+        CopcDocument { PointFormat: < 6 } => true,
+        _ => false,
+    };
 
     // A WKT coordinate system record (LASF_Projection, record 2112) is mandatory for LAS 1.4 formats 6 to 10.
     private static byte[] WktVlr(string? coordinateSystem)

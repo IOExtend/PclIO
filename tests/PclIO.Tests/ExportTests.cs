@@ -316,6 +316,45 @@ public sealed class ExportTests
     }
 
     [Fact]
+    public void Cli_Las14_Translates_Legacy_Key_Point_And_Overlap_Classes_To_Flags()
+    {
+        using var dir = new TempDirectory();
+        var legacyPoints = new[]
+        {
+            new LasSamplePoint(1, 2, 3, 1.0f, new PclColor(10, 20, 30), 2),
+            new LasSamplePoint(4, 5, 6, 1.0f, new PclColor(40, 50, 60), 8),
+            new LasSamplePoint(7, 8, 9, 1.0f, new PclColor(70, 80, 90), 12),
+        };
+        string input = dir.Write("legacy.las", SyntheticFixtures.CreateSyntheticLas(legacyPoints,
+            versionMinor: 2, pointFormat: 2, vlrs: [SyntheticFixtures.LasWktVlr(SampleWkt)]));
+        string output12 = dir.PathOf("out12.las");
+        string output14 = dir.PathOf("out14.las");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output12], stdout, stderr));
+        byte[] legacy = File.ReadAllBytes(output12);
+        Assert.Equal(2, legacy[25]);
+        Assert.Equal(2, legacy[104]);
+        int legacyStart = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(legacy.AsSpan(96, 4)));
+        Assert.Equal(new byte[] { 2, 8, 12 },
+            Enumerable.Range(0, 3).Select(i => legacy[legacyStart + (i * 26) + 15]).ToArray());
+
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output14, "--las14"], stdout, stderr));
+        byte[] las14 = File.ReadAllBytes(output14);
+        Assert.Equal(4, las14[25]);
+        Assert.Equal(7, las14[104]);
+        Assert.Equal(0x10, BinaryPrimitives.ReadUInt16LittleEndian(las14.AsSpan(6, 2)));
+        int start = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(las14.AsSpan(96, 4)));
+        Assert.Equal(Las14DataStart, start);
+        // Legacy class 8 becomes Key-Point and 12 becomes Overlap; the reserved codes themselves are cleared.
+        Assert.Equal(new byte[] { 0x00, 0x02, 0x08 },
+            Enumerable.Range(0, 3).Select(i => las14[start + (i * 36) + 15]).ToArray());
+        Assert.Equal(new byte[] { 2, 0, 0 },
+            Enumerable.Range(0, 3).Select(i => las14[start + (i * 36) + 16]).ToArray());
+    }
+
+    [Fact]
     public void Las_Header_Describes_The_Records_That_Follow()
     {
         using var doc = FakeDocument.Of(Mixed);

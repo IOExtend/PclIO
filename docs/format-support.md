@@ -42,7 +42,8 @@ The CLI writes LAS 1.2 point format 2 by default. Use `--las14` to write LAS 1.4
 LAS 1.2 has a five-bit classification field; export rejects retained points with codes above 31 instead of
 turning them into different classes. LAS 1.4 retains the full 0–255 code. It writes the source's WKT coordinate
 system as an OGC WKT record (`LASF_Projection`, record 2112) and sets the WKT bit in Global Encoding; export fails
-when the source provides no usable WKT.
+when the source provides no usable WKT. Legacy classes 8 (Model Key-Point) and 12 (Overlap) from LAS or LAZ point
+formats 0 to 5 are written as class 0 with the Key-Point and Overlap flags in formats 6 to 8.
 
 ### PTS export
 
