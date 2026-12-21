@@ -58,7 +58,7 @@ public static class Program
           pclio info <file> [--json]
           pclio scans <file> [--json]
           pclio points <file> [--scan <id>] [--limit <n> | --sample <n> [--seed <n>]] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform] [--pts-signed-intensity]
-          pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--pcd-rgba] [--e57-byte-intensity] [--force]
+          pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--las14] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--pcd-rgba] [--e57-byte-intensity] [--force]
           pclio <input> [--json]               same as 'info'
           pclio <input> <output> [options]     same as 'export'
           pclio --help | -h
@@ -127,6 +127,7 @@ public static class Program
                             Filters: points and LAS/XYZ/PTS/PLY/PCD/E57 export
           --no-transform    Return coordinates as stored, without the scan transform
           --pts-signed-intensity  preserve source integers in -2048..2047 (PTS only)
+          --las14           export LAS 1.4 point format 7 instead of LAS 1.2
           --ply-ascii       export PLY as ASCII instead of binary little endian
           --pcd-ascii       export PCD as ASCII instead of binary little endian
           --pcd-double      export PCD XYZ and normals as float64 (default float32)
@@ -479,13 +480,16 @@ public static class Program
     private static int RunExport(string command, string[] args, TextWriter stdout, TextWriter stderr)
     {
         var parsed = Parse(command, args, ["--format", "--limit", "--step", "--bounds", "--class"],
-            ["--no-transform", "--force", "--pts-signed-intensity", "--ply-ascii", "--pcd-ascii", "--pcd-double", "--pcd-rgba", "--e57-byte-intensity"]);
+            ["--no-transform", "--force", "--pts-signed-intensity", "--las14", "--ply-ascii", "--pcd-ascii", "--pcd-double", "--pcd-rgba", "--e57-byte-intensity"]);
         ExpectPositionals(command, parsed, 2, "<input> <output>");
 
         string outputArg = parsed.Positionals[1];
         string format = ParseFormat(parsed, ExportFormats) ?? FormatFromExtension(outputArg);
         bool signedPtsIntensity = SignedPtsIntensity(parsed, format);
         var options = BuildOptions(parsed, defaultLimit: null);
+
+        if (parsed.Flags.Contains("--las14") && format != "las")
+            throw Usage("--las14 is only supported with --format las");
 
         if (parsed.Flags.Contains("--ply-ascii") && format != "ply")
             throw Usage("--ply-ascii is only supported with --format ply");
@@ -556,12 +560,11 @@ public static class Program
         {
             case "las":
                 label = "ASPRS LAS";
-                count = WriteThroughTempFile(output, stderr, force, fs =>
-                {
-                    long n = PclLasExporter.Export(doc, fs, options, out long s);
-                    skipped = s;
-                    return n;
-                });
+                var lasOptions = parsed.Flags.Contains("--las14")
+                    ? new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 }
+                    : null;
+                count = WriteThroughTempFile(output, stderr, force,
+                    fs => PclLasExporter.Export(doc, fs, options, lasOptions, out skipped));
                 break;
             case "ply":
                 label = "PLY";
