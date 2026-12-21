@@ -178,8 +178,8 @@ public sealed class NativeScanCodecTests
         var crop = new PclReadOptions { Bounds = new(first.Position, first.Position), MaxPoints = 1 };
 
         // Warm up both reads, then measure an unfiltered one-point read and a crop that its limit satisfies on
-        // the first return. Filtering clears the raw limit, so the crop must not build the 192 KiB of angle
-        // tables that the unfiltered short read does not build either.
+        // the first return. Filtering clears the raw limit, so the crop must not build the row table
+        // that the unfiltered short read does not build either.
         Assert.Equal(first.Position, scan.ReadPoints(crop).Single().Position);
         long before = GC.GetAllocatedBytesForCurrentThread();
         _ = scan.ReadPoints(control).Single();
@@ -189,6 +189,31 @@ public sealed class NativeScanCodecTests
         long croppedAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(first.Position, cropped.Position);
         Assert.InRange(croppedAllocated, 0, controlAllocated + 64 * 1024);
+    }
+
+    [Fact]
+    public void Faro_Dense_Delta_Grid_Partial_Read_Caches_Only_Current_Column()
+    {
+        const int rows = 4096, columns = 8192, threshold = rows + columns;
+        using var dir = new TempDirectory();
+        using var doc = FaroFlsDocument.Open(dir.Write("prefix.fls", FaroDenseDeltaFixture(rows, columns, -6.28)));
+        var scan = Assert.Single(doc.Scans);
+
+        static (PclPoint Point, long Bytes) Measure(IEnumerable<PclPoint> points, int count)
+        {
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            PclPoint last = points.Take(count).Last();
+            return (last, GC.GetAllocatedBytesForCurrentThread() - start);
+        }
+
+        var direct = scan.ReadPoints(new PclReadOptions { MaxPoints = threshold + 1 }).Last();
+        _ = Measure(scan.ReadPoints(), threshold);
+        _ = Measure(scan.ReadPoints(), threshold + 1);
+        long before = Measure(scan.ReadPoints(), threshold).Bytes;
+        var after = Measure(scan.ReadPoints(), threshold + 1);
+        Assert.Equal(direct, after.Point);
+        // The extra returned point can trigger the 64 KiB row table, not the 128 KiB azimuth table.
+        Assert.InRange(after.Bytes - before, 0, 96 * 1024);
     }
 
     [Fact]
