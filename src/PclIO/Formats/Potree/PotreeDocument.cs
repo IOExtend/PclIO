@@ -477,8 +477,8 @@ public sealed class PotreeDocument : PclDocument
                     throw FormatError.Corrupted("Potree 2.x node range or point count does not match octree.bin.");
                 if (count != 0)
                     nodes.Add(new PotreeNode(octreePath, offset, length, count));
-                if (kind == 0)
-                    slots += BitOperations.PopCount(children);
+                // Both point record types can reference children in this chunk.
+                slots += BitOperations.PopCount(children);
             }
             if (slots != 0)
                 throw FormatError.Corrupted("Potree 2.x hierarchy chunk is missing referenced child records.");

@@ -5949,11 +5949,13 @@ public sealed class FormatTests
         Assert.Contains(encoding, error.Message);
     }
 
-    [Fact]
-    public void Potree2x_Streams_Only_Referenced_Ranges_In_File_Order()
+    [Theory]
+    [InlineData((byte)0)]
+    [InlineData((byte)1)]
+    public void Potree2x_Streams_Only_Referenced_Ranges_In_File_Order(byte rootKind)
     {
         using var dir = new TempDirectory();
-        string manifest = WritePotree2xPagedFixture(dir);
+        string manifest = WritePotree2xPagedFixture(dir, rootKind: rootKind);
 
         using var doc = PotreeDocument.Open(manifest);
         var scan = Assert.Single(doc.Scans);
@@ -5982,6 +5984,7 @@ public sealed class FormatTests
     [InlineData((byte)0, (byte)0, 2)]
     [InlineData((byte)1, (byte)0, 2)]
     [InlineData((byte)0, (byte)1, 1)]
+    [InlineData((byte)1, (byte)1, 1)]
     [InlineData((byte)0, (byte)3, 2)]
     public void Potree2x_Rejects_Hierarchy_Child_Mask_Mismatch(byte rootKind, byte rootChildren, int recordCount)
     {
@@ -5993,7 +5996,9 @@ public sealed class FormatTests
                 WriteEntry(writer, 1, 0, 1, 12, 12);
         });
 
-        Assert.Throws<InvalidDataException>(() => PotreeDocument.Open(manifest));
+        var error = Assert.Throws<InvalidDataException>(() => PotreeDocument.Open(manifest));
+        Assert.Contains(rootChildren == 0 ? "unreachable node record" : "missing referenced child records",
+            error.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -6017,7 +6022,7 @@ public sealed class FormatTests
         Assert.Throws<InvalidDataException>(() => PotreeDocument.Open(manifest));
     }
 
-    private static string WritePotree2xPagedFixture(TempDirectory dir, long declaredPoints = 2)
+    private static string WritePotree2xPagedFixture(TempDirectory dir, long declaredPoints = 2, byte rootKind = 0)
     {
         var (metadata, bytes) = SyntheticFixtures.CreateSyntheticPotree2x(
             [new(10, 2, 3), new(20, 2, 3), new(30, 2, 3)], PclVector3.One, PclVector3.Zero,
@@ -6030,8 +6035,8 @@ public sealed class FormatTests
         File.WriteAllBytes(Path.Combine(dir.Root, "octree.bin"), bytes);
         using var hierarchy = new BinaryWriter(File.Create(Path.Combine(dir.Root, "hierarchy.bin")));
         // Root points are physically last, and the child entry points to a second page.
-        WriteEntry(hierarchy, 0, 1, 1, 24, 12);
-        WriteEntry(hierarchy, 2, 0, 1, 44, 22);
+        WriteEntry(hierarchy, rootKind, 1, 1, 24, 12);
+        WriteEntry(hierarchy, 2, 1, 1, 44, 22);
         WriteEntry(hierarchy, 1, 0, 1, 0, 12);
         return path;
 
