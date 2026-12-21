@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Read supported Brotli-compressed point nodes in Potree 2.x datasets.
+
 ### Changed
 
 - Format ASCII PLY vertices in a reusable buffer without per-point strings. Output bytes are unchanged.
