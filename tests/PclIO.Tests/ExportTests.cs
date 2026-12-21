@@ -448,6 +448,47 @@ public sealed class ExportTests
         }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void Laz_Classification_Byte_Depends_On_The_Header_Version(int versionMinor)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLazWithClasses(versionMinor, SampleWkt, [0x82, 0x82, 8, 12]);
+        using var doc = PclFile.Open(dir.Write("input.laz", bytes));
+        Assert.Equal(PclFileKind.Laz, doc.Kind);
+        byte?[] classes = versionMinor == 0 ? [130, 130, 8, 12] : [2, 2, 8, 12];
+        PclClassificationFlags firstFlags = versionMinor == 0 ? PclClassificationFlags.None : PclClassificationFlags.Withheld;
+        var points = doc.ReadAllPoints().ToArray();
+        Assert.Equal(classes, points.Select(p => p.Classification));
+        Assert.Equal(new[] { firstFlags, firstFlags, PclClassificationFlags.None, PclClassificationFlags.None },
+            points.Select(p => p.ClassificationFlags));
+
+        using var output12 = new MemoryStream();
+        if (versionMinor == 0)
+        {
+            var error = Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output12));
+            Assert.Contains("Classification 130", error.Message);
+            Assert.Equal(0, output12.Length);
+        }
+        else
+        {
+            Assert.Equal(4, PclLasExporter.Export(doc, output12));
+            using var readback12 = PclFile.Open(dir.Write("output12.las", output12.ToArray()));
+            Assert.Equal(points.Select(p => (p.Classification, p.ClassificationFlags)),
+                readback12.ReadAllPoints().Select(p => (p.Classification, p.ClassificationFlags)));
+        }
+
+        byte[] output14 = Las(doc, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 });
+        using var readback14 = PclFile.Open(dir.Write("output14.las", output14));
+        var exported = readback14.ReadAllPoints().ToArray();
+        Assert.Equal(versionMinor == 0 ? classes : [2, 2, 0, 0], exported.Select(p => p.Classification));
+        Assert.Equal(new[] { firstFlags, firstFlags,
+            versionMinor == 0 ? PclClassificationFlags.None : PclClassificationFlags.KeyPoint,
+            versionMinor == 0 ? PclClassificationFlags.None : PclClassificationFlags.Overlap },
+            exported.Select(p => p.ClassificationFlags));
+    }
+
     [Fact]
     public void Las14_Does_Not_Translate_Las10_Classes_Into_Flags()
     {

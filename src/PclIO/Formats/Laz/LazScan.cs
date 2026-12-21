@@ -30,6 +30,7 @@ public sealed class LazScan : PclScan
 
     private readonly long _pointDataOffset;
     private readonly int _pointFormat;
+    private readonly bool _fullClassificationByte;
     private readonly int _recordLength;
     private readonly PclVector3 _scale;
     private readonly PclVector3 _offset;
@@ -37,7 +38,7 @@ public sealed class LazScan : PclScan
     private readonly LaszipLayeredItems? _layered;
 
     internal LazScan(string id, string name, long pointCount, PclBounds bounds, string filePath,
-        long pointDataOffset, int pointFormat, int recordLength, PclVector3 scale, PclVector3 offset,
+        long pointDataOffset, int pointFormat, int versionMinor, int recordLength, PclVector3 scale, PclVector3 offset,
         LaszipChunk[] chunks, LaszipLayeredItems? layered = null)
     {
         Id = id;
@@ -47,6 +48,7 @@ public sealed class LazScan : PclScan
         FilePath = filePath;
         _pointDataOffset = pointDataOffset;
         _pointFormat = pointFormat;
+        _fullClassificationByte = versionMinor == 0; // LAS 1.0 has no classification flag bits.
         _recordLength = recordLength;
         _scale = scale;
         _offset = offset;
@@ -128,13 +130,13 @@ public sealed class LazScan : PclScan
                     if (double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z))
                     {
                         float intensity = rawInt0 / 65535.0f;
-                        byte classification = (byte)(rawClass0 & 0x1F);
+                        byte classification = _fullClassificationByte ? rawClass0 : (byte)(rawClass0 & 0x1F);
                         PclColor? color = hasColor ? new PclColor((byte)(rawR0 / 257), (byte)(rawG0 / 257), (byte)(rawB0 / 257)) : null;
 
                         var pt = new PclPoint(new PclVector3(x, y, z), Color: color, Intensity: intensity,
                             Classification: classification, Index: (ulong)yielded)
                         {
-                            ClassificationFlags = (PclClassificationFlags)(rawClass0 >> 5),
+                            ClassificationFlags = _fullClassificationByte ? PclClassificationFlags.None : (PclClassificationFlags)(rawClass0 >> 5),
                         };
                         if (options.ApplyTransform)
                             pt = pt with { Position = Transform.TransformPoint(pt.Position) };
@@ -202,13 +204,13 @@ public sealed class LazScan : PclScan
                             if (double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z))
                             {
                                 float intensity = pIntensity / 65535.0f;
-                                byte classification = (byte)(pClassification & 0x1F);
+                                byte classification = _fullClassificationByte ? pClassification : (byte)(pClassification & 0x1F);
                                 PclColor? color = hasColor ? new PclColor((byte)(pr / 257), (byte)(pg / 257), (byte)(pb / 257)) : null;
 
                                 var pt = new PclPoint(new PclVector3(x, y, z), Color: color, Intensity: intensity,
                                     Classification: classification, Index: (ulong)yielded)
                                 {
-                                    ClassificationFlags = (PclClassificationFlags)(pClassification >> 5),
+                                    ClassificationFlags = _fullClassificationByte ? PclClassificationFlags.None : (PclClassificationFlags)(pClassification >> 5),
                                 };
                                 if (options.ApplyTransform)
                                     pt = pt with { Position = Transform.TransformPoint(pt.Position) };

@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Security;
 using System.Text;
 using System.Text.Json;
+using PclIO.Formats.Laz;
 
 namespace PclIO.Tests;
 
@@ -864,6 +865,51 @@ internal static class SyntheticFixtures
     }
 
     // ---- LASzip compressed LAS (.laz) ---------------------------------------------------------------------------------
+
+    /// <summary>Builds a single format-0 LAZ chunk whose points differ only in the raw classification byte.</summary>
+    public static byte[] CreateSyntheticLazWithClasses(int versionMinor, string wkt, ReadOnlySpan<byte> classes)
+    {
+        var encoder = new LazArithmeticEncoder();
+        var changed = new LaszipDataModel(64);
+        var classifications = new LaszipDataModel?[256];
+        var x = new LazIntegerEncoder(encoder, 32);
+        var y = new LazIntegerEncoder(encoder, 32);
+        var z = new LazIntegerEncoder(encoder, 32);
+        byte previous = classes[0];
+        foreach (byte current in classes[1..])
+        {
+            encoder.EncodeSymbol(changed, current == previous ? 0 : 8);
+            if (current != previous)
+                encoder.EncodeSymbol(classifications[previous] ??= new(256), current);
+            x.Compress(0, 0);
+            y.Compress(0, 0);
+            z.Compress(0, 0);
+            previous = current;
+        }
+
+        byte[] seed = new byte[20];
+        seed[15] = classes[0];
+        byte[] chunk = [.. seed, .. encoder.Done()];
+        byte[] table = LazLayeredWriter.CompressChunkTable([(classes.Length, chunk.Length)], variable: false);
+
+        byte[] laszip = new byte[40];
+        BinaryPrimitives.WriteUInt16LittleEndian(laszip, 2); // pointwise chunked
+        laszip[4] = 2;
+        BinaryPrimitives.WriteUInt32LittleEndian(laszip.AsSpan(12), (uint)classes.Length);
+        BinaryPrimitives.WriteInt64LittleEndian(laszip.AsSpan(16), -1);
+        BinaryPrimitives.WriteInt64LittleEndian(laszip.AsSpan(24), -1);
+        BinaryPrimitives.WriteUInt16LittleEndian(laszip.AsSpan(32), 1); // one POINT10 item
+        BinaryPrimitives.WriteUInt16LittleEndian(laszip.AsSpan(34), 6);
+        BinaryPrimitives.WriteUInt16LittleEndian(laszip.AsSpan(36), 20);
+        BinaryPrimitives.WriteUInt16LittleEndian(laszip.AsSpan(38), 2);
+
+        byte[] header = CreateSyntheticLas([], versionMinor: versionMinor, pointFormat: 0,
+            vlrs: [("laszip encoded", 22204, laszip), LasWktVlr(wkt)], legacyCountOverride: (uint)classes.Length);
+        header[104] |= 0x80;
+        byte[] tableOffset = new byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(tableOffset, header.Length + 8L + chunk.Length);
+        return [.. header, .. tableOffset, .. chunk, .. table];
+    }
 
     /// <summary>Creates a minimal valid LASzip compressed LAZ file with 1 point.</summary>
     public static byte[] CreateSyntheticLaz(

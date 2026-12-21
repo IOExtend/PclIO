@@ -269,7 +269,7 @@ public static class PclLasExporter
     private static bool UsesLegacyClassification(PclDocument doc) => doc switch
     {
         LasDocument { PointFormat: < 6, Version: not "1.0" } => true,
-        LazDocument { PointFormat: < 6 } => true,
+        LazDocument { PointFormat: < 6, Version: not "1.0" } => true,
         CopcDocument { PointFormat: < 6 } => true,
         _ => false,
     };
