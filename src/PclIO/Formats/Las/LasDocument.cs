@@ -178,7 +178,8 @@ public sealed class LasDocument : PclDocument
 
         string name = Path.GetFileNameWithoutExtension(path);
         document._scans.Add(new LasScan("0", name, pointCount, bounds, path, pointDataOffset, pointDataEnd,
-            pointFormat, recordLength, new PclVector3(scaleX, scaleY, scaleZ), new PclVector3(offsetX, offsetY, offsetZ)));
+            pointFormat, recordLength, new PclVector3(scaleX, scaleY, scaleZ), new PclVector3(offsetX, offsetY, offsetZ),
+            isLas10: minor == 0));
         return document;
     }
 
@@ -429,11 +430,13 @@ public sealed class LasScan : PclScan
     private readonly long? _pointDataEnd;
     private readonly int _pointFormat;
     private readonly int _recordLength;
+    private readonly bool _isLas10;
     private readonly PclVector3 _scale;
     private readonly PclVector3 _offset;
 
     internal LasScan(string id, string name, long pointCount, PclBounds bounds, string filePath,
-        uint pointDataOffset, long? pointDataEnd, int pointFormat, int recordLength, PclVector3 scale, PclVector3 offset)
+        uint pointDataOffset, long? pointDataEnd, int pointFormat, int recordLength, PclVector3 scale, PclVector3 offset,
+        bool isLas10)
     {
         Id = id;
         Name = name;
@@ -444,6 +447,7 @@ public sealed class LasScan : PclScan
         _pointDataEnd = pointDataEnd;
         _pointFormat = pointFormat;
         _recordLength = recordLength;
+        _isLas10 = isLas10;
         _scale = scale;
         _offset = offset;
         HasColors = pointFormat is 2 or 3 or 5 or 7 or 8 or 10;
@@ -468,6 +472,8 @@ public sealed class LasScan : PclScan
         targetCount = Math.Min(targetCount, PointCount);
         int step = Math.Max(1, options.SubsampleStep);
         bool legacy = _pointFormat <= 5;
+        // LAS 1.0 uses all eight bits of the original classification byte for the code.
+        bool packedClassification = legacy && !_isLas10;
         bool colored = HasColors;
 
         using var fs = File.OpenRead(FilePath);
@@ -509,7 +515,7 @@ public sealed class LasScan : PclScan
 
                 float intensity = Bytes.ReadUInt16LE(record.Slice(12, 2)) / 65535.0f;
                 byte classification = legacy
-                    ? (byte)(record[15] & 0x1F)
+                    ? (packedClassification ? (byte)(record[15] & 0x1F) : record[15])
                     : record[16];
 
                 PclColor? color = null;
@@ -525,7 +531,7 @@ public sealed class LasScan : PclScan
                 var pt = new PclPoint(new PclVector3(x, y, z), Color: color, Intensity: intensity,
                     Classification: classification, Index: (ulong)yielded)
                 {
-                    ClassificationFlags = (PclClassificationFlags)(legacy ? record[15] >> 5 : record[15] & 0x0F),
+                    ClassificationFlags = (PclClassificationFlags)(packedClassification ? record[15] >> 5 : legacy ? 0 : record[15] & 0x0F),
                 };
 
                 if (options.ApplyTransform)

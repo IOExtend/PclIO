@@ -265,10 +265,10 @@ public static class PclLasExporter
         return (byte)((classification ?? 0) | (((byte)point.ClassificationFlags & 0x07) << 5));
     }
 
-    // LAS point formats 0 to 5 use the legacy classification table, whose codes 8 and 12 have separate meanings.
+    // After LAS 1.0, point formats 0 to 5 use the legacy meanings of codes 8 and 12.
     private static bool UsesLegacyClassification(PclDocument doc) => doc switch
     {
-        LasDocument { PointFormat: < 6 } => true,
+        LasDocument { PointFormat: < 6, Version: not "1.0" } => true,
         LazDocument { PointFormat: < 6 } => true,
         CopcDocument { PointFormat: < 6 } => true,
         _ => false,

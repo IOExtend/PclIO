@@ -46,6 +46,7 @@ and required fields, accepting either delimiter and writing square brackets for 
 WKT2 (including dynamic CRS), and nonstandard extensions. It does not resolve authority codes or projection methods.
 Legacy classes 8 (Model Key-Point) and 12 (Overlap) from LAS-family point
 formats 0 to 5 are written as class 0 with the Key-Point and Overlap flags in formats 6 to 8.
+LAS 1.0 files use the full classification byte without flags, and their codes are not translated.
 LAS, LAZ and COPC readers expose the per-point classification flags. LAS export preserves those flags and
 adds any flag from a translated legacy class. LAS 1.2 rejects the Overlap flag, which it cannot store.
 

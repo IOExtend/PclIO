@@ -379,6 +379,49 @@ public sealed class ExportTests
         Assert.Equal(Expected, readback.CoordinateSystem);
     }
 
+    [Theory]
+    [InlineData(0, 130, PclClassificationFlags.None)]
+    [InlineData(2, 2, PclClassificationFlags.Withheld)]
+    public void Las_Classification_Byte_Depends_On_The_Header_Version(
+        int versionMinor, byte classification, PclClassificationFlags flags)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas([new(1, 2, 3)], versionMinor: versionMinor, pointFormat: 0);
+        int start = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4));
+        bytes[start + 15] = 130;
+        using var doc = PclFile.Open(dir.Write("input.las", bytes));
+
+        var point = Assert.Single(doc.ReadAllPoints());
+        Assert.Equal(classification, point.Classification);
+        Assert.Equal(flags, point.ClassificationFlags);
+        using var output = new MemoryStream();
+        if (versionMinor == 0)
+        {
+            var error = Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output));
+            Assert.Contains("Classification 130", error.Message);
+            Assert.Equal(0, output.Length);
+        }
+        else
+        {
+            Assert.Equal(1, PclLasExporter.Export(doc, output));
+            Assert.Equal(130, output.ToArray()[LasHeaderSize + 15]);
+        }
+    }
+
+    [Fact]
+    public void Las14_Does_Not_Translate_Las10_Classes_Into_Flags()
+    {
+        using var dir = new TempDirectory();
+        using var doc = PclFile.Open(dir.Write("input.las", SyntheticFixtures.CreateSyntheticLas(
+            [new(1, 2, 3, Classification: 8), new(4, 5, 6, Classification: 12)],
+            versionMinor: 0, pointFormat: 0, vlrs: [SyntheticFixtures.LasWktVlr(SampleWkt)])));
+        byte[] result = Las(doc, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 });
+        using var readback = PclFile.Open(dir.Write("output.las", result));
+        var points = readback.ReadAllPoints().ToArray();
+        Assert.Equal(new byte?[] { 8, 12 }, points.Select(p => p.Classification));
+        Assert.All(points, p => Assert.Equal(PclClassificationFlags.None, p.ClassificationFlags));
+    }
+
     [Fact]
     public void Cli_Las14_Translates_Legacy_Key_Point_And_Overlap_Classes_To_Flags()
     {
