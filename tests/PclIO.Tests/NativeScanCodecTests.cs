@@ -142,6 +142,48 @@ public sealed class NativeScanCodecTests
             scan.ReadPoints(new PclReadOptions { SubsampleStep = 2 }));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void Faro_Dense_Delta_Grid_Preserves_Projection_And_Subsampling(int sweepSign)
+    {
+        const int rows = 24, columns = 40;
+        double sweep = 6.28 * sweepSign;
+        string parameters = FormattableString.Invariant($"""
+            NumRows = {rows}
+            NumCols = {columns}
+            RowStartAngle = -1.0
+            RowEndAngle = 1.0
+            ColEndAngle = {sweep}
+            StorageDistFact 32
+            """);
+
+        var builder = new Ole2Builder();
+        int scans = builder.AddStorage(0, "Scans");
+        int one = builder.AddStorage(scans, "1");
+        builder.AddStream(one, "Params", Encoding.ASCII.GetBytes(parameters));
+        byte[] halfGrid = new byte[rows * columns / 2];
+        for (int i = 0; i < halfGrid.Length; i += rows) halfGrid[i] = 32; // A +1 m return after each reset.
+        builder.AddStream(one, "Dist0", DeltaPlane("DataMode 26\nDistDataFormat 1\n", halfGrid, rows * columns));
+        builder.AddStream(one, "Dist1", DeltaPlane("DataMode 26\nDistDataFormat 1\n", halfGrid, rows * columns));
+
+        using var dir = new TempDirectory();
+        using var doc = FaroFlsDocument.Open(dir.Write("dense.fls", builder.Build()));
+        var scan = Assert.Single(doc.Scans);
+        var points = scan.ReadPoints().ToArray();
+        Assert.Equal(rows * columns, points.Length);
+        Assert.Equal(points.Take(128), scan.ReadPoints(new PclReadOptions { MaxPoints = 128 }));
+        Assert.Equal(points.Where((_, i) => i % 2 == 0).Select((point, i) => point with { Index = (ulong)i }),
+            scan.ReadPoints(new PclReadOptions { SubsampleStep = 2 }));
+
+        int last = points.Length - 1;
+        double elevation = -1 + 2.0 * (last % rows) / rows;
+        double azimuth = (double)(columns - 1) / columns * sweep;
+        Assert.Equal(Math.Cos(elevation) * Math.Sin(azimuth), points[last].Position.X, 12);
+        Assert.Equal(Math.Cos(elevation) * Math.Cos(azimuth), points[last].Position.Y, 12);
+        Assert.Equal(Math.Sin(elevation), points[last].Position.Z, 12);
+    }
+
     [Fact]
     public void Faro_Panorama_Projects_The_Colour_Grid_To_World_Directions()
     {
@@ -193,12 +235,12 @@ public sealed class NativeScanCodecTests
         return builder.Build();
     }
 
-    private static byte[] DeltaPlane(string header, byte[] payload)
+    private static byte[] DeltaPlane(string header, byte[] payload, int gridCells = 32)
     {
         using var storage = new MemoryStream();
         using (var gzip = new GZipStream(storage, CompressionLevel.Fastest, leaveOpen: true))
         {
-            gzip.Write(Encoding.ASCII.GetBytes($"\n{header}Scan2DataBase 32 {{ "));
+            gzip.Write(Encoding.ASCII.GetBytes($"\n{header}Scan2DataBase {gridCells} {{ "));
             gzip.Write(payload);
             gzip.Write("\n}"u8);
         }
