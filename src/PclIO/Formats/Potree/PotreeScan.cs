@@ -12,6 +12,7 @@ public sealed class PotreeScan : PclScan
 
     private readonly PotreeLayout _layout;
     private readonly IReadOnlyList<PotreeNode> _nodes;
+    private readonly string? _sharedNodeFile;
 
     /// <inheritdoc />
     public override string Id { get; }
@@ -40,7 +41,8 @@ public sealed class PotreeScan : PclScan
         long pointCount,
         PclBounds bounds,
         PotreeLayout layout,
-        IReadOnlyList<PotreeNode> nodes)
+        IReadOnlyList<PotreeNode> nodes,
+        string? sharedNodeFile = null)
     {
         Id = id;
         Name = name;
@@ -48,6 +50,7 @@ public sealed class PotreeScan : PclScan
         Bounds = bounds;
         _layout = layout;
         _nodes = nodes;
+        _sharedNodeFile = sharedNodeFile;
 
         _properties["Format"] = "Potree Octree Point Cloud";
         _properties["RecordSize"] = layout.RecordSize.ToString(CultureInfo.InvariantCulture);
@@ -81,12 +84,14 @@ public sealed class PotreeScan : PclScan
         long globalIndex = 0;
         long yielded = 0;
 
+        using var sharedFile = _sharedNodeFile is null ? null : File.OpenRead(_sharedNodeFile);
         foreach (var node in _nodes)
         {
             if (node.PointCount <= 0) continue;
-            if (!File.Exists(node.FilePath)) continue;
+            if (sharedFile is null && !File.Exists(node.FilePath)) continue;
 
-            using var fs = File.OpenRead(node.FilePath);
+            using var nodeFile = sharedFile is null ? File.OpenRead(node.FilePath) : null;
+            var fs = sharedFile ?? nodeFile!;
             fs.Position = node.ByteOffset;
 
             long pointsRemaining = node.PointCount;
