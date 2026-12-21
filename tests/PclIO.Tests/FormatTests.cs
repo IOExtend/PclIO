@@ -5994,7 +5994,7 @@ public sealed class FormatTests
         byte[] child = Pack(65537, 7);
         byte[] root = Pack(2, 8);
         if (truncateLast) Array.Resize(ref root, root.Length - 1);
-        File.WriteAllBytes(Path.Combine(dir.Root, "octree.bin"), [..child, ..root]);
+        File.WriteAllBytes(Path.Combine(dir.Root, "octree.bin"), [.. child, .. root]);
         using var hierarchy = new BinaryWriter(File.Create(Path.Combine(dir.Root, "hierarchy.bin")));
         Entry(0, 1, child.Length, root.Length);
         Entry(1, 0, 0, child.Length);
