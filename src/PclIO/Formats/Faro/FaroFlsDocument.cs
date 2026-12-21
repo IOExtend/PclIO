@@ -533,9 +533,18 @@ public sealed class FaroScan : PclScan
             long count = 0;
             long max = options.MaxPoints ?? long.MaxValue;
             if (max <= 0) yield break;
-            foreach (var sample in ReadDeltaSamples(storage, dist, fileLength, Math.Max(1, options.SubsampleStep), true))
+            int deltaStep = Math.Max(1, options.SubsampleStep);
+            // For dense grids, reuse the row and column trigonometry across the entire scan.
+            // Keep small reads allocation-free and cap the tables at 256 KiB in total.
+            int angles = _rows + _cols;
+            bool cacheAngles = angles <= 16_384 && Math.Min(max, cells / deltaStep) >= 4L * angles;
+            var rowAngles = cacheAngles ? BuildAngleTable(_rows, _rowStart, _rowEnd - _rowStart) : null;
+            var colAngles = cacheAngles ? BuildAngleTable(_cols, null, _colEnd) : null;
+            foreach (var sample in ReadDeltaSamples(storage, dist, fileLength, deltaStep, true))
             {
-                var position = Project(sample.Index, sample.Range);
+                var position = rowAngles is not null && colAngles is not null
+                    ? Project(sample.Index, sample.Range, rowAngles, colAngles)
+                    : Project(sample.Index, sample.Range);
                 if (options.ApplyTransform) position = Transform.TransformPoint(position);
                 yield return new PclPoint(position, Color: sample.Color, Intensity: sample.Intensity, Index: (ulong)count);
                 if (++count >= max) yield break;
@@ -739,6 +748,30 @@ public sealed class FaroScan : PclScan
 
             baseIdx += count;
         }
+    }
+
+    private static (double Sin, double Cos)[] BuildAngleTable(int count, double? start, double sweep)
+    {
+        var result = new (double Sin, double Cos)[count];
+        for (int i = 0; i < count; i++)
+        {
+            double offset = (double)i / count * sweep;
+            double angle = start is double origin ? origin + offset : offset;
+            result[i] = (Math.Sin(angle), Math.Cos(angle));
+        }
+
+        return result;
+    }
+
+    private PclVector3 Project(long index, double range,
+        (double Sin, double Cos)[] rowAngles, (double Sin, double Cos)[] colAngles)
+    {
+        var elevation = rowAngles[(int)(index % _rows)];
+        var azimuth = colAngles[(int)(index / _rows)];
+        return new PclVector3(
+            range * elevation.Cos * azimuth.Sin,
+            range * elevation.Cos * azimuth.Cos,
+            range * elevation.Sin);
     }
 
     // Samples are stored column by column, so the sample index maps to a row and a column of the grid.
