@@ -28,13 +28,29 @@ The placement column describes positions returned with `ApplyTransform = true` (
 | `Tiles3d` | .pnts, .glb, tileset.json, dataset folder | Yes | Optional | Optional | Optional | Optional (PNTS) | RTC centre, node and accumulated tile matrices | PNTS version 1 and glTF 2.0 binary POINTS primitives; not a triangle mesh reader. |
 | `Potree` | cloud.js, metadata.json, .hrc, .bin, dataset folder | Yes | Optional | Optional | Optional | Optional | Stored coordinate scale and offset (integer layout) | Supported Potree 1.x and 2.x attribute layouts. |
 | `Laz` | .laz | Yes | Optional | Yes | — | Yes | Header scale + offset | LAS versions 1.0–1.5; formats 0–3 (compressors 1 and 2) and 6–10 (layered compressor 3, item version 3). LAS 1.5 uses WKT from a VLR or EVLR for the CRS. Layered item version 4, formats 4 and 5, and waveform data are unsupported. |
-| `Copc` | .copc.laz, COPC .laz | Yes | Optional | Yes | — | Yes | Header scale + offset | LAS 1.4; formats 0–3 and 6–8 decompressed, every point of each octree node. |
-| `Ept` | ept.json, tiles in EPT dataset | Yes | Optional | Optional | Optional | Optional | Schema scale + offset | Binary tiles read in record batches; Zstandard tiles decoded as a whole. LASzip tiles read by the LAZ decoder (formats 0–3 and 6–10) and subject to its limits. |
+| `Copc` | .copc.laz, COPC .laz | Yes | Optional | Yes | — | Yes | Header scale + offset | LAS 1.4; formats 0–3 and 6–8 decompressed, every point of each octree node. The CRS comes from WKT in a VLR or EVLR, with a GeoTIFF EPSG code as a fallback. |
+| `Ept` | ept.json, tiles in EPT dataset | Yes | Optional | Optional | Optional | Optional | Schema scale + offset | Binary tiles read in record batches; Zstandard tiles decoded as a whole. LASzip tiles read by the LAZ decoder (formats 0–3 and 6–10) and subject to its limits. The manifest SRS, including `srs.wkt` when present, is exposed as the coordinate system. |
 | `LeicaPtg` | binary .ptg or ASCII scan index | Yes | Optional | Optional | — | — | Stored matrix (row-vector convention converted) | Header version 1 and known keys only; invalid grid cells skipped. |
 | `CcBin` | .bin (CCB2) | Yes | Optional | Optional | Optional | — | Matrix, global scale and shift | Supported point cloud entities and scalar intensity; packed normals in versions 41, 42 and 50. |
 
 For detailed layouts, channel encoding, warnings, configured size limits and reference-file requirements, see the [README](https://github.com/IOExtend/PclIO#supported-formats). The [private test fixture guide](test-fixtures.md) explains which file tests require local samples; the synthetic test suite does not require them.
 
+
+### LAS export
+
+The CLI writes LAS 1.2 point format 2 by default. Use `--las14` to write LAS 1.4 point format 7 (including RGB).
+LAS 1.2 has a five-bit classification field; export rejects retained points with codes above 31 instead of
+turning them into different classes. LAS 1.4 retains the full 0–255 code. It writes the source's OGC WKT1 coordinate
+system (`LASF_Projection`, record 2112) and sets the WKT bit in Global Encoding. Export checks the WKT1 structure
+and required fields, accepting either delimiter and writing square brackets for interoperability. It rejects missing or malformed WKT,
+WKT2 (including dynamic CRS), and nonstandard extensions. A compound CRS must combine a two-axis geographic, projected
+or local CRS with a one-axis vertical CRS, in that order. Explicit horizontal axes must point north, south, east or west;
+an explicit vertical axis must point up or down. Export does not resolve authority codes or projection methods.
+Legacy classes 8 (Model Key-Point) and 12 (Overlap) from LAS-family point
+formats 0 to 5 are written as class 0 with the Key-Point and Overlap flags in formats 6 to 8.
+LAS 1.0 files use the full classification byte without flags, and their codes are not translated.
+LAS, LAZ and COPC readers expose the per-point classification flags. LAS export preserves those flags and
+adds any flag from a translated legacy class. LAS 1.2 rejects the Overlap flag, which it cannot store.
 
 ### PTS export
 

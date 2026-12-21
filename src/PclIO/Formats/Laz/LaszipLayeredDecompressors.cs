@@ -26,8 +26,8 @@ internal enum LaszipLayers
     Wavepacket = 1 << 10,
     ExtraBytes = 1 << 11,
 
-    /// <summary>The layers the point readers use: positions, classification, intensity and colour.</summary>
-    Points = Z | Classification | Intensity | Rgb,
+    /// <summary>The layers the point readers use: positions, classification and flags, intensity and colour.</summary>
+    Points = Z | Classification | Flags | Intensity | Rgb,
 
     All = Z | Classification | Flags | Intensity | ScanAngle | UserData | PointSource | GpsTime | Rgb | Nir | Wavepacket | ExtraBytes,
 }

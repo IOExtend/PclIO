@@ -1,4 +1,5 @@
 using System.Globalization;
+using PclIO.Formats.Las;
 using PclIO.Formats.Laz;
 using PclIO.Internal;
 
@@ -192,12 +193,22 @@ public sealed class CopcDocument : PclDocument
             : new PclBounds(new PclVector3(minX, minY, minZ), new PclVector3(maxX, maxY, maxZ));
 
         // Read VLRs to find the COPC info VLR and optional coordinate system.
-        var (copcInfo, crs, laszipVlr) = ReadVlrs(fs, headerSize, pointDataOffset, vlrCount);
+        var (copcInfo, wkt, epsg, laszipVlr) = ReadVlrs(fs, headerSize, pointDataOffset, vlrCount);
         if (copcInfo == null)
             throw FormatError.Corrupted("COPC file is missing the required COPC info VLR (user 'copc', record 1).");
 
         if (copcInfo.HalfSize <= 0 || !double.IsFinite(copcInfo.HalfSize))
             throw FormatError.Corrupted($"Invalid COPC halfsize {copcInfo.HalfSize}; must be positive and finite.");
+
+        if (wkt == null)
+        {
+            List<LasDocument.Vlr> evlrs = [];
+            ulong evlrStart = Bytes.ReadUInt64LE(header.AsSpan(235, 8));
+            uint evlrCount = Bytes.ReadUInt32LE(header.AsSpan(243, 4));
+            LasDocument.ReadEvlrs(fs, pointDataOffset, evlrStart, evlrCount, evlrs);
+            wkt = LasDocument.FindWkt(evlrs);
+        }
+        string? crs = wkt ?? epsg;
 
         var octreeBounds = new PclBounds(
             new PclVector3(copcInfo.Center.X - copcInfo.HalfSize, copcInfo.Center.Y - copcInfo.HalfSize, copcInfo.Center.Z - copcInfo.HalfSize),
@@ -232,7 +243,11 @@ public sealed class CopcDocument : PclDocument
             pointCount,
             layered);
 
-        if (crs != null) doc._metadata["CoordinateSystem"] = crs;
+        if (crs != null)
+        {
+            doc.CoordinateSystem = crs;
+            doc._metadata["CoordinateSystem"] = crs;
+        }
         return doc;
     }
 
@@ -271,11 +286,13 @@ public sealed class CopcDocument : PclDocument
         return _primaryScan.ReadPointsFromNodes(matchingNodes, options);
     }
 
-    private static (CopcInfo? Info, string? Crs, byte[]? LaszipVlr) ReadVlrs(FileStream fs, int headerSize, uint pointDataOffset, uint vlrCount)
+    private static (CopcInfo? Info, string? Wkt, string? Epsg, byte[]? LaszipVlr) ReadVlrs(
+        FileStream fs, int headerSize, uint pointDataOffset, uint vlrCount)
     {
         CopcInfo? copcInfo = null;
         byte[]? laszipVlr = null;
-        string? crs = null;
+        string? wkt = null;
+        string? epsg = null;
         long position = headerSize;
         byte[] vlrHeader = new byte[54];
 
@@ -331,21 +348,21 @@ public sealed class CopcDocument : PclDocument
             {
                 byte[] wktBytes = new byte[dataLength];
                 if (dataLength > 0) fs.ReadExactly(wktBytes);
-                string wkt = System.Text.Encoding.UTF8.GetString(wktBytes).TrimEnd('\0', ' ', '\r', '\n');
-                if (wkt.Length > 0) crs = wkt;
+                string text = System.Text.Encoding.UTF8.GetString(wktBytes).TrimEnd('\0', ' ', '\r', '\n');
+                if (text.Length > 0) wkt = text;
             }
-            else if (userId.Equals("LASF_Projection", StringComparison.Ordinal) && recordId == 34735 && crs == null)
+            else if (userId.Equals("LASF_Projection", StringComparison.Ordinal) && recordId == 34735 && wkt == null && epsg == null)
             {
                 byte[] geoData = new byte[dataLength];
                 if (dataLength > 0) fs.ReadExactly(geoData);
-                if (TryReadEpsg(geoData, out ushort epsg))
-                    crs = $"EPSG:{epsg}";
+                if (TryReadEpsg(geoData, out ushort code))
+                    epsg = $"EPSG:{code}";
             }
 
             position += dataLength;
         }
 
-        return (copcInfo, crs, laszipVlr);
+        return (copcInfo, wkt, epsg, laszipVlr);
     }
 
     private static bool TryReadEpsg(byte[] data, out ushort code)

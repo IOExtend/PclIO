@@ -1,5 +1,8 @@
 using System.Buffers.Binary;
 using System.Text;
+using PclIO.Formats.Copc;
+using PclIO.Formats.Las;
+using PclIO.Formats.Laz;
 
 namespace PclIO.Export;
 
@@ -12,6 +15,9 @@ namespace PclIO.Export;
 /// (<see cref="PclDocument.ReadAllPoints"/> is re-enumerable): pass one computes count and bounds, pass two writes
 /// the records. Memory use does not depend on the number of points. The output stream does not need to be seekable.
 /// The export rejects scales and offsets that produce non-finite coordinates after quantization.
+/// LAS 1.2 rejects classification codes above 31 and the Overlap flag; use LAS 1.4 to preserve them.
+/// LAS 1.4 formats 6 to 8 require an OGC WKT1 coordinate system, written as a variable length record
+/// with the WKT global encoding bit set. Export rejects missing, malformed or unsupported CRS text, including WKT2.
 /// Points with non-finite coordinates are skipped. Intensity is clamped to 0..1 and stored as 16 bit;
 /// a point without intensity is written with full intensity, a point without colour is written white
 /// (the format has no "missing" value). Return number is always 1 of 1; normals are not exported.
@@ -26,7 +32,7 @@ public static class PclLasExporter
     /// <param name="output">Destination stream.</param>
     /// <param name="options">Read options (limit, subsampling, transform); null for defaults.</param>
     /// <returns>Number of point records written.</returns>
-    /// <exception cref="NotSupportedException">The point count or the coordinate extent does not fit the LAS limits.</exception>
+    /// <exception cref="NotSupportedException">The point count or the coordinate extent does not fit the LAS limits, or LAS 1.4 cannot obtain a WKT coordinate system.</exception>
     /// <exception cref="InvalidOperationException">The source returned different points in the two passes.</exception>
     public static long Export(PclDocument doc, Stream output, PclReadOptions? options = null) =>
         Export(doc, output, options, out _);
@@ -37,7 +43,7 @@ public static class PclLasExporter
     /// <param name="options">Read options (limit, subsampling, transform); null for defaults.</param>
     /// <param name="skippedPoints">Number of points skipped because a coordinate was NaN or infinite.</param>
     /// <returns>Number of point records written.</returns>
-    /// <exception cref="NotSupportedException">The point count or the coordinate extent does not fit the LAS limits.</exception>
+    /// <exception cref="NotSupportedException">The point count or the coordinate extent does not fit the LAS limits, or LAS 1.4 cannot obtain a WKT coordinate system.</exception>
     /// <exception cref="InvalidOperationException">The source returned different points in the two passes.</exception>
     public static long Export(PclDocument doc, Stream output, PclReadOptions? options, out long skippedPoints) =>
         Export(doc, output, options, null, out skippedPoints);
@@ -48,8 +54,8 @@ public static class PclLasExporter
     /// <param name="options">Read options (limit, subsampling, transform); null for defaults.</param>
     /// <param name="lasOptions">LAS version, point format, scale, offset and coordinate system; null for defaults.</param>
     /// <returns>Number of point records written.</returns>
-    /// <exception cref="NotSupportedException">The version and point format do not match, or the point count or the
-    /// coordinate extent does not fit the LAS limits.</exception>
+    /// <exception cref="NotSupportedException">The version and point format do not match, the point count or the
+    /// coordinate extent does not fit the LAS limits, or LAS 1.4 cannot obtain a WKT coordinate system.</exception>
     /// <exception cref="InvalidOperationException">The source returned different points in the two passes.</exception>
     public static long Export(PclDocument doc, Stream output, PclReadOptions? options, PclLasOptions? lasOptions) =>
         Export(doc, output, options, lasOptions, out _);
@@ -61,8 +67,8 @@ public static class PclLasExporter
     /// <param name="lasOptions">LAS version, point format, scale, offset and coordinate system; null for defaults.</param>
     /// <param name="skippedPoints">Number of points skipped because a coordinate was NaN or infinite.</param>
     /// <returns>Number of point records written.</returns>
-    /// <exception cref="NotSupportedException">The version and point format do not match, or the point count or the
-    /// coordinate extent does not fit the LAS limits.</exception>
+    /// <exception cref="NotSupportedException">The version and point format do not match, the point count or the
+    /// coordinate extent does not fit the LAS limits, or LAS 1.4 cannot obtain a WKT coordinate system.</exception>
     /// <exception cref="InvalidOperationException">The source returned different points in the two passes.</exception>
     public static long Export(PclDocument doc, Stream output, PclReadOptions? options, PclLasOptions? lasOptions, out long skippedPoints)
     {
@@ -93,6 +99,7 @@ public static class PclLasExporter
                 skippedPoints++;
                 continue;
             }
+            if (!is14) _ = LegacyClassification(pt);
             if (!is14 && count >= uint.MaxValue)
                 throw new NotSupportedException("LAS 1.2 cannot hold more than 4294967295 points.");
             count++;
@@ -117,18 +124,24 @@ public static class PclLasExporter
         if (!ExportValues.IsFinite(encodedBounds.Min) || !ExportValues.IsFinite(encodedBounds.Max))
             throw new NotSupportedException("The quantized LAS coordinates are not finite with the configured scale and offset.");
 
-        // The GeoTIFF record is the coordinate system carrier of LAS 1.2. LAS 1.4 point formats 6 and above require
-        // WKT, which the exporter does not produce, so a 1.4 file is written without a coordinate system record.
-        byte[] vlrs = (!is14 && lasOptions.WriteCoordinateSystem) ? CoordinateSystemVlr(doc.CoordinateSystem) : [];
+        // The GeoTIFF record is the coordinate system carrier of LAS 1.2. LAS 1.4 formats 6 to 8 require the source's
+        // WKT coordinate system, which is written as an OGC WKT record before any output is produced.
+        byte[] vlrs = is14
+            ? WktVlr(doc.CoordinateSystem)
+            : lasOptions.WriteCoordinateSystem ? CoordinateSystemVlr(doc.CoordinateSystem) : [];
+        uint vlrCount = vlrs.Length > 0 ? 1u : 0u;
         uint pointDataOffset = checked((uint)headerSize + (uint)vlrs.Length);
+        bool legacyClassification = UsesLegacyClassification(doc);
 
         byte[] header = new byte[headerSize];
         "LASF"u8.CopyTo(header.AsSpan(0, 4));
         header[24] = 1; // version 1.x
         header[25] = (byte)lasOptions.Version;
+        if (is14)
+            BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(6, 2), 0x10); // WKT coordinate system
         BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(94, 2), (ushort)headerSize);
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(96, 4), pointDataOffset); // offset to point data
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(100, 4), (uint)(vlrs.Length / VlrSize)); // variable length records
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(100, 4), vlrCount); // variable length records
         header[104] = (byte)format; // point data format
         BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(105, 2), (ushort)recordSize);
 
@@ -183,7 +196,7 @@ public static class PclLasExporter
             if (format == 2)
             {
                 rec[14] = 0x09; // return number 1 of 1
-                rec[15] = (byte)((pt.Classification ?? 0) & 0x1F); // upper bits are flags in LAS 1.2
+                rec[15] = LegacyClassification(pt); // upper bits are flags in LAS 1.2
                 rec[16] = 0; // scan angle
                 rec[17] = 0; // user data
                 BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(18, 2), 0); // point source id
@@ -195,9 +208,19 @@ public static class PclLasExporter
             }
             else
             {
+                byte classification = pt.Classification ?? 0;
+                var classificationFlags = pt.ClassificationFlags;
+                if (legacyClassification && classification is 8 or 12)
+                {
+                    // Formats 0 to 5 use the legacy classification table, where 8 is Model Key-Point and 12 is
+                    // Overlap. Formats 6 to 10 reserve those codes and carry the meanings in the flags instead.
+                    classificationFlags |= classification == 8 ? PclClassificationFlags.KeyPoint : PclClassificationFlags.Overlap;
+                    classification = 0;
+                }
+
                 rec[14] = 0x11; // return number 1 of 1
-                rec[15] = 0; // classification flags
-                rec[16] = pt.Classification ?? 0;
+                rec[15] = (byte)((byte)classificationFlags & 0x0F);
+                rec[16] = classification;
                 rec[17] = 0; // user data
                 BinaryPrimitives.WriteInt16LittleEndian(rec.Slice(18, 2), 0); // scan angle
                 BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(20, 2), 0); // point source id
@@ -229,6 +252,47 @@ public static class PclLasExporter
             throw new InvalidOperationException("The point source changed between the two export passes.");
 
         return written;
+    }
+
+    private static byte LegacyClassification(PclPoint point)
+    {
+        byte? classification = point.Classification;
+        if (classification is > 31)
+            throw new NotSupportedException($"Classification {classification} does not fit LAS 1.2 (0–31); use LAS 1.4 point format 6, 7 or 8.");
+
+        if ((point.ClassificationFlags & PclClassificationFlags.Overlap) != 0)
+            throw new NotSupportedException("The Overlap classification flag does not fit LAS 1.2; use LAS 1.4 point format 6, 7 or 8.");
+        return (byte)((classification ?? 0) | (((byte)point.ClassificationFlags & 0x07) << 5));
+    }
+
+    // After LAS 1.0, point formats 0 to 5 use the legacy meanings of codes 8 and 12.
+    private static bool UsesLegacyClassification(PclDocument doc) => doc switch
+    {
+        LasDocument { PointFormat: < 6, Version: not "1.0" } => true,
+        LazDocument { PointFormat: < 6, Version: not "1.0" } => true,
+        CopcDocument { PointFormat: < 6 } => true,
+        _ => false,
+    };
+
+    // A WKT coordinate system record (LASF_Projection, record 2112) is mandatory for LAS 1.4 formats 6 to 10.
+    private static byte[] WktVlr(string? coordinateSystem)
+    {
+        var wkt = coordinateSystem.AsSpan().Trim();
+        int dataLength = Encoding.UTF8.GetByteCount(wkt) + 1; // includes the trailing NUL
+        if (dataLength > ushort.MaxValue)
+            throw new NotSupportedException("The WKT coordinate system is too long for a LAS variable length record.");
+        if (!LasWkt1.IsCoordinateSystem(wkt))
+            throw new NotSupportedException("LAS 1.4 point formats 6 to 8 require a complete OGC WKT1 coordinate system; missing, malformed or unsupported CRS text (including WKT2) cannot be written.");
+
+        byte[] vlr = new byte[54 + dataLength];
+        Encoding.ASCII.GetBytes("LASF_Projection").CopyTo(vlr, 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(vlr.AsSpan(18, 2), 2112); // OGC WKT coordinate system
+        BinaryPrimitives.WriteUInt16LittleEndian(vlr.AsSpan(20, 2), (ushort)dataLength);
+        Encoding.ASCII.GetBytes("OGC Coordinate System WKT").CopyTo(vlr, 22);
+        var payload = vlr.AsSpan(54, dataLength - 1);
+        Encoding.UTF8.GetBytes(wkt, payload);
+        LasWkt1.UseSquareBrackets(payload);
+        return vlr;
     }
 
     private static int Quantize(double value, double offset, double scale)

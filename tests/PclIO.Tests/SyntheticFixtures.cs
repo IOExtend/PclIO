@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Security;
 using System.Text;
 using System.Text.Json;
+using PclIO.Formats.Laz;
 
 namespace PclIO.Tests;
 
@@ -865,6 +866,51 @@ internal static class SyntheticFixtures
 
     // ---- LASzip compressed LAS (.laz) ---------------------------------------------------------------------------------
 
+    /// <summary>Builds a single format-0 LAZ chunk whose points differ only in the raw classification byte.</summary>
+    public static byte[] CreateSyntheticLazWithClasses(int versionMinor, string wkt, ReadOnlySpan<byte> classes)
+    {
+        var encoder = new LazArithmeticEncoder();
+        var changed = new LaszipDataModel(64);
+        var classifications = new LaszipDataModel?[256];
+        var x = new LazIntegerEncoder(encoder, 32);
+        var y = new LazIntegerEncoder(encoder, 32);
+        var z = new LazIntegerEncoder(encoder, 32);
+        byte previous = classes[0];
+        foreach (byte current in classes[1..])
+        {
+            encoder.EncodeSymbol(changed, current == previous ? 0 : 8);
+            if (current != previous)
+                encoder.EncodeSymbol(classifications[previous] ??= new(256), current);
+            x.Compress(0, 0);
+            y.Compress(0, 0);
+            z.Compress(0, 0);
+            previous = current;
+        }
+
+        byte[] seed = new byte[20];
+        seed[15] = classes[0];
+        byte[] chunk = [.. seed, .. encoder.Done()];
+        byte[] table = LazLayeredWriter.CompressChunkTable([(classes.Length, chunk.Length)], variable: false);
+
+        byte[] laszip = new byte[40];
+        BinaryPrimitives.WriteUInt16LittleEndian(laszip, 2); // pointwise chunked
+        laszip[4] = 2;
+        BinaryPrimitives.WriteUInt32LittleEndian(laszip.AsSpan(12), (uint)classes.Length);
+        BinaryPrimitives.WriteInt64LittleEndian(laszip.AsSpan(16), -1);
+        BinaryPrimitives.WriteInt64LittleEndian(laszip.AsSpan(24), -1);
+        BinaryPrimitives.WriteUInt16LittleEndian(laszip.AsSpan(32), 1); // one POINT10 item
+        BinaryPrimitives.WriteUInt16LittleEndian(laszip.AsSpan(34), 6);
+        BinaryPrimitives.WriteUInt16LittleEndian(laszip.AsSpan(36), 20);
+        BinaryPrimitives.WriteUInt16LittleEndian(laszip.AsSpan(38), 2);
+
+        byte[] header = CreateSyntheticLas([], versionMinor: versionMinor, pointFormat: 0,
+            vlrs: [("laszip encoded", 22204, laszip), LasWktVlr(wkt)], legacyCountOverride: (uint)classes.Length);
+        header[104] |= 0x80;
+        byte[] tableOffset = new byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(tableOffset, header.Length + 8L + chunk.Length);
+        return [.. header, .. tableOffset, .. chunk, .. table];
+    }
+
     /// <summary>Creates a minimal valid LASzip compressed LAZ file with 1 point.</summary>
     public static byte[] CreateSyntheticLaz(
         double x = 10.0, double y = 20.0, double z = 30.0,
@@ -966,7 +1012,10 @@ internal static class SyntheticFixtures
         bool cyclicHierarchy = false,
         bool corruptVlrSize = false,
         bool truncateData = false,
-        bool nonFiniteCoordinates = false)
+        bool nonFiniteCoordinates = false,
+        PclClassificationFlags classificationFlags = PclClassificationFlags.None,
+        string? wkt = null,
+        bool wktInEvlr = false)
     {
         byte[] hdr = new byte[375];
         "LASF"u8.CopyTo(hdr);
@@ -975,9 +1024,24 @@ internal static class SyntheticFixtures
         BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(94, 2), 375);
 
         ushort vlrDataLen = (ushort)(corruptVlrSize ? 100 : 160);
-        uint offsetToPoints = (uint)(375 + 54 + vlrDataLen);
+        byte[] crsRecord = [];
+        if (wkt != null)
+        {
+            var (userId, recordId, data) = LasWktVlr(wkt);
+            int recordHeaderSize = wktInEvlr ? 60 : 54;
+            crsRecord = new byte[recordHeaderSize + data.Length];
+            Encoding.ASCII.GetBytes(userId).CopyTo(crsRecord, 2);
+            BinaryPrimitives.WriteUInt16LittleEndian(crsRecord.AsSpan(18, 2), recordId);
+            if (wktInEvlr)
+                BinaryPrimitives.WriteUInt64LittleEndian(crsRecord.AsSpan(20, 8), (ulong)data.Length);
+            else
+                BinaryPrimitives.WriteUInt16LittleEndian(crsRecord.AsSpan(20, 2), checked((ushort)data.Length));
+            data.CopyTo(crsRecord, recordHeaderSize);
+            BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(6, 2), 0x10);
+        }
+        uint offsetToPoints = (uint)(375 + 54 + vlrDataLen + (wktInEvlr ? 0 : crsRecord.Length));
         BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(96, 4), offsetToPoints);
-        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(100, 4), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(100, 4), wkt != null && !wktInEvlr ? 2u : 1u);
         hdr[104] = (byte)(pointFormat | 0x80);
         ushort recordLen = (ushort)(pointFormat == 7 ? 36 : 26);
         BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(105, 2), recordLen);
@@ -1051,6 +1115,7 @@ internal static class SyntheticFixtures
         color ??= new PclColor(200, 100, 50);
         if (pointFormat == 7)
         {
+            pt0[15] = (byte)classificationFlags;
             pt0[16] = classification;
             BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(30, 2), (ushort)(color.Value.R * 257));
             BinaryPrimitives.WriteUInt16LittleEndian(pt0.AsSpan(32, 2), (ushort)(color.Value.G * 257));
@@ -1069,7 +1134,15 @@ internal static class SyntheticFixtures
         if (!cyclicHierarchy)
             BinaryPrimitives.WriteInt32LittleEndian(hierPage.AsSpan(24, 4), chunk.Length);
 
-        byte[] full = [.. hdr, .. vlrHdr, .. vlrPayload, .. hierPage, .. chunk];
+        if (wkt != null && wktInEvlr)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(hdr.AsSpan(235, 8), offsetToPoints + (ulong)hierPage.Length + (ulong)chunk.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(243, 4), 1);
+        }
+
+        byte[] full = wktInEvlr
+            ? [.. hdr, .. vlrHdr, .. vlrPayload, .. hierPage, .. chunk, .. crsRecord]
+            : [.. hdr, .. vlrHdr, .. vlrPayload, .. crsRecord, .. hierPage, .. chunk];
         if (truncateData)
             return full[..(full.Length - 10)];
         return full;

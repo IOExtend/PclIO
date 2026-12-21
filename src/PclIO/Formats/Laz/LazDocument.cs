@@ -200,6 +200,7 @@ public sealed class LazDocument : PclDocument
             filePath: path,
             pointDataOffset: pointDataOffset,
             pointFormat: pointFormat,
+            versionMinor: minor,
             recordLength: recordLength,
             scale: new PclVector3(scaleX, scaleY, scaleZ),
             offset: new PclVector3(offsetX, offsetY, offsetZ),

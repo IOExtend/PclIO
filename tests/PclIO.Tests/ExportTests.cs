@@ -2,7 +2,9 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using PclIO.Export;
+using PclIO.CommandLine;
 using Xunit;
 
 namespace PclIO.Tests;
@@ -33,10 +35,36 @@ internal sealed class FakeDocument(Func<IEnumerable<PclPoint>> source, string fi
     }
 
     public static FakeDocument Of(params PclPoint[] points) => new(() => points, declaredCount: points.Length);
+
+    public static FakeDocument WithCoordinateSystem(string? coordinateSystem, params PclPoint[] points) =>
+        new(() => points, "sample.xyz", points.Length, coordinateSystem);
 }
 
 public sealed class ExportTests
 {
+    private const string GeographicWkt = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],"
+        + "PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
+    private const string ProjectedWktPrefix = "PROJCS[\"WGS 84 / UTM zone 32N\"," + GeographicWkt
+        + ",PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],"
+        + "PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1]";
+    private const string SampleWkt = ProjectedWktPrefix + "]";
+    private const string ProjectedXyWkt = ProjectedWktPrefix + ",AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH]]";
+    private const string VerticalWktPrefix = "VERT_CS[\"Gravity-related height\",VERT_DATUM[\"Geoid\",2005],UNIT[\"metre\",1]";
+    private const string VerticalWkt = VerticalWktPrefix + ",AXIS[\"Height\",UP]]";
+    private const string GeocentricWkt = "GEOCCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],"
+        + "PRIMEM[\"Greenwich\",0],UNIT[\"metre\",1]]";
+    private const string LocalXyWkt = "LOCAL_CS[\"Local XY\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],"
+        + "AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH]";
+    private const string IncompleteWkt = "PROJCS[\"WGS 84 / Synthetic\",GEOGCS[\"WGS 84\"]]";
+    private const string DynamicWkt2 = "GEOGCRS[\"ITRF2014\",DYNAMIC[FRAMEEPOCH[2010]],"
+        + "DATUM[\"International Terrestrial Reference Frame 2014\",ELLIPSOID[\"GRS 1980\",6378137,298.257222101,LENGTHUNIT[\"metre\",1]]],"
+        + "CS[ellipsoidal,2],AXIS[\"geodetic latitude (Lat)\",north,ORDER[1]],AXIS[\"geodetic longitude (Lon)\",east,ORDER[2]],"
+        + "ANGLEUNIT[\"degree\",0.0174532925199433]]";
+
+    private static int WktVlrSize => 54 + Encoding.UTF8.GetByteCount(SampleWkt) + 1;
+
+    private static int Las14DataStart => 375 + WktVlrSize;
+
     private static PclPoint At(double x, double y, double z, PclColor? color = null, float? intensity = null) =>
         new(new PclVector3(x, y, z), color, intensity);
 
@@ -224,6 +252,380 @@ public sealed class ExportTests
         return ms.ToArray();
     }
 
+    [Theory]
+    [InlineData(32)]
+    [InlineData(34)]
+    [InlineData(255)]
+    public void Las12_Rejects_Unrepresentable_Classification_Before_Writing(byte classification)
+    {
+        using var doc = FakeDocument.Of(At(1, 2, 3) with { Classification = 31 },
+            At(4, 5, 6) with { Classification = classification });
+        using var output = new MemoryStream();
+        var ex = Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output));
+        Assert.Contains("use LAS 1.4", ex.Message);
+        Assert.Equal(0, output.Length);
+    }
+
+    [Fact]
+    public void Las12_Preserves_Five_Bits_And_Ignores_A_Class_On_A_Skipped_Point()
+    {
+        using var doc = FakeDocument.Of(At(1, 2, 3) with { Classification = 31 },
+            At(double.NaN, 0, 0) with { Classification = 255 }, At(4, 5, 6));
+        using var output = new MemoryStream();
+        Assert.Equal(2, PclLasExporter.Export(doc, output, null, out long skipped));
+        Assert.Equal(1, skipped);
+        byte[] bytes = output.ToArray();
+        Assert.Equal(31, bytes[LasHeaderSize + 15]);
+        Assert.Equal(0, bytes[LasHeaderSize + LasRecordSize + 15]);
+    }
+
+    [Fact]
+    public void Cli_Las14_Preserves_Extended_Classes_Instead_Of_Truncating()
+    {
+        using var dir = new TempDirectory();
+        string input = Path.Combine(dir.Root, "input.las");
+        string output = Path.Combine(dir.Root, "output.las");
+        using (var source = new FakeDocument(() =>
+            [At(1, 2, 3, new PclColor(12, 34, 56)) with { Classification = 34 },
+             At(4, 5, 6) with { Classification = 255 }], "sample.xyz", 2, SampleWkt))
+        {
+            File.WriteAllBytes(input, Las(source, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 }));
+        }
+
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output], stdout, stderr));
+        Assert.Contains("Classification 34", stderr.ToString());
+        Assert.False(File.Exists(output));
+        Assert.Single(Directory.GetFiles(dir.Root));
+
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output, "--las14"], stdout, stderr));
+        byte[] bytes = File.ReadAllBytes(output);
+        Assert.Equal(4, bytes[25]);
+        Assert.Equal(7, bytes[104]);
+        Assert.Equal(0x10, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(6, 2)));
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(100, 4)));
+        Assert.Equal((uint)Las14DataStart, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4)));
+        Assert.Equal("LASF_Projection", Encoding.ASCII.GetString(bytes, 375 + 2, 15));
+        Assert.Equal(2112, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(375 + 18, 2)));
+        int wktBytes = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(375 + 20, 2));
+        Assert.Equal(Encoding.UTF8.GetByteCount(SampleWkt) + 1, wktBytes);
+        Assert.Equal(SampleWkt, Encoding.UTF8.GetString(bytes, 375 + 54, wktBytes - 1));
+        Assert.Equal(0, bytes[375 + 54 + wktBytes - 1]);
+        using var done = PclFile.Open(output);
+        var points = done.ReadAllPoints().ToArray();
+        Assert.Equal(new byte?[] { 34, 255 }, points.Select(p => p.Classification));
+        Assert.Equal(new PclColor(12, 34, 56), points[0].Color);
+        Assert.Equal(new PclVector3(4, 5, 6), points[1].Position);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cli_Las14_Preserves_Copc_Crs_Class_And_Flags(bool wktInEvlr)
+    {
+        using var dir = new TempDirectory();
+        const PclClassificationFlags Flags = PclClassificationFlags.Withheld | PclClassificationFlags.Overlap;
+        string input = dir.Write("input.copc.laz", SyntheticFixtures.CreateSyntheticCopc(pointFormat: 7,
+            classification: 34, classificationFlags: Flags, wkt: SampleWkt, wktInEvlr: wktInEvlr));
+        string output = dir.PathOf("output.las");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output], stdout, stderr));
+        Assert.Contains("Classification 34", stderr.ToString());
+        Assert.False(File.Exists(output));
+        stderr.GetStringBuilder().Clear();
+        int exitCode = Program.Run(["export", input, output, "--las14"], stdout, stderr);
+        Assert.True(exitCode == Program.ExitOk, stderr.ToString());
+
+        using var source = PclFile.Open(input);
+        Assert.Equal(SampleWkt, source.CoordinateSystem);
+        Assert.Equal(SampleWkt, source.Metadata["CoordinateSystem"]);
+        using var readback = PclFile.Open(output);
+        Assert.Equal(SampleWkt, readback.CoordinateSystem);
+        var point = Assert.Single(readback.ReadAllPoints());
+        Assert.Equal((byte)34, point.Classification);
+        Assert.Equal(Flags, point.ClassificationFlags);
+        Assert.Equal(new PclVector3(10, 20, 30), point.Position);
+        Assert.Equal(new PclColor(200, 100, 50), point.Color);
+    }
+
+    [Fact]
+    public void Cli_Las14_Preserves_Ept_Manifest_Wkt_And_Class()
+    {
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, extension) = SyntheticFixtures.CreateSyntheticEpt(
+            [new(10, 20, 30, new PclColor(200, 100, 50), Classification: 34)]);
+        var json = JsonNode.Parse(manifest)!.AsObject();
+        json["srs"] = new JsonObject { ["wkt"] = SampleWkt, ["horizontal"] = "32632" };
+        string input = dir.WriteText("ept.json", json.ToJsonString());
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{extension}", data);
+        string output = dir.PathOf("output.las");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output], stdout, stderr));
+        Assert.Contains("Classification 34", stderr.ToString());
+        Assert.False(File.Exists(output));
+        stderr.GetStringBuilder().Clear();
+        int exitCode = Program.Run(["export", input, output, "--las14"], stdout, stderr);
+        Assert.True(exitCode == Program.ExitOk, stderr.ToString());
+
+        using var source = PclFile.Open(input);
+        Assert.Equal(SampleWkt, source.CoordinateSystem);
+        using var readback = PclFile.Open(output);
+        Assert.Equal(SampleWkt, readback.CoordinateSystem);
+        var point = Assert.Single(readback.ReadAllPoints());
+        Assert.Equal((byte)34, point.Classification);
+        Assert.Equal(new PclVector3(10, 20, 30), point.Position);
+        Assert.Equal(new PclColor(200, 100, 50), point.Color);
+    }
+
+    [Fact]
+    public void Cli_Las14_Fails_Explicitly_When_The_Source_Has_No_Wkt()
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("plain.las", SyntheticFixtures.CreateSyntheticLas([new LasSamplePoint(1, 2, 3)]));
+        string output = dir.PathOf("out.las");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output, "--las14"], stdout, stderr));
+        Assert.Contains("WKT", stderr.ToString());
+        Assert.False(File.Exists(output));
+    }
+
+    [Theory]
+    [InlineData(4, IncompleteWkt)]
+    [InlineData(5, DynamicWkt2)]
+    [InlineData(4, "COMPD_CS[\"Two horizontal CRSs\"," + SampleWkt + "," + GeographicWkt + "]")]
+    [InlineData(4, "COMPD_CS[\"Geocentric plus height\"," + GeocentricWkt + "," + VerticalWkt + "]")]
+    [InlineData(4, "COMPD_CS[\"Local XYZ plus height\"," + LocalXyWkt + ",AXIS[\"Up\",UP]]," + VerticalWkt + "]")]
+    [InlineData(4, "COMPD_CS[\"Projected axis points up\"," + ProjectedWktPrefix
+        + ",AXIS[\"Easting\",EAST],AXIS[\"Height\",UP]]," + VerticalWkt + "]")]
+    [InlineData(4, "COMPD_CS[\"Vertical axis points east\"," + ProjectedXyWkt + ","
+        + VerticalWktPrefix + ",AXIS[\"Height\",EAST]]]")]
+    public void Cli_Las14_Rejects_Unwritable_Crs_Without_Replacing_Destination(int sourceVersion, string wkt)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("input.las", SyntheticFixtures.CreateSyntheticLas([new(1, 2, 3)],
+            versionMinor: sourceVersion, pointFormat: 7, vlrs: [SyntheticFixtures.LasWktVlr(wkt)],
+            globalEncoding: 0x10, legacyCountOverride: 0));
+        byte[] original = [1, 2, 3];
+        string output = dir.Write("output.las", original);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        using var doc = PclFile.Open(input);
+        Assert.Equal(wkt, doc.CoordinateSystem);
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output, "--las14", "--force"], stdout, stderr));
+        Assert.Contains("WKT", stderr.ToString());
+        Assert.Equal(original, File.ReadAllBytes(output));
+        Assert.Equal(2, Directory.GetFiles(dir.Root).Length);
+    }
+
+    [Theory]
+    [InlineData(4, SampleWkt)]
+    [InlineData(5, SampleWkt)]
+    [InlineData(4, GeographicWkt)]
+    [InlineData(5, "COMPD_CS[\"UTM and height\"," + SampleWkt + "," + VerticalWkt + "]")]
+    [InlineData(4, "COMPD_CS[\"UTM and height with explicit axes\"," + ProjectedXyWkt + "," + VerticalWkt + "]")]
+    [InlineData(4, "COMPD_CS[\"Local XY and height\"," + LocalXyWkt + "]," + VerticalWkt + "]")]
+    public void Las14_Writes_Complete_Wkt1_With_Parentheses(int sourceVersion, string bracketedWkt)
+    {
+        using var dir = new TempDirectory();
+        string wkt = bracketedWkt.Replace('[', '(').Replace(']', ')');
+        using var doc = PclFile.Open(dir.Write("input.las", SyntheticFixtures.CreateSyntheticLas([new(1, 2, 3)],
+            versionMinor: sourceVersion, pointFormat: 7, vlrs: [SyntheticFixtures.LasWktVlr(wkt)],
+            globalEncoding: 0x10, legacyCountOverride: 0)));
+
+        byte[] result = Las(doc, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 });
+        using var readback = PclFile.Open(dir.Write("output.las", result));
+        Assert.Equal(bracketedWkt, readback.CoordinateSystem);
+        Assert.Equal(new PclVector3(1, 2, 3), Assert.Single(readback.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void Las14_Preserves_Delimiters_Inside_Quoted_Wkt_Names()
+    {
+        const string Input = "VERT_CS(\"Elevation (local) [test]\",VERT_DATUM(\"a \"\"quoted\"\" datum\",2005),UNIT(\"metre\",1))";
+        const string Expected = "VERT_CS[\"Elevation (local) [test]\",VERT_DATUM[\"a \"\"quoted\"\" datum\",2005],UNIT[\"metre\",1]]";
+        using var dir = new TempDirectory();
+        using var doc = new FakeDocument(() => [], "sample.xyz", 0, Input);
+
+        byte[] result = Las(doc, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 });
+        using var readback = PclFile.Open(dir.Write("output.las", result));
+        Assert.Equal(Expected, readback.CoordinateSystem);
+    }
+
+    [Theory]
+    [InlineData(0, 130, PclClassificationFlags.None)]
+    [InlineData(2, 2, PclClassificationFlags.Withheld)]
+    public void Las_Classification_Byte_Depends_On_The_Header_Version(
+        int versionMinor, byte classification, PclClassificationFlags flags)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLas([new(1, 2, 3)], versionMinor: versionMinor, pointFormat: 0);
+        int start = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4));
+        bytes[start + 15] = 130;
+        using var doc = PclFile.Open(dir.Write("input.las", bytes));
+
+        var point = Assert.Single(doc.ReadAllPoints());
+        Assert.Equal(classification, point.Classification);
+        Assert.Equal(flags, point.ClassificationFlags);
+        using var output = new MemoryStream();
+        if (versionMinor == 0)
+        {
+            var error = Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output));
+            Assert.Contains("Classification 130", error.Message);
+            Assert.Equal(0, output.Length);
+        }
+        else
+        {
+            Assert.Equal(1, PclLasExporter.Export(doc, output));
+            Assert.Equal(130, output.ToArray()[LasHeaderSize + 15]);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void Laz_Classification_Byte_Depends_On_The_Header_Version(int versionMinor)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreateSyntheticLazWithClasses(versionMinor, SampleWkt, [0x82, 0x82, 8, 12]);
+        using var doc = PclFile.Open(dir.Write("input.laz", bytes));
+        Assert.Equal(PclFileKind.Laz, doc.Kind);
+        byte?[] classes = versionMinor == 0 ? [130, 130, 8, 12] : [2, 2, 8, 12];
+        PclClassificationFlags firstFlags = versionMinor == 0 ? PclClassificationFlags.None : PclClassificationFlags.Withheld;
+        var points = doc.ReadAllPoints().ToArray();
+        Assert.Equal(classes, points.Select(p => p.Classification));
+        Assert.Equal(new[] { firstFlags, firstFlags, PclClassificationFlags.None, PclClassificationFlags.None },
+            points.Select(p => p.ClassificationFlags));
+
+        using var output12 = new MemoryStream();
+        if (versionMinor == 0)
+        {
+            var error = Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output12));
+            Assert.Contains("Classification 130", error.Message);
+            Assert.Equal(0, output12.Length);
+        }
+        else
+        {
+            Assert.Equal(4, PclLasExporter.Export(doc, output12));
+            using var readback12 = PclFile.Open(dir.Write("output12.las", output12.ToArray()));
+            Assert.Equal(points.Select(p => (p.Classification, p.ClassificationFlags)),
+                readback12.ReadAllPoints().Select(p => (p.Classification, p.ClassificationFlags)));
+        }
+
+        byte[] output14 = Las(doc, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 });
+        using var readback14 = PclFile.Open(dir.Write("output14.las", output14));
+        var exported = readback14.ReadAllPoints().ToArray();
+        Assert.Equal(versionMinor == 0 ? classes : [2, 2, 0, 0], exported.Select(p => p.Classification));
+        Assert.Equal(new[] { firstFlags, firstFlags,
+            versionMinor == 0 ? PclClassificationFlags.None : PclClassificationFlags.KeyPoint,
+            versionMinor == 0 ? PclClassificationFlags.None : PclClassificationFlags.Overlap },
+            exported.Select(p => p.ClassificationFlags));
+    }
+
+    [Fact]
+    public void Las14_Does_Not_Translate_Las10_Classes_Into_Flags()
+    {
+        using var dir = new TempDirectory();
+        using var doc = PclFile.Open(dir.Write("input.las", SyntheticFixtures.CreateSyntheticLas(
+            [new(1, 2, 3, Classification: 8), new(4, 5, 6, Classification: 12)],
+            versionMinor: 0, pointFormat: 0, vlrs: [SyntheticFixtures.LasWktVlr(SampleWkt)])));
+        byte[] result = Las(doc, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 });
+        using var readback = PclFile.Open(dir.Write("output.las", result));
+        var points = readback.ReadAllPoints().ToArray();
+        Assert.Equal(new byte?[] { 8, 12 }, points.Select(p => p.Classification));
+        Assert.All(points, p => Assert.Equal(PclClassificationFlags.None, p.ClassificationFlags));
+    }
+
+    [Fact]
+    public void Cli_Las14_Translates_Legacy_Key_Point_And_Overlap_Classes_To_Flags()
+    {
+        using var dir = new TempDirectory();
+        var legacyPoints = new[]
+        {
+            new LasSamplePoint(1, 2, 3, 1.0f, new PclColor(10, 20, 30), 2),
+            new LasSamplePoint(4, 5, 6, 1.0f, new PclColor(40, 50, 60), 8),
+            new LasSamplePoint(7, 8, 9, 1.0f, new PclColor(70, 80, 90), 12),
+        };
+        byte[] inputBytes = SyntheticFixtures.CreateSyntheticLas(legacyPoints,
+            versionMinor: 2, pointFormat: 2, vlrs: [SyntheticFixtures.LasWktVlr(SampleWkt)]);
+        int inputStart = (int)BinaryPrimitives.ReadUInt32LittleEndian(inputBytes.AsSpan(96, 4));
+        inputBytes[inputStart + 26 + 15] |= 0x20; // synthetic key-point
+        inputBytes[inputStart + (2 * 26) + 15] |= 0x80; // withheld overlap
+        string input = dir.Write("legacy.las", inputBytes);
+        string output12 = dir.PathOf("out12.las");
+        string output14 = dir.PathOf("out14.las");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output12], stdout, stderr));
+        byte[] legacy = File.ReadAllBytes(output12);
+        Assert.Equal(2, legacy[25]);
+        Assert.Equal(2, legacy[104]);
+        int legacyStart = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(legacy.AsSpan(96, 4)));
+        Assert.Equal(new byte[] { 2, 0x28, 0x8C },
+            Enumerable.Range(0, 3).Select(i => legacy[legacyStart + (i * 26) + 15]).ToArray());
+
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output14, "--las14"], stdout, stderr));
+        byte[] las14 = File.ReadAllBytes(output14);
+        Assert.Equal(4, las14[25]);
+        Assert.Equal(7, las14[104]);
+        Assert.Equal(0x10, BinaryPrimitives.ReadUInt16LittleEndian(las14.AsSpan(6, 2)));
+        int start = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(las14.AsSpan(96, 4)));
+        Assert.Equal(Las14DataStart, start);
+        // Legacy class 8 becomes Key-Point and 12 becomes Overlap; the reserved codes themselves are cleared.
+        Assert.Equal(new byte[] { 0x00, 0x03, 0x0C },
+            Enumerable.Range(0, 3).Select(i => las14[start + (i * 36) + 15]).ToArray());
+        Assert.Equal(new byte[] { 2, 0, 0 },
+            Enumerable.Range(0, 3).Select(i => las14[start + (i * 36) + 16]).ToArray());
+        using var doc = PclFile.Open(output14);
+        Assert.Equal(new[] { PclClassificationFlags.None, PclClassificationFlags.Synthetic | PclClassificationFlags.KeyPoint,
+            PclClassificationFlags.Withheld | PclClassificationFlags.Overlap }, doc.ReadAllPoints().Select(p => p.ClassificationFlags));
+    }
+
+    [Fact]
+    public void Cli_Las14_Preserves_Modern_Classification_Flags()
+    {
+        using var dir = new TempDirectory();
+        byte[] inputBytes = SyntheticFixtures.CreateSyntheticLas([new(1, 2, 3, Classification: 2), new(4, 5, 6)],
+            versionMinor: 4, pointFormat: 7, vlrs: [SyntheticFixtures.LasWktVlr(SampleWkt)],
+            globalEncoding: 0x10, legacyCountOverride: 0);
+        int start = (int)BinaryPrimitives.ReadUInt32LittleEndian(inputBytes.AsSpan(96, 4));
+        inputBytes[start + 15] = 0xF4; // withheld, with unrelated bits in the upper nibble
+        inputBytes[start + 36 + 15] = 0x0F; // all four classification flags
+        string input = dir.Write("modern.las", inputBytes);
+        string output = dir.PathOf("out14.las");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output, "--las14"], stdout, stderr));
+        byte[] result = File.ReadAllBytes(output);
+        int resultStart = (int)BinaryPrimitives.ReadUInt32LittleEndian(result.AsSpan(96, 4));
+        Assert.Equal(0x04, result[resultStart + 15]);
+        Assert.Equal(0x0F, result[resultStart + 36 + 15]);
+        using var doc = PclFile.Open(output);
+        var points = doc.ReadAllPoints().ToArray();
+        Assert.Equal(new byte?[] { 2, 0 }, points.Select(p => p.Classification));
+        Assert.Equal(PclClassificationFlags.Withheld, points[0].ClassificationFlags);
+        Assert.Equal((PclClassificationFlags)0x0F, points[1].ClassificationFlags);
+    }
+
+    [Fact]
+    public void Las12_Rejects_Overlap_Flag_Before_Writing()
+    {
+        using var doc = FakeDocument.Of(At(1, 2, 3) with { ClassificationFlags = PclClassificationFlags.Overlap });
+        using var output = new MemoryStream();
+        Assert.Contains("Overlap", Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output)).Message);
+        Assert.Equal(0, output.Length);
+    }
+
     [Fact]
     public void Las_Header_Describes_The_Records_That_Follow()
     {
@@ -266,7 +668,7 @@ public sealed class ExportTests
     {
         PclPoint[] points = [At(-0.00149, 0.00251, -0.00151), At(0.00151, -0.00249, 0.00149)];
         int pass = 0;
-        using var doc = new FakeDocument(() => { pass++; return points; });
+        using var doc = new FakeDocument(() => { pass++; return points; }, "sample.xyz", points.Length, SampleWkt);
         using var ms = new NonSeekableOutput();
         Assert.Equal(2, PclLasExporter.Export(doc, ms, null,
             new PclLasOptions { Version = version, PointFormat = format, Offset = PclVector3.Zero }));
@@ -281,7 +683,7 @@ public sealed class ExportTests
     [InlineData(LasVersion.V14, 6)]
     public void Las_Accepts_Values_That_Round_To_Int32_Endpoints(LasVersion version, int format)
     {
-        using var doc = FakeDocument.Of(At(int.MinValue - 0.5, 0, 0), At(int.MaxValue + 0.25, 0, 0));
+        using var doc = FakeDocument.WithCoordinateSystem(SampleWkt, At(int.MinValue - 0.5, 0, 0), At(int.MaxValue + 0.25, 0, 0));
         var options = new PclLasOptions { Version = version, PointFormat = format, Scale = 1, Offset = PclVector3.Zero };
         AssertLasBounds(Las(doc, options), [int.MinValue, 0, 0], [int.MaxValue, 0, 0]);
     }
@@ -331,7 +733,7 @@ public sealed class ExportTests
     [InlineData(LasVersion.V14, 7)]
     public void Las_Empty_Cloud_Keeps_Zero_Bounds_With_Explicit_Offset(LasVersion version, int format)
     {
-        using var doc = FakeDocument.Of();
+        using var doc = FakeDocument.WithCoordinateSystem(SampleWkt);
         byte[] bytes = Las(doc, new PclLasOptions { Version = version, PointFormat = format, Offset = new PclVector3(0.0003, 1.0003, -2.0003) });
         for (int i = 0; i < 6; i++)
             Assert.Equal(0.0, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(179 + i * 8, 8)));
@@ -486,22 +888,24 @@ public sealed class ExportTests
             new PclPoint(new PclVector3(-4.5, 5.25, 6.125), null, 0.5f),
             new PclPoint(new PclVector3(7, 8, 9)),
         };
-        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length, "EPSG:3857");
+        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length, SampleWkt);
         var las = new PclLasOptions
         {
             Version = LasVersion.V14,
             PointFormat = 7,
             Scale = 0.01,
             Offset = new PclVector3(1, 2, 3),
-            WriteCoordinateSystem = true,
         };
         byte[] bytes = Las(doc, las);
 
         Assert.Equal(1, bytes[24]);
         Assert.Equal(4, bytes[25]);
+        Assert.Equal(0x10, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(6, 2)));
         Assert.Equal(375, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(94, 2)));
-        Assert.Equal(375u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4)));
-        Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(100, 4)));
+        Assert.Equal((uint)Las14DataStart, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4)));
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(100, 4)));
+        Assert.Equal("LASF_Projection", Encoding.ASCII.GetString(bytes, 375 + 2, 15));
+        Assert.Equal(2112, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(375 + 18, 2)));
         Assert.Equal(7, bytes[104]);
         Assert.Equal(36, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(105, 2)));
         // Format 7 keeps the legacy counts at zero; the extended counts carry the number.
@@ -517,19 +921,27 @@ public sealed class ExportTests
         Assert.Equal(7.0, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(179, 8)));
         Assert.Equal(-4.5, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(187, 8)));
 
-        Assert.Equal(375 + (3 * 36), bytes.Length);
+        Assert.Equal(Las14DataStart + (3 * 36), bytes.Length);
     }
 
-    [Fact]
-    public void Las14_Writes_No_Coordinate_System_Record_Even_When_Requested()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("EPSG:3857")]
+    [InlineData("PROJCS[\"unterminated\"")]
+    [InlineData(GeographicWkt + "]")]
+    [InlineData(GeographicWkt + "," + GeographicWkt)]
+    [InlineData("PROJCS[\"Wrong nested dialect\"," + DynamicWkt2 + ",PROJECTION[\"Transverse_Mercator\"],UNIT[\"metre\",1]]")]
+    [InlineData("PROJCS[\"Invalid units\"," + GeographicWkt + ",PROJECTION[\"Transverse_Mercator\"],UNIT[\"metre\",0]]")]
+    public void Las14_Rejects_A_Source_Without_A_Wkt_Coordinate_System_Before_Writing(string? coordinateSystem)
     {
-        // LAS 1.4 point formats 6 and above require WKT, which the exporter does not produce, so the record is
-        // skipped rather than written in the GeoTIFF form that only LAS 1.2 may carry.
-        using var doc = new FakeDocument(() => [], "sample.xyz", 0, "EPSG:3857");
-        byte[] bytes = Las(doc, new PclLasOptions { Version = LasVersion.V14, PointFormat = 6, WriteCoordinateSystem = true });
+        using var doc = new FakeDocument(() => [], "sample.xyz", 0, coordinateSystem);
+        using var output = new MemoryStream();
 
-        Assert.Equal(375, bytes.Length);
-        Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(100, 4)));
+        var error = Assert.Throws<NotSupportedException>(() =>
+            PclLasExporter.Export(doc, output, null, new PclLasOptions { Version = LasVersion.V14, PointFormat = 6 }));
+        Assert.Contains("WKT", error.Message);
+        Assert.Equal(0, output.Length);
     }
 
     [Fact]
@@ -588,12 +1000,12 @@ public sealed class ExportTests
             new PclPoint(new PclVector3(-4.5, 5.25, 6.125), null, 0.5f),
             new PclPoint(new PclVector3(7, 8, 9)),
         };
-        using var doc = new FakeDocument(() => points);
+        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length, SampleWkt);
         var las = new PclLasOptions { Version = LasVersion.V14, PointFormat = 7, Scale = 0.01, Offset = new PclVector3(1, 2, 3) };
         byte[] bytes = Las(doc, las);
 
         const int recordSize = 36;
-        const int dataStart = 375;
+        int dataStart = Las14DataStart;
         Assert.Equal(dataStart + (3 * recordSize), bytes.Length);
 
         // Raw stored integers, then the decoded values.
@@ -638,27 +1050,27 @@ public sealed class ExportTests
     public void Las14_Format_6_Has_No_Colour_And_Format_8_Has_Zero_Nir()
     {
         var points = new[] { new PclPoint(new PclVector3(1, 2, 3), new PclColor(10, 20, 30), 0.5f, null, 200) };
-        using var doc = new FakeDocument(() => points);
+        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length, SampleWkt);
 
         byte[] six = Las(doc, new PclLasOptions { Version = LasVersion.V14, PointFormat = 6 });
         byte[] eight = Las(doc, new PclLasOptions { Version = LasVersion.V14, PointFormat = 8 });
 
-        Assert.Equal(375 + 30, six.Length);
-        Assert.Equal(375 + 38, eight.Length);
+        Assert.Equal(Las14DataStart + 30, six.Length);
+        Assert.Equal(Las14DataStart + 38, eight.Length);
         Assert.Equal(30, BinaryPrimitives.ReadUInt16LittleEndian(six.AsSpan(105, 2)));
         Assert.Equal(38, BinaryPrimitives.ReadUInt16LittleEndian(eight.AsSpan(105, 2)));
 
         // A full classification byte, not the five bits of LAS 1.2.
-        Assert.Equal(200, six[375 + 16]);
-        Assert.Equal(200, eight[375 + 16]);
+        Assert.Equal(200, six[Las14DataStart + 16]);
+        Assert.Equal(200, eight[Las14DataStart + 16]);
 
         // Format 8 stores no near infrared from points.
-        Assert.Equal(0, BinaryPrimitives.ReadUInt16LittleEndian(eight.AsSpan(375 + 36, 2)));
+        Assert.Equal(0, BinaryPrimitives.ReadUInt16LittleEndian(eight.AsSpan(Las14DataStart + 36, 2)));
 
         // The colour of format 8 defaults to white without a colour.
-        using var plain = new FakeDocument(() => [new PclPoint(new PclVector3(1, 2, 3))]);
+        using var plain = FakeDocument.WithCoordinateSystem(SampleWkt, new PclPoint(new PclVector3(1, 2, 3)));
         byte[] white = Las(plain, new PclLasOptions { Version = LasVersion.V14, PointFormat = 8 });
-        Assert.Equal(65535, BinaryPrimitives.ReadUInt16LittleEndian(white.AsSpan(375 + 30, 2)));
+        Assert.Equal(65535, BinaryPrimitives.ReadUInt16LittleEndian(white.AsSpan(Las14DataStart + 30, 2)));
     }
 
     [Theory]
