@@ -36,6 +36,12 @@ The placement column describes positions returned with `ApplyTransform = true` (
 For detailed layouts, channel encoding, warnings, configured size limits and reference-file requirements, see the [README](https://github.com/IOExtend/PclIO#supported-formats). The [private test fixture guide](test-fixtures.md) explains which file tests require local samples; the synthetic test suite does not require them.
 
 
+### LAS export
+
+The CLI writes LAS 1.2 point format 2 by default. Use `--las14` to write LAS 1.4 point format 7 (including RGB).
+LAS 1.2 has a five-bit classification field; export rejects retained points with codes above 31 instead of
+turning them into different classes. LAS 1.4 retains the full 0–255 code. The LAS 1.4 writer does not emit CRS WKT.
+
 ### PTS export
 
 The default export maps intensity from [0, 1] to [0, 2047]. Use `--pts-signed-intensity` with PTS output to retain
