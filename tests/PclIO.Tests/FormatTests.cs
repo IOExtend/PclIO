@@ -5954,7 +5954,7 @@ public sealed class FormatTests
         using var dir = new TempDirectory();
         string manifest = WritePotreeBrotliFixture(dir, truncateLast: false);
         using var doc = PclFile.Open(manifest);
-        Assert.Equal(2, doc.TotalPoints);
+        Assert.Equal(2, doc.TotalPointCount);
         var scan = Assert.Single(doc.Scans);
         Assert.True(scan.HasColors);
         Assert.True(scan.HasIntensities);
