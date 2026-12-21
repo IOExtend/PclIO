@@ -535,23 +535,42 @@ public sealed class FaroScan : PclScan
             if (max <= 0) yield break;
             int deltaStep = Math.Max(1, options.SubsampleStep);
             // For dense grids, reuse the row and column trigonometry across the entire scan.
-            // Keep small reads allocation-free: the tables are built only after enough points have been
-            // projected directly to repay their cost, and are capped at 256 KiB in total.
+            // Keep small reads allocation-free: build the row table only after enough points have been
+            // projected directly. Stored indices increase, so only the current column is needed.
             int angles = _rows + _cols;
             bool cacheAngles = angles <= 16_384 && Math.Min(max, cells / deltaStep) >= 4L * angles;
             (double Sin, double Cos)[]? rowAngles = null;
-            (double Sin, double Cos)[]? colAngles = null;
+            long columnStart = 0, columnEnd = 0;
+            (double Sin, double Cos) azimuth = default;
             foreach (var sample in ReadDeltaSamples(storage, dist, fileLength, deltaStep, true))
             {
                 if (cacheAngles && rowAngles is null && count >= angles)
                 {
                     rowAngles = BuildAngleTable(_rows, _rowStart, _rowEnd - _rowStart);
-                    colAngles = BuildAngleTable(_cols, null, _colEnd);
                 }
 
-                var position = rowAngles is not null && colAngles is not null
-                    ? Project(sample.Index, sample.Range, rowAngles, colAngles)
-                    : Project(sample.Index, sample.Range);
+                PclVector3 position;
+                if (rowAngles is null)
+                {
+                    position = Project(sample.Index, sample.Range);
+                }
+                else
+                {
+                    if (sample.Index >= columnEnd)
+                    {
+                        long col = sample.Index / _rows;
+                        columnStart = col * _rows;
+                        columnEnd = columnStart + _rows;
+                        double angle = (double)col / _cols * _colEnd;
+                        azimuth = (Math.Sin(angle), Math.Cos(angle));
+                    }
+
+                    var elevation = rowAngles[(int)(sample.Index - columnStart)];
+                    position = new PclVector3(
+                        sample.Range * elevation.Cos * azimuth.Sin,
+                        sample.Range * elevation.Cos * azimuth.Cos,
+                        sample.Range * elevation.Sin);
+                }
                 if (options.ApplyTransform) position = Transform.TransformPoint(position);
                 yield return new PclPoint(position, Color: sample.Color, Intensity: sample.Intensity, Index: (ulong)count);
                 if (++count >= max) yield break;
@@ -757,28 +776,17 @@ public sealed class FaroScan : PclScan
         }
     }
 
-    private static (double Sin, double Cos)[] BuildAngleTable(int count, double? start, double sweep)
+    private static (double Sin, double Cos)[] BuildAngleTable(int count, double start, double sweep)
     {
         var result = new (double Sin, double Cos)[count];
         for (int i = 0; i < count; i++)
         {
             double offset = (double)i / count * sweep;
-            double angle = start is double origin ? origin + offset : offset;
+            double angle = start + offset;
             result[i] = (Math.Sin(angle), Math.Cos(angle));
         }
 
         return result;
-    }
-
-    private PclVector3 Project(long index, double range,
-        (double Sin, double Cos)[] rowAngles, (double Sin, double Cos)[] colAngles)
-    {
-        var elevation = rowAngles[(int)(index % _rows)];
-        var azimuth = colAngles[(int)(index / _rows)];
-        return new PclVector3(
-            range * elevation.Cos * azimuth.Sin,
-            range * elevation.Cos * azimuth.Cos,
-            range * elevation.Sin);
     }
 
     // Samples are stored column by column, so the sample index maps to a row and a column of the grid.
