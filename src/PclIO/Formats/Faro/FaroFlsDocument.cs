@@ -535,13 +535,20 @@ public sealed class FaroScan : PclScan
             if (max <= 0) yield break;
             int deltaStep = Math.Max(1, options.SubsampleStep);
             // For dense grids, reuse the row and column trigonometry across the entire scan.
-            // Keep small reads allocation-free and cap the tables at 256 KiB in total.
+            // Keep small reads allocation-free: the tables are built only after enough points have been
+            // projected directly to repay their cost, and are capped at 256 KiB in total.
             int angles = _rows + _cols;
             bool cacheAngles = angles <= 16_384 && Math.Min(max, cells / deltaStep) >= 4L * angles;
-            var rowAngles = cacheAngles ? BuildAngleTable(_rows, _rowStart, _rowEnd - _rowStart) : null;
-            var colAngles = cacheAngles ? BuildAngleTable(_cols, null, _colEnd) : null;
+            (double Sin, double Cos)[]? rowAngles = null;
+            (double Sin, double Cos)[]? colAngles = null;
             foreach (var sample in ReadDeltaSamples(storage, dist, fileLength, deltaStep, true))
             {
+                if (cacheAngles && rowAngles is null && count >= angles)
+                {
+                    rowAngles = BuildAngleTable(_rows, _rowStart, _rowEnd - _rowStart);
+                    colAngles = BuildAngleTable(_cols, null, _colEnd);
+                }
+
                 var position = rowAngles is not null && colAngles is not null
                     ? Project(sample.Index, sample.Range, rowAngles, colAngles)
                     : Project(sample.Index, sample.Range);
