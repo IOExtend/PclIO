@@ -2745,13 +2745,7 @@ internal static class SyntheticFixtures
             },
             ["attributes"] = attrs,
             ["scale"] = new double[] { scale.X, scale.Y, scale.Z },
-            ["offset"] = new double[] { offset.X, offset.Y, offset.Z },
-            ["hierarchy"] = new Dictionary<string, object>
-            {
-                ["firstChunkSize"] = 100,
-                ["stepSize"] = 4,
-                ["depth"] = 1
-            }
+            ["offset"] = new double[] { offset.X, offset.Y, offset.Z }
         };
 
         string metadataJson = JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true });

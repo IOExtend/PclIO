@@ -5895,8 +5895,11 @@ public sealed class FormatTests
         }
     }
 
-    [Fact]
-    public void Potree2x_Reads_Basic_Dataset()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("DEFAULT")]
+    [InlineData("UNCOMPRESSED")]
+    public void Potree2x_Reads_Basic_Dataset(string? encoding)
     {
         using var dir = new TempDirectory();
         var points = new PotreeSamplePoint[]
@@ -5908,6 +5911,8 @@ public sealed class FormatTests
         var scale = new PclVector3(0.01, 0.01, 0.01);
         var offset = new PclVector3(10.0, 20.0, 30.0);
         var (metaJson, octreeBin) = SyntheticFixtures.CreateSyntheticPotree2x(points, scale, offset);
+        if (encoding is not null)
+            metaJson = metaJson.Insert(1, $""" "encoding": "{encoding}", """);
 
         string metaPath = dir.WriteText("metadata.json", metaJson);
         File.WriteAllBytes(Path.Combine(dir.Root, "octree.bin"), octreeBin);
@@ -5927,6 +5932,84 @@ public sealed class FormatTests
         Assert.Equal((byte)1, pts[0].Classification);
         Assert.NotNull(pts[0].Normal);
         Assert.True(Math.Abs(pts[0].Normal!.Value.Z - 1.0) < 0.05);
+    }
+
+    [Theory]
+    [InlineData("BROTLI")]
+    [InlineData("FUTURE_ENCODING")]
+    public void Potree2x_Rejects_Unsupported_Encoding_Before_Reading_Raw_Points(string encoding)
+    {
+        using var dir = new TempDirectory();
+        var (metadata, bytes) = SyntheticFixtures.CreateSyntheticPotree2x(
+            [new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+        string path = dir.WriteText("metadata.json", metadata.Insert(1, $""" "encoding": "{encoding}", """));
+        File.WriteAllBytes(Path.Combine(dir.Root, "octree.bin"), bytes);
+
+        var error = Assert.Throws<NotSupportedException>(() => PotreeDocument.Open(path));
+        Assert.Contains(encoding, error.Message);
+    }
+
+    [Fact]
+    public void Potree2x_Streams_Only_Referenced_Ranges_In_File_Order()
+    {
+        using var dir = new TempDirectory();
+        string manifest = WritePotree2xPagedFixture(dir);
+
+        using var doc = PotreeDocument.Open(manifest);
+        var scan = Assert.Single(doc.Scans);
+        Assert.Equal(2, doc.TotalPoints);
+        Assert.Equal("2", scan.Properties["NodeCount"]);
+        Assert.Equal(new[] { 10.0, 30.0 }, scan.ReadPoints().Select(p => p.Position.X));
+        Assert.Equal(10.0, Assert.Single(scan.ReadPoints(new PclReadOptions { MaxPoints = 1 })).Position.X);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Potree2x_Rejects_Missing_Or_Truncated_Hierarchy(bool truncated)
+    {
+        using var dir = new TempDirectory();
+        string manifest = WritePotree2xPagedFixture(dir);
+        string path = Path.Combine(dir.Root, "hierarchy.bin");
+        if (truncated)
+        {
+            using var hierarchy = File.OpenWrite(path);
+            hierarchy.SetLength(hierarchy.Length - 1);
+        }
+        else
+        {
+            File.Delete(path);
+        }
+
+        Assert.Throws<InvalidDataException>(() => PotreeDocument.Open(manifest));
+    }
+
+    private static string WritePotree2xPagedFixture(TempDirectory dir)
+    {
+        var (metadata, bytes) = SyntheticFixtures.CreateSyntheticPotree2x(
+            [new(10, 2, 3), new(20, 2, 3), new(30, 2, 3)], PclVector3.One, PclVector3.Zero,
+            hasColors: false, hasNormals: false, hasIntensity: false, hasClassification: false);
+        var manifest = System.Text.Json.Nodes.JsonNode.Parse(metadata)!.AsObject();
+        manifest["points"] = 2;
+        manifest["encoding"] = "DEFAULT";
+        manifest["hierarchy"] = new System.Text.Json.Nodes.JsonObject { ["firstChunkSize"] = 44 };
+        string path = dir.WriteText("metadata.json", manifest.ToJsonString());
+        File.WriteAllBytes(Path.Combine(dir.Root, "octree.bin"), bytes);
+        using var hierarchy = new BinaryWriter(File.Create(Path.Combine(dir.Root, "hierarchy.bin")));
+        // Root points are physically last, and the child entry points to a second page.
+        WriteEntry(0, 1, 1, 24, 12);
+        WriteEntry(2, 0, 1, 44, 22);
+        WriteEntry(1, 0, 1, 0, 12);
+        return path;
+
+        void WriteEntry(byte kind, byte children, uint count, long offset, long length)
+        {
+            hierarchy.Write(kind);
+            hierarchy.Write(children);
+            hierarchy.Write(count);
+            hierarchy.Write(offset);
+            hierarchy.Write(length);
+        }
     }
 
     [Fact]
