@@ -27,10 +27,11 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         }
     }
 
-    private bool Crs(int depth)
+    private bool Crs(int depth, bool horizontal = false)
     {
         if (depth == MaxDepth) return false;
         string kind = Word();
+        if (horizontal && kind is not ("GEOGCS" or "PROJCS" or "LOCAL_CS")) return false;
         if (!Open(out char end) || !Quoted()) return false;
         bool valid = kind switch
         {
@@ -39,8 +40,10 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
                 && Child("UNIT") && Axes(2, 2) && Authority(),
             "GEOCCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT") && Axes(3, 3) && Authority(),
             "VERT_CS" => Child("VERT_DATUM") && Child("UNIT") && Axes(1, 1) && Authority(),
-            "LOCAL_CS" => Child("LOCAL_DATUM") && Child("UNIT") && Child("AXIS") && Axes(0, int.MaxValue) && Authority(),
-            "COMPD_CS" => Comma() && Crs(depth + 1) && Comma() && Crs(depth + 1) && Authority(),
+            "LOCAL_CS" => Child("LOCAL_DATUM") && Child("UNIT") && Child("AXIS")
+                && (horizontal ? Child("AXIS") : Axes(0, int.MaxValue)) && Authority(),
+            // LAS XYZ fits a two-axis horizontal CRS followed by a one-axis vertical CRS.
+            "COMPD_CS" => Comma() && Crs(depth + 1, horizontal: true) && Comma() && CrsNamed("VERT_CS", depth) && Authority(),
             "FITTED_CS" => Comma() && Transform(depth + 1) && Comma() && Crs(depth + 1),
             _ => false,
         };

@@ -46,6 +46,11 @@ public sealed class ExportTests
     private const string SampleWkt = "PROJCS[\"WGS 84 / UTM zone 32N\"," + GeographicWkt
         + ",PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],"
         + "PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1]]";
+    private const string VerticalWkt = "VERT_CS[\"Gravity-related height\",VERT_DATUM[\"Geoid\",2005],UNIT[\"metre\",1],AXIS[\"Height\",UP]]";
+    private const string GeocentricWkt = "GEOCCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],"
+        + "PRIMEM[\"Greenwich\",0],UNIT[\"metre\",1]]";
+    private const string LocalXyWkt = "LOCAL_CS[\"Local XY\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],"
+        + "AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH]";
     private const string IncompleteWkt = "PROJCS[\"WGS 84 / Synthetic\",GEOGCS[\"WGS 84\"]]";
     private const string DynamicWkt2 = "GEOGCRS[\"ITRF2014\",DYNAMIC[FRAMEEPOCH[2010]],"
         + "DATUM[\"International Terrestrial Reference Frame 2014\",ELLIPSOID[\"GRS 1980\",6378137,298.257222101,LENGTHUNIT[\"metre\",1]]],"
@@ -359,6 +364,9 @@ public sealed class ExportTests
     [Theory]
     [InlineData(4, IncompleteWkt)]
     [InlineData(5, DynamicWkt2)]
+    [InlineData(4, "COMPD_CS[\"Two horizontal CRSs\"," + SampleWkt + "," + GeographicWkt + "]")]
+    [InlineData(4, "COMPD_CS[\"Geocentric plus height\"," + GeocentricWkt + "," + VerticalWkt + "]")]
+    [InlineData(4, "COMPD_CS[\"Local XYZ plus height\"," + LocalXyWkt + ",AXIS[\"Up\",UP]]," + VerticalWkt + "]")]
     public void Cli_Las14_Rejects_Unwritable_Crs_Without_Replacing_Destination(int sourceVersion, string wkt)
     {
         using var dir = new TempDirectory();
@@ -382,8 +390,8 @@ public sealed class ExportTests
     [InlineData(4, SampleWkt)]
     [InlineData(5, SampleWkt)]
     [InlineData(4, GeographicWkt)]
-    [InlineData(5, "COMPD_CS[\"UTM and height\"," + SampleWkt
-        + ",VERT_CS[\"Gravity-related height\",VERT_DATUM[\"Geoid\",2005],UNIT[\"metre\",1],AXIS[\"Height\",UP]]]")]
+    [InlineData(5, "COMPD_CS[\"UTM and height\"," + SampleWkt + "," + VerticalWkt + "]")]
+    [InlineData(4, "COMPD_CS[\"Local XY and height\"," + LocalXyWkt + "]," + VerticalWkt + "]")]
     public void Las14_Writes_Complete_Wkt1_With_Parentheses(int sourceVersion, string bracketedWkt)
     {
         using var dir = new TempDirectory();
