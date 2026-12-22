@@ -265,8 +265,13 @@ public sealed class PotreeDocument : PclDocument
             string baseDir = Path.GetDirectoryName(Path.GetFullPath(cloudJsPath)) ?? "";
             string dataDir = Path.Combine(baseDir, octreeDir);
 
-            // Locate node binary files
-            List<PotreeNode> nodes = CollectNodes1x(dataDir, layout.RecordSize);
+            // From Potree 1.4, integer positions are relative to each octree
+            // node, not the root. Use the original bounding box, not the tight bounds.
+            PclBounds? nodeRoot = hasBoundingBox && layout.PosIsInt32
+                && Version.TryParse(version, out var fileVersion)
+                && fileVersion.Major == 1 && fileVersion.Minor >= 4
+                ? new PclBounds(min, max) : null;
+            List<PotreeNode> nodes = CollectNodes1x(dataDir, layout.RecordSize, nodeRoot);
             if (nodes.Count == 0)
                 throw FormatError.Corrupted($"No Potree data files (.bin) found in '{dataDir}'.");
 
@@ -512,7 +517,7 @@ public sealed class PotreeDocument : PclDocument
         return nodes;
     }
 
-    private static List<PotreeNode> CollectNodes1x(string dataDir, int recordSize)
+    private static List<PotreeNode> CollectNodes1x(string dataDir, int recordSize, PclBounds? nodeRoot)
     {
         var nodes = new List<PotreeNode>();
         if (!Directory.Exists(dataDir)) return nodes;
@@ -527,9 +532,41 @@ public sealed class PotreeDocument : PclDocument
             if (length % recordSize != 0)
                 throw FormatError.Truncated($"Potree binary file '{binFile}' has size {length} bytes which is not a multiple of point record size {recordSize} bytes.");
             long count = length / recordSize;
-            nodes.Add(new PotreeNode(binFile, 0, length, count));
+            PclVector3? origin = nodeRoot is { } root
+                ? GetNodeOrigin1x(Path.GetFileNameWithoutExtension(binFile), root) : null;
+            nodes.Add(new PotreeNode(binFile, 0, length, count, origin));
         }
 
         return nodes;
     }
+
+    private static PclVector3? GetNodeOrigin1x(string name, PclBounds root)
+    {
+        // Only canonical r[0-7]* names identify a spatial node. Preserve the
+        // existing root-offset fallback for nonstandard file names.
+        if (name.Length == 0 || name[0] != 'r')
+            return null;
+
+        var lower = root.Min;
+        var upper = root.Max;
+        foreach (char digit in name.AsSpan(1))
+        {
+            int octant = digit - '0';
+            if (octant is < 0 or > 7)
+                return null;
+
+            // Each digit selects the upper or lower half independently for X,
+            // Y and Z (bits 2, 1 and 0). The directory depth is irrelevant.
+            var middle = lower * 0.5 + upper * 0.5;
+            lower = new PclVector3((octant & 4) != 0 ? middle.X : lower.X,
+                (octant & 2) != 0 ? middle.Y : lower.Y,
+                (octant & 1) != 0 ? middle.Z : lower.Z);
+            upper = new PclVector3((octant & 4) == 0 ? middle.X : upper.X,
+                (octant & 2) == 0 ? middle.Y : upper.Y,
+                (octant & 1) == 0 ? middle.Z : upper.Z);
+        }
+
+        return lower;
+    }
+
 }
