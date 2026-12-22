@@ -129,6 +129,11 @@ Readers check the sizes and counts a file declares against fixed limits and reje
 Limits and Data filters in the [README](https://github.com/IOExtend/PclIO/blob/main/README.md). A few cases differ from
 `InvalidDataException`; the README lists them.
 
+For EPT, a bounds filter passed to `ReadAllPoints` or the scan's `ReadPoints` at step 1 skips nonintersecting
+voxel tiles for binary and Zstandard storage with supported scaled integer XYZ fields (up to 32 bits).
+The exact crop is still applied to each returned point. Stepped, strict, transformed, LASzip and floating-point
+schema reads retain the full traversal. The separate EPT node-query methods still select intersecting tiles.
+
 ## Paths stored in files
 
 File names read from ReCap, PinPoint and EdgeWise project files are resolved only inside the project's own folder. The check is
