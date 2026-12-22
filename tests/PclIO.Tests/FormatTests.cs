@@ -5960,11 +5960,11 @@ public sealed class FormatTests
         Assert.True(scan.HasIntensities);
         var points = scan.ReadPoints().ToArray();
         Assert.Equal(new PclVector3(65533, 12, 25), points[0].Position);
-        Assert.Equal(new PclColor(7, 125, 1, 255), points[0].Color);
+        Assert.Equal(new PclColor(0, 125, 1, 255), points[0].Color);
         Assert.Equal(451f, points[0].Intensity);
         Assert.Equal((byte)11, points[0].Classification);
         Assert.Equal(new PclVector3(-2, 10, 22), points[1].Position);
-        Assert.Equal(new PclColor(8, 125, 1, 255), points[1].Color);
+        Assert.Equal(new PclColor(0, 125, 1, 255), points[1].Color);
         Assert.Equal(points[0], Assert.Single(scan.ReadPoints(new PclReadOptions { MaxPoints = 1 })));
         Assert.Equal(points[0], Assert.Single(scan.ReadPoints(new PclReadOptions { SubsampleStep = 2 })));
     }
@@ -5978,6 +5978,101 @@ public sealed class FormatTests
         var scan = Assert.Single(doc.Scans);
         Assert.Single(scan.ReadPoints(new PclReadOptions { MaxPoints = 1 }));
         Assert.Throws<InvalidDataException>(() => scan.ReadPoints().ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Potree2x_Brotli_Preserves_Dark_UInt16_Colors(bool byteRange)
+    {
+        using var dir = new TempDirectory();
+        ushort[] red = byteRange ? [7, 255, 1, 0] : [7, 255, 256, 65535];
+        using var planes = new MemoryStream();
+        using var w = new BinaryWriter(planes);
+        w.Write(new byte[16 * red.Length]);
+        foreach (ushort value in red)
+        {
+            ulong packed = 0;
+            for (int bit = 0; bit < 16; bit++)
+                if ((value & (1 << bit)) != 0)
+                    packed |= 1ul << (3 * bit);
+            w.Write(packed);
+        }
+
+        string rgb = byteRange
+            ? """{"name":"rgb","type":"uint16","size":6,"max":[255,0,0]}"""
+            : """{"name":"rgb","type":"uint16","size":6,"max":[65535,0,0]}""";
+        string manifest = WriteSinglePotreeBrotliNode(dir, red.Length, planes.ToArray(), rgb);
+        using var doc = PclFile.Open(manifest);
+        byte[] expected = byteRange ? [0, 0, 0, 0] : [0, 0, 1, 255];
+        Assert.Equal(expected, doc.ReadAllPoints().Select(point => point.Color!.Value.R));
+    }
+
+    [Theory]
+    [InlineData("uint8", 1, 120u, 120f)]
+    [InlineData("uint16", 2, 1200u, 1200f)]
+    [InlineData("float", 4, 0x3FC00000u, 1.5f)]
+    public void Potree2x_Brotli_Reads_Supported_Intensity_Types(string type, int width, uint bits, float expected)
+    {
+        using var dir = new TempDirectory();
+        string attribute = $$"""{"name":"intensity","type":"{{type}}","size":{{width}}}""";
+        var raw = new byte[16 + width];
+        for (int i = 0; i < width; i++)
+            raw[16 + i] = (byte)(bits >> (8 * i));
+        string path = WriteSinglePotreeBrotliNode(dir, 1, raw, attribute);
+        using var doc = PclFile.Open(path);
+        Assert.Equal(expected, Assert.Single(doc.ReadAllPoints()).Intensity);
+    }
+
+    [Theory]
+    [InlineData("int16", 2)]
+    [InlineData("uint32", 4)]
+    public void Potree2x_Brotli_Rejects_Unsupported_Intensity_Types(string type, int width)
+    {
+        using var dir = new TempDirectory();
+        string attribute = $$"""{"name":"intensity","type":"{{type}}","size":{{width}}}""";
+        string path = WriteSinglePotreeBrotliNode(dir, 1, new byte[16 + width], attribute);
+        Assert.Throws<NotSupportedException>(() => PclFile.Open(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Potree2x_Brotli_Requires_Empty_Range_For_Empty_Node(bool hasPayload)
+    {
+        using var dir = new TempDirectory();
+        string path = WriteSinglePotreeBrotliNode(dir, 0, hasPayload ? new byte[16] : []);
+        if (hasPayload)
+            Assert.Throws<InvalidDataException>(() => PclFile.Open(path));
+        else
+        {
+            using var doc = PclFile.Open(path);
+            Assert.Empty(doc.ReadAllPoints());
+        }
+    }
+
+    private static string WriteSinglePotreeBrotliNode(TempDirectory dir, int count, byte[] raw, string? attribute = null)
+    {
+        string extras = attribute is null ? "" : "," + attribute;
+        string manifest = dir.WriteText("metadata.json", $$"""
+            {"version":"2.0","encoding":"BROTLI","points":{{count}},
+             "hierarchy":{"firstChunkSize":22},"attributes":[{"name":"position","type":"int32","size":12}{{extras}}]}
+            """);
+        using var zipped = new MemoryStream();
+        if (raw.Length > 0)
+        {
+            using var stream = new System.IO.Compression.BrotliStream(zipped, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true);
+            stream.Write(raw);
+        }
+
+        File.WriteAllBytes(Path.Combine(dir.Root, "octree.bin"), zipped.ToArray());
+        using var h = new BinaryWriter(File.Create(Path.Combine(dir.Root, "hierarchy.bin")));
+        h.Write((byte)1);
+        h.Write((byte)0);
+        h.Write((uint)count);
+        h.Write(0L);
+        h.Write(zipped.Length);
+        return manifest;
     }
 
     private static string WritePotreeBrotliFixture(TempDirectory dir, bool truncateLast)
