@@ -13,6 +13,7 @@ public sealed class PotreeScan : PclScan
     private readonly PotreeLayout _layout;
     private readonly IReadOnlyList<PotreeNode> _nodes;
     private readonly string? _sharedNodeFile;
+    private readonly PotreeBrotliLayout? _brotliLayout;
 
     /// <inheritdoc />
     public override string Id { get; }
@@ -42,7 +43,8 @@ public sealed class PotreeScan : PclScan
         PclBounds bounds,
         PotreeLayout layout,
         IReadOnlyList<PotreeNode> nodes,
-        string? sharedNodeFile = null)
+        string? sharedNodeFile = null,
+        PotreeBrotliLayout? brotliLayout = null)
     {
         Id = id;
         Name = name;
@@ -51,6 +53,7 @@ public sealed class PotreeScan : PclScan
         _layout = layout;
         _nodes = nodes;
         _sharedNodeFile = sharedNodeFile;
+        _brotliLayout = brotliLayout;
 
         _properties["Format"] = "Potree Octree Point Cloud";
         _properties["RecordSize"] = layout.RecordSize.ToString(CultureInfo.InvariantCulture);
@@ -80,7 +83,7 @@ public sealed class PotreeScan : PclScan
         int recSize = _layout.RecordSize;
         if (recSize <= 0) yield break;
 
-        byte[] rawBuffer = new byte[BatchRecords * recSize];
+        byte[] rawBuffer = new byte[(_brotliLayout is null ? BatchRecords : 1) * recSize];
         long globalIndex = 0;
         long yielded = 0;
 
@@ -94,15 +97,18 @@ public sealed class PotreeScan : PclScan
             var fs = sharedFile ?? nodeFile!;
             fs.Position = node.ByteOffset;
 
+            byte[]? decoded = _brotliLayout?.ReadNode(fs, node);
             long pointsRemaining = node.PointCount;
             while (pointsRemaining > 0)
             {
                 int toReadPoints = (int)Math.Min(BatchRecords, pointsRemaining);
-                int bytesToRead = toReadPoints * recSize;
-
-                int got = fs.ReadAtLeast(rawBuffer.AsSpan(0, bytesToRead), bytesToRead, throwOnEndOfStream: false);
-                if (got < bytesToRead)
-                    throw FormatError.Truncated($"Potree node '{node.FilePath}' ended prematurely while reading points.");
+                if (decoded is null)
+                {
+                    int bytesToRead = toReadPoints * recSize;
+                    int got = fs.ReadAtLeast(rawBuffer.AsSpan(0, bytesToRead), bytesToRead, throwOnEndOfStream: false);
+                    if (got < bytesToRead)
+                        throw FormatError.Truncated($"Potree node '{node.FilePath}' ended prematurely while reading points.");
+                }
 
                 for (int p = 0; p < toReadPoints; p++)
                 {
@@ -110,6 +116,11 @@ public sealed class PotreeScan : PclScan
                     if ((globalIndex - 1) % step != 0) continue;
 
                     int offset = p * recSize;
+                    if (decoded is not null)
+                    {
+                        _brotliLayout!.CopyPoint(decoded, (int)node.PointCount, (int)(node.PointCount - pointsRemaining) + p, rawBuffer);
+                        offset = 0;
+                    }
                     if (!TryDecodePoint(rawBuffer.AsSpan(offset, recSize), _layout, out PclPoint pt))
                         continue;
 
