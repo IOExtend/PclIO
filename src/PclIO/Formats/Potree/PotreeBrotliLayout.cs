@@ -33,14 +33,29 @@ internal sealed class PotreeBrotliLayout
                 throw FormatError.Corrupted("Potree Brotli attribute metadata is incomplete.");
 
             string name = nameValue.GetString()!.ToUpperInvariant();
-            string? type = item.TryGetProperty("type", out var typeValue) && typeValue.ValueKind == JsonValueKind.String
-                ? typeValue.GetString()
-                : null;
+
+            // The shared record parser reads these two fields as well, so a supplied value must have the type it expects.
+            string? type = null;
+            if (item.TryGetProperty("type", out var typeValue))
+            {
+                if (typeValue.ValueKind != JsonValueKind.String)
+                    throw FormatError.Corrupted($"Potree Brotli attribute '{name}' must declare 'type' as a string.");
+                type = typeValue.GetString();
+            }
+
+            int? elementCount = null;
+            if (item.TryGetProperty("numElements", out var elements))
+            {
+                if (elements.ValueKind != JsonValueKind.Number || !elements.TryGetInt32(out int declared))
+                    throw FormatError.Corrupted($"Potree Brotli attribute '{name}' must declare 'numElements' as an integer.");
+                elementCount = declared;
+            }
+
             var coding = Coding.Scalar;
             int width = size;
             if (name is "POSITION" or "POSITION_CARTESIAN")
             {
-                if (hasPosition || size != 12 || type != "int32")
+                if (hasPosition || size != 12 || type != "int32" || elementCount is not (null or 3))
                     throw FormatError.Unsupported("Potree Brotli positions must be one int32 XYZ attribute.");
                 hasPosition = true;
                 coding = Coding.Position;
@@ -48,15 +63,14 @@ internal sealed class PotreeBrotliLayout
             }
             else if (name == "RGB")
             {
-                if (hasColor || size != 6 || type != "uint16")
+                if (hasColor || size != 6 || type != "uint16" || elementCount is not (null or 3))
                     throw FormatError.Unsupported("Potree Brotli colors must be one uint16 RGB attribute.");
                 hasColor = true;
                 coding = Coding.Color;
                 width = 8;
             }
             else if (name is "RGBA" or "NORMAL" or "NORMALS"
-                || (item.TryGetProperty("numElements", out var elements)
-                    && (elements.ValueKind != JsonValueKind.Number || !elements.TryGetInt32(out int n) || n != 1))
+                || elementCount is not (null or 1)
                 || size is not (1 or 2 or 4 or 8)
                 || (name == "INTENSITY" && (type, size) is not (("uint8", 1) or ("uint16", 2) or ("float", 4)))
                 || (name == "CLASSIFICATION" && (type, size) != ("uint8", 1)))
