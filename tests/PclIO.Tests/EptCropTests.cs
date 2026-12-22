@@ -108,4 +108,36 @@ public sealed class EptCropTests
         Assert.Equal(2, scan.NodesForRead(options).Count());
         Assert.Equal(new PclVector3(10, 10, 10), Assert.Single(doc.ReadAllPoints(options)).Position);
     }
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(3, true)]
+    [InlineData(2, false)]
+    public void Ept_UnconfirmedHierarchyCountKeepsFullTraversal(int declaredCount, bool hasHierarchy)
+    {
+        using var dir = new TempDirectory();
+        var root = new PclBounds(new(0, 0, 0), new(100, 100, 100));
+        EptSamplePoint[] first = [new(10, 10, 10)];
+        EptSamplePoint[] second = [new(80, 80, 80)];
+        var (manifest, _, _, ext) = SyntheticFixtures.CreateSyntheticEpt([.. first, .. second], bounds: root);
+        manifest = manifest.Replace("\"points\": 2", $"\"points\": {declaredCount}", StringComparison.Ordinal);
+        string path = dir.WriteText("ept.json", manifest);
+        if (hasHierarchy)
+            dir.WriteText("ept-hierarchy/0-0-0-0.json", "{\"1-0-0-0\":1,\"1-1-1-1\":1}");
+        foreach (var (key, points) in new[] { ("1-0-0-0", first), ("1-1-1-1", second) })
+        {
+            var (_, _, bytes, _) = SyntheticFixtures.CreateSyntheticEpt(points, bounds: root);
+            dir.Write($"ept-data/{key}.{ext}", bytes);
+        }
+
+        using var doc = EptDocument.Open(path);
+        var scan = Assert.IsType<EptScan>(Assert.Single(doc.Scans));
+        var crop = new PclBounds(new(79, 79, 79), new(81, 81, 81));
+        var options = new PclReadOptions { Bounds = crop };
+        var expected = doc.ReadAllPoints().Where(p => crop.Contains(p.Position))
+            .Select((p, i) => p with { Index = (ulong)i }).ToArray();
+        Assert.Equal(expected, doc.ReadAllPoints(options with { Strict = true }).ToArray());
+        Assert.Equal(expected, doc.ReadAllPoints(options).ToArray());
+        Assert.Equal(2, scan.NodesForRead(options).Count());
+    }
+
 }
