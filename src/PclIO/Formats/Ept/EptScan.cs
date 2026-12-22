@@ -54,7 +54,7 @@ public sealed class EptScan : PclScan
         _nodes = nodes;
         _schema = schema;
         _dataType = dataType.ToLowerInvariant();
-        _nodePadding = GetNodePadding(octreeBounds);
+        _nodePadding = HasConsistentNodeCounts() ? GetNodePadding(octreeBounds) : null;
 
         HasColors = schema.Any(d => d.Name is "Red" or "COLOR_0") || _dataType == "laszip";
         HasIntensities = schema.Any(d => d.Name is "Intensity") || _dataType == "laszip";
@@ -65,6 +65,19 @@ public sealed class EptScan : PclScan
     public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
     {
         return ReadPointsFromNodes(NodesForRead(options), options);
+    }
+
+    // The full reader stops after PointCount points. When counts are unknown or disagree,
+    // skipping earlier tiles could change which points fall inside that existing limit.
+    private bool HasConsistentNodeCounts()
+    {
+        long remaining = PointCount;
+        foreach (var node in _nodes)
+        {
+            if (node.PointCount <= 0 || node.PointCount > remaining) return false;
+            remaining -= node.PointCount;
+        }
+        return remaining == 0;
     }
 
     // Only prune when the tile coordinates come from a known integer schema. LASzip tiles
