@@ -133,6 +133,9 @@ For EPT, a bounds filter passed to `ReadAllPoints` or the scan's `ReadPoints` at
 voxel tiles for binary and Zstandard storage with supported scaled integer XYZ fields (up to 32 bits).
 The exact crop is still applied to each returned point. Stepped, strict, transformed, LASzip and floating-point
 schema reads, and datasets with unknown or inconsistent hierarchy point counts, retain the full traversal. The separate EPT node-query methods still select intersecting tiles.
+For Potree 2.x, a bounds filter at step 1 skips nonintersecting hierarchy nodes for raw and Brotli int32 XYZ,
+with a finite non-degenerate root voxel and positive coordinate scale. The exact filter still decides every point.
+Stepped, strict, transformed, flat, Potree 1.x and unsupported-layout reads retain the full traversal.
 
 ## Paths stored in files
 
