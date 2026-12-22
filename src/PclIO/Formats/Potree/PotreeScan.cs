@@ -97,6 +97,7 @@ public sealed class PotreeScan : PclScan
             var fs = sharedFile ?? nodeFile!;
             fs.Position = node.ByteOffset;
 
+            var positionOffset = node.PositionOffset ?? _layout.Offset;
             byte[]? decoded = _brotliLayout?.ReadNode(fs, node);
             long pointsRemaining = node.PointCount;
             while (pointsRemaining > 0)
@@ -121,7 +122,7 @@ public sealed class PotreeScan : PclScan
                         _brotliLayout!.CopyPoint(decoded, (int)node.PointCount, (int)(node.PointCount - pointsRemaining) + p, rawBuffer);
                         offset = 0;
                     }
-                    if (!TryDecodePoint(rawBuffer.AsSpan(offset, recSize), _layout, out PclPoint pt))
+                    if (!TryDecodePoint(rawBuffer.AsSpan(offset, recSize), _layout, positionOffset, out PclPoint pt))
                         continue;
 
                     pt = pt with { Index = (ulong)yielded };
@@ -142,7 +143,7 @@ public sealed class PotreeScan : PclScan
         }
     }
 
-    private static bool TryDecodePoint(ReadOnlySpan<byte> record, PotreeLayout layout, out PclPoint point)
+    private static bool TryDecodePoint(ReadOnlySpan<byte> record, PotreeLayout layout, PclVector3 positionOffset, out PclPoint point)
     {
         point = default;
 
@@ -154,9 +155,9 @@ public sealed class PotreeScan : PclScan
             int ry = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(layout.PosOffset + 4, 4));
             int rz = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(layout.PosOffset + 8, 4));
 
-            double x = layout.Offset.X + rx * layout.Scale.X;
-            double y = layout.Offset.Y + ry * layout.Scale.Y;
-            double z = layout.Offset.Z + rz * layout.Scale.Z;
+            double x = positionOffset.X + rx * layout.Scale.X;
+            double y = positionOffset.Y + ry * layout.Scale.Y;
+            double z = positionOffset.Z + rz * layout.Scale.Z;
             pos = new PclVector3(x, y, z);
         }
         else
@@ -280,7 +281,7 @@ public sealed class PotreeScan : PclScan
 }
 
 /// <summary>Identifies a single node data file in a Potree octree.</summary>
-internal sealed record PotreeNode(string FilePath, long ByteOffset, long ByteLength, long PointCount);
+internal sealed record PotreeNode(string FilePath, long ByteOffset, long ByteLength, long PointCount, PclVector3? PositionOffset = null);
 
 internal enum NormalEncoding { None, Spheremap, Oct16, Floats }
 
