@@ -132,7 +132,7 @@ Limits and Data filters in the [README](https://github.com/IOExtend/PclIO/blob/m
 For EPT, a bounds filter passed to `ReadAllPoints` or the scan's `ReadPoints` at step 1 skips nonintersecting
 voxel tiles for binary and Zstandard storage with supported scaled integer XYZ fields (up to 32 bits).
 The exact crop is still applied to each returned point. Stepped, strict, transformed, LASzip and floating-point
-schema reads retain the full traversal. The separate EPT node-query methods still select intersecting tiles.
+schema reads, and datasets with unknown or inconsistent hierarchy point counts, retain the full traversal. The separate EPT node-query methods still select intersecting tiles.
 
 ## Paths stored in files
 
