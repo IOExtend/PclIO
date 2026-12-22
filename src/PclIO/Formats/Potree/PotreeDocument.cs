@@ -282,6 +282,7 @@ public sealed class PotreeDocument : PclDocument
             long totalPoints = nodes.Sum(n => n.PointCount);
             string scanName = Path.GetFileName(Path.GetDirectoryName(Path.GetFullPath(cloudJsPath)) ?? "Potree");
             var scan = new PotreeScan("0", scanName, totalPoints, bounds, layout, nodes);
+            var warnings = new List<string>();
 
             return new PotreeDocument(
                 cloudJsPath,
@@ -292,7 +293,8 @@ public sealed class PotreeDocument : PclDocument
                 spacing,
                 [scan],
                 bounds,
-                ReadProjection(root));
+                ReadProjection(root, warnings),
+                warnings);
         }
     }
 
@@ -428,16 +430,29 @@ public sealed class PotreeDocument : PclDocument
                 null,
                 [scan],
                 bounds,
-                ReadProjection(root),
+                ReadProjection(root, warnings),
                 warnings);
         }
     }
 
-    private static string? ReadProjection(JsonElement manifest)
+    private static string? ReadProjection(JsonElement manifest, List<string> warnings)
     {
         if (!manifest.TryGetProperty("projection", out var value) || value.ValueKind != JsonValueKind.String)
             return null;
-        string? projection = value.GetString();
+
+        string? projection;
+        try
+        {
+            projection = value.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // The projection is optional metadata; a non-UTF-8 value must not
+            // prevent the point data from being read.
+            warnings.Add("Potree manifest 'projection' is not valid UTF-8 and was ignored.");
+            return null;
+        }
+
         return string.IsNullOrWhiteSpace(projection) ? null : projection;
     }
 

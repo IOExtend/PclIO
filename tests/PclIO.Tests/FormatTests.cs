@@ -5982,6 +5982,43 @@ public sealed class FormatTests
         if (expected != null) Assert.Equal(expected, crs.GetString());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Potree_Invalid_Utf8_Projection_Is_Ignored_With_Warning(bool version2)
+    {
+        using var dir = new TempDirectory();
+        string manifest;
+        string path;
+        if (version2)
+        {
+            var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+            manifest = metadata;
+            dir.Write("octree.bin", record);
+            path = "metadata.json";
+        }
+        else
+        {
+            var (metadata, record, _) = SyntheticFixtures.CreateSyntheticPotree1x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+            manifest = metadata;
+            dir.Write("data/r/r.bin", record);
+            path = "cloud.js";
+        }
+
+        byte[] utf8 = new System.Text.UTF8Encoding(false).GetBytes(manifest);
+        byte[] marker = System.Text.Encoding.UTF8.GetBytes("\"version\"");
+        int index = utf8.AsSpan().IndexOf(marker);
+        Assert.True(index > 0);
+        byte[] injected = [.. System.Text.Encoding.UTF8.GetBytes("\"projection\": \"+title="), 0xFC, .. System.Text.Encoding.UTF8.GetBytes("\",")];
+        byte[] malformed = [.. utf8[..index], .. injected, .. utf8[index..]];
+
+        using var doc = PotreeDocument.Open(dir.Write(path, malformed));
+        Assert.Null(doc.CoordinateSystem);
+        Assert.False(doc.Metadata.ContainsKey("CoordinateSystem"));
+        Assert.Contains(doc.Warnings, w => w.Contains("projection", StringComparison.OrdinalIgnoreCase));
+        AssertNear(new(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
     [Fact]
     public void Potree1x_Can_Open_From_Directory_And_Bin()
     {
