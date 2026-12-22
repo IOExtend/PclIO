@@ -82,6 +82,7 @@ public sealed class EptDocument : PclDocument
             name: "EPT Octree",
             pointCount: pointCount,
             bounds: boundsConforming.IsEmpty ? bounds : boundsConforming,
+            octreeBounds: bounds,
             filePath: path,
             nodes: nodes,
             schema: schema,
@@ -279,6 +280,11 @@ public sealed class EptDocument : PclDocument
                 pointCount);
         }
     }
+
+    /// <inheritdoc />
+    public override IEnumerable<PclPoint> ReadAllPoints(PclReadOptions? options = null) =>
+        // EPT has one scan; preserve the crop so the scan can select candidate tiles.
+        options is { Bounds: not null } ? _primaryScan.ReadPoints(options) : base.ReadAllPoints(options);
 
     /// <summary>Finds octree nodes whose voxel bounding box intersects the given spatial bounds.</summary>
     /// <param name="bounds">Query bounding box.</param>
