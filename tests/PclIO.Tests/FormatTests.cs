@@ -5923,6 +5923,65 @@ public sealed class FormatTests
         AssertNear(expected, selected.Position);
     }
 
+    [Theory]
+    [InlineData("1.3", "r7")]
+    [InlineData("1.7", "r8")]
+    [InlineData("1.7", "custom")]
+    public void Potree1x_Nodes_Without_A_Canonical_Origin_Keep_The_Root_Offset(string version, string name)
+    {
+        using var dir = new TempDirectory();
+        var root = new PclVector3(-200, 10, 1000);
+        var local = new PclVector3(1, 2, 3);
+        var (manifest, record, _) = SyntheticFixtures.CreateSyntheticPotree1x(
+            [new(-199, 12, 1003)], PclVector3.One, root);
+        string path = dir.WriteText("cloud.js", manifest.Replace("1.7", version, StringComparison.Ordinal));
+        dir.Write($"data/r/{name}.bin", record);
+
+        using var doc = PotreeDocument.Open(path);
+        AssertNear(root + local, Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Theory]
+    [InlineData(false, "\"EPSG:2056\"", "EPSG:2056")]
+    [InlineData(true, "\"+proj=utm +zone=32 +datum=WGS84 +units=m +no_defs\"", "+proj=utm +zone=32 +datum=WGS84 +units=m +no_defs")]
+    [InlineData(false, null, null)]
+    [InlineData(true, null, null)]
+    [InlineData(false, "\"\"", null)]
+    [InlineData(true, "\"  \"", null)]
+    [InlineData(false, "null", null)]
+    [InlineData(true, "{}", null)]
+    public void Potree_Preserves_The_Declared_Projection(bool version2, string? projectionJson, string? expected)
+    {
+        using var dir = new TempDirectory();
+        string manifest;
+        string path;
+        if (version2)
+        {
+            var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+            manifest = metadata;
+            dir.Write("octree.bin", record);
+            path = "metadata.json";
+        }
+        else
+        {
+            var (metadata, record, _) = SyntheticFixtures.CreateSyntheticPotree1x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+            manifest = metadata;
+            dir.Write("data/r/r.bin", record);
+            path = "cloud.js";
+        }
+        if (projectionJson is not null)
+            manifest = manifest.Insert(1, $"\"projection\": {projectionJson},");
+        using var doc = PotreeDocument.Open(dir.WriteText(path, manifest));
+        Assert.Equal(expected, doc.CoordinateSystem);
+        Assert.Equal(expected, doc.Metadata.GetValueOrDefault("CoordinateSystem"));
+        AssertNear(new(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
+        using var output = new StringWriter();
+        PclJsonExporter.Export(doc, output);
+        using var json = System.Text.Json.JsonDocument.Parse(output.ToString());
+        Assert.Equal(expected != null, json.RootElement.TryGetProperty("coordinateSystem", out var crs));
+        if (expected != null) Assert.Equal(expected, crs.GetString());
+    }
+
     [Fact]
     public void Potree1x_Can_Open_From_Directory_And_Bin()
     {
