@@ -58,8 +58,8 @@ internal sealed class PotreeBrotliLayout
                 || (item.TryGetProperty("numElements", out var elements)
                     && (elements.ValueKind != JsonValueKind.Number || !elements.TryGetInt32(out int n) || n != 1))
                 || size is not (1 or 2 or 4 or 8)
-                || (name == "INTENSITY" && size is not (1 or 2 or 4))
-                || (name == "CLASSIFICATION" && size != 1))
+                || (name == "INTENSITY" && (type, size) is not (("uint8", 1) or ("uint16", 2) or ("float", 4)))
+                || (name == "CLASSIFICATION" && (type, size) != ("uint8", 1)))
             {
                 throw FormatError.Unsupported($"Potree Brotli attribute '{name}' has an unsupported layout.");
             }
@@ -121,11 +121,10 @@ internal sealed class PotreeBrotliLayout
                     ulong color = BinaryPrimitives.ReadUInt64LittleEndian(source);
                     for (int channel = 0; channel < 3; channel++)
                     {
-                        uint value = TakeMortonLane(color, channel);
-                        // The compressed color plane can hold either a byte or a uint16 sample.
-                        // Normalize the former into the high byte used by the common record reader.
+                        // Preserve the declared uint16 sample. The common reader uses
+                        // its high byte, just as it does for uncompressed Potree RGB.
                         BinaryPrimitives.WriteUInt16LittleEndian(destination[(channel * 2)..],
-                            (ushort)(value < 256 ? value << 8 : value));
+                            (ushort)TakeMortonLane(color, channel));
                     }
                     break;
                 default:

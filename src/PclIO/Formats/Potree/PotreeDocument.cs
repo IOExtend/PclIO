@@ -479,7 +479,7 @@ public sealed class PotreeDocument : PclDocument
                 if (kind is not (0 or 1))
                     throw FormatError.Corrupted("Potree 2.x hierarchy contains an unknown node type.");
                 if (offset < 0 || length < 0 || length > octreeLength || offset > octreeLength - length
-                    || (compressed ? count > 0 && length == 0 : length != count * recordSize))
+                    || (compressed ? (count == 0) != (length == 0) : length != count * recordSize))
                     throw FormatError.Corrupted("Potree 2.x node range or point count does not match octree.bin.");
                 if (count != 0)
                     nodes.Add(new PotreeNode(octreePath, offset, length, count));
