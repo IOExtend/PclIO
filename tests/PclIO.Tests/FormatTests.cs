@@ -5868,6 +5868,62 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void Potree1x_Uses_Each_Node_Origin_Instead_Of_The_Root_Origin()
+    {
+        using var dir = new TempDirectory();
+        var root = new PclVector3(-200, 10, 1000);
+        var scale = new PclVector3(0.5, 0.25, 0.125);
+        string cloudPath = dir.WriteText("cloud.js", """
+            {
+                "version": "1.7",
+                "octreeDir": "data",
+                "boundingBox": { "lx": -200, "ly": 10, "lz": 1000, "ux": -100, "uy": 90, "uz": 1060 },
+                "tightBoundingBox": { "lx": -199, "ly": 11, "lz": 1001, "ux": -120, "uy": 55, "uz": 1050 },
+                "scale": [0.5, 0.25, 0.125],
+                "pointAttributes": [ "POSITION_CARTESIAN", "COLOR_PACKED", "INTENSITY", "CLASSIFICATION" ]
+            }
+            """);
+        var nodes = new (string Name, PclVector3 Origin)[]
+        {
+            ("r", new(0, 0, 0)), ("r0", new(0, 0, 0)), ("r07", new(25, 20, 15)),
+            ("r1", new(0, 0, 30)), ("r2", new(0, 40, 0)), ("r3", new(0, 40, 30)),
+            ("r4", new(50, 0, 0)), ("r5", new(50, 0, 30)), ("r6", new(50, 40, 0)),
+            ("r7", new(50, 40, 30)), ("r705", new(62.5, 40, 37.5)),
+        };
+        var local = new PclVector3(1, 1, 1);
+        var color = new PclColor(12, 34, 56, 255);
+        var (_, record, _) = SyntheticFixtures.CreateSyntheticPotree1x(
+            [new PotreeSamplePoint(local.X, local.Y, local.Z, color, 123, Classification: 4)],
+            scale, PclVector3.Zero, normalType: "");
+        string dataR = Path.Combine(dir.Root, "data", "r");
+        Directory.CreateDirectory(dataR);
+        foreach (var (name, _) in nodes)
+            File.WriteAllBytes(Path.Combine(dataR, name + ".bin"), record);
+
+        using var doc = PotreeDocument.Open(cloudPath);
+        Assert.Equal(nodes.Length, doc.TotalPointCount);
+        Assert.Equal(root, doc.Offset);
+        var scan = Assert.Single(doc.Scans);
+        var points = scan.ReadPoints(NoTransform).ToArray();
+        Assert.Equal(nodes.Length, points.Length);
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            AssertNear(root + nodes[i].Origin + local, points[i].Position);
+            Assert.Equal(color, points[i].Color);
+            Assert.Equal(123f, points[i].Intensity);
+            Assert.Equal((byte)4, points[i].Classification);
+        }
+
+        var expected = root + nodes[^1].Origin + local;
+        var selected = Assert.Single(scan.ReadPoints(new PclReadOptions
+        {
+            Bounds = new(expected, expected),
+            MaxPoints = 1,
+        }));
+        AssertNear(expected, selected.Position);
+    }
+
+    [Fact]
     public void Potree1x_Can_Open_From_Directory_And_Bin()
     {
         using var dir = new TempDirectory();
