@@ -62,6 +62,7 @@ public sealed class PotreeDocument : PclDocument
         double? spacing,
         IEnumerable<PclScan> scans,
         PclBounds bounds,
+        string? projection,
         IEnumerable<string>? warnings = null)
         : base(path, fileSize)
     {
@@ -69,6 +70,9 @@ public sealed class PotreeDocument : PclDocument
         Scale = scale;
         Offset = offset;
         Spacing = spacing;
+        CoordinateSystem = projection;
+        if (projection is not null)
+            _metadata["CoordinateSystem"] = projection;
 
         _metadata["Format"] = version.StartsWith("2.") ? "Potree 2.x (metadata.json)" : "Potree 1.x (cloud.js)";
         _metadata["PotreeVersion"] = version;
@@ -278,6 +282,7 @@ public sealed class PotreeDocument : PclDocument
             long totalPoints = nodes.Sum(n => n.PointCount);
             string scanName = Path.GetFileName(Path.GetDirectoryName(Path.GetFullPath(cloudJsPath)) ?? "Potree");
             var scan = new PotreeScan("0", scanName, totalPoints, bounds, layout, nodes);
+            var warnings = new List<string>();
 
             return new PotreeDocument(
                 cloudJsPath,
@@ -287,7 +292,9 @@ public sealed class PotreeDocument : PclDocument
                 offset,
                 spacing,
                 [scan],
-                bounds);
+                bounds,
+                ReadProjection(root, warnings),
+                warnings);
         }
     }
 
@@ -423,8 +430,30 @@ public sealed class PotreeDocument : PclDocument
                 null,
                 [scan],
                 bounds,
+                ReadProjection(root, warnings),
                 warnings);
         }
+    }
+
+    private static string? ReadProjection(JsonElement manifest, List<string> warnings)
+    {
+        if (!manifest.TryGetProperty("projection", out var value) || value.ValueKind != JsonValueKind.String)
+            return null;
+
+        string? projection;
+        try
+        {
+            projection = value.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // The projection is optional metadata; a non-UTF-8 value must not
+            // prevent the point data from being read.
+            warnings.Add("Potree manifest 'projection' is not valid UTF-8 and was ignored.");
+            return null;
+        }
+
+        return string.IsNullOrWhiteSpace(projection) ? null : projection;
     }
 
     private static List<PotreeNode> ReadHierarchy2x(
