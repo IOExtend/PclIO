@@ -14,6 +14,7 @@ public sealed class PotreeScan : PclScan
     private readonly IReadOnlyList<PotreeNode> _nodes;
     private readonly string? _sharedNodeFile;
     private readonly PotreeBrotliLayout? _brotliLayout;
+    private readonly PclVector3? _nodePadding;
 
     /// <inheritdoc />
     public override string Id { get; }
@@ -54,6 +55,8 @@ public sealed class PotreeScan : PclScan
         _nodes = nodes;
         _sharedNodeFile = sharedNodeFile;
         _brotliLayout = brotliLayout;
+        if (nodes.Count > 0 && nodes.All(n => n.SpatialBounds.HasValue))
+            _nodePadding = GetNodePadding(bounds, layout);
 
         _properties["Format"] = "Potree Octree Point Cloud";
         _properties["RecordSize"] = layout.RecordSize.ToString(CultureInfo.InvariantCulture);
@@ -70,9 +73,40 @@ public sealed class PotreeScan : PclScan
 
     /// <inheritdoc />
     public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
-        PclReadOptions.ReadFiltered(options, ReadPointsCore);
+        PclReadOptions.ReadFiltered(options, raw => ReadPointsCore(raw, NodesForRead(options)));
 
-    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
+    private static PclVector3? GetNodePadding(PclBounds root, PotreeLayout layout)
+    {
+        // Include one full quantization step and roundoff in the subdivision and
+        // coordinate decode. The exact point filter remains authoritative.
+        static double Padding(double min, double max, double offset, double scale)
+        {
+            double magnitude = Math.Max(Math.Max(Math.Abs(min), Math.Abs(max)),
+                Math.Max(Math.Abs(offset), scale * int.MaxValue));
+            return scale + magnitude * (64 * 2.2204460492503131e-16);
+        }
+
+        var pad = new PclVector3(Padding(root.Min.X, root.Max.X, layout.Offset.X, layout.Scale.X),
+            Padding(root.Min.Y, root.Max.Y, layout.Offset.Y, layout.Scale.Y),
+            Padding(root.Min.Z, root.Max.Z, layout.Offset.Z, layout.Scale.Z));
+        return double.IsFinite(pad.X) && double.IsFinite(pad.Y) && double.IsFinite(pad.Z) ? pad : null;
+    }
+
+    internal IEnumerable<PotreeNode> NodesForRead(PclReadOptions? options)
+    {
+        if (options is not { Bounds: { } bounds, SubsampleStep: 1, Strict: false } ||
+            (options.ApplyTransform && !Transform.IsIdentity) || _nodePadding is not { } padding)
+            return _nodes;
+        if (bounds.IsEmpty) return [];
+        var candidate = new PclBounds(
+            new(Math.BitDecrement(bounds.Min.X - padding.X), Math.BitDecrement(bounds.Min.Y - padding.Y),
+                Math.BitDecrement(bounds.Min.Z - padding.Z)),
+            new(Math.BitIncrement(bounds.Max.X + padding.X), Math.BitIncrement(bounds.Max.Y + padding.Y),
+                Math.BitIncrement(bounds.Max.Z + padding.Z)));
+        return _nodes.Where(node => node.SpatialBounds is not { } voxel || voxel.Intersects(candidate));
+    }
+
+    private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options, IEnumerable<PotreeNode> nodes)
     {
         options ??= PclReadOptions.Default;
         long targetCount = options.MaxPoints ?? PointCount;
@@ -88,7 +122,7 @@ public sealed class PotreeScan : PclScan
         long yielded = 0;
 
         using var sharedFile = _sharedNodeFile is null ? null : File.OpenRead(_sharedNodeFile);
-        foreach (var node in _nodes)
+        foreach (var node in nodes)
         {
             if (node.PointCount <= 0) continue;
             if (sharedFile is null && !File.Exists(node.FilePath)) continue;
@@ -281,7 +315,7 @@ public sealed class PotreeScan : PclScan
 }
 
 /// <summary>Identifies a single node data file in a Potree octree.</summary>
-internal sealed record PotreeNode(string FilePath, long ByteOffset, long ByteLength, long PointCount, PclVector3? PositionOffset = null);
+internal sealed record PotreeNode(string FilePath, long ByteOffset, long ByteLength, long PointCount, PclVector3? PositionOffset = null, PclBounds? SpatialBounds = null);
 
 internal enum NormalEncoding { None, Spheremap, Oct16, Floats }
 
