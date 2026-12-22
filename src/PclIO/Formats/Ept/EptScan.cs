@@ -33,12 +33,14 @@ public sealed class EptScan : PclScan
     private readonly IReadOnlyList<EptNode> _nodes;
     private readonly IReadOnlyList<EptDimension> _schema;
     private readonly string _dataType;
+    private readonly PclVector3? _nodePadding;
 
     internal EptScan(
         string id,
         string name,
         long pointCount,
         PclBounds bounds,
+        PclBounds octreeBounds,
         string filePath,
         IReadOnlyList<EptNode> nodes,
         IReadOnlyList<EptDimension> schema,
@@ -52,6 +54,7 @@ public sealed class EptScan : PclScan
         _nodes = nodes;
         _schema = schema;
         _dataType = dataType.ToLowerInvariant();
+        _nodePadding = GetNodePadding(octreeBounds);
 
         HasColors = schema.Any(d => d.Name is "Red" or "COLOR_0") || _dataType == "laszip";
         HasIntensities = schema.Any(d => d.Name is "Intensity") || _dataType == "laszip";
@@ -61,8 +64,60 @@ public sealed class EptScan : PclScan
     /// <inheritdoc />
     public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
     {
-        return ReadPointsFromNodes(_nodes, options);
+        return ReadPointsFromNodes(NodesForRead(options), options);
     }
+
+    // Only prune when the tile coordinates come from a known integer schema. LASzip tiles
+    // have their own header scale and offset; floating-point schemas need a different error bound.
+    private PclVector3? GetNodePadding(PclBounds root)
+    {
+        if (_dataType == "laszip") return null;
+        double? Padding(string axis, double min, double max)
+        {
+            var dims = _schema.Where(d => d.Name.Equals(axis, StringComparison.OrdinalIgnoreCase) ||
+                d.Name.Equals("pos_" + axis, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (dims.Length != 1) return null;
+            var dim = dims[0];
+            if (dim.Type is not ("signed" or "unsigned") || dim.Size is not (1 or 2 or 4) ||
+                !double.IsFinite(dim.Scale) || dim.Scale <= 0 || !double.IsFinite(dim.Offset) ||
+                !double.IsFinite(max - min)) return null;
+
+            // Allow one encoded step for quantization across a voxel face, plus roundoff
+            // from the voxel calculation and dequantization (including a large offset).
+            double magnitude = Math.Max(Math.Max(Math.Abs(min), Math.Abs(max)),
+                Math.Max(Math.Abs(dim.Offset), dim.Scale * uint.MaxValue));
+            double padding = dim.Scale + magnitude * (16 * 2.2204460492503131e-16);
+            return double.IsFinite(padding) ? padding : null;
+        }
+
+        double? x = Padding("X", root.Min.X, root.Max.X);
+        double? y = Padding("Y", root.Min.Y, root.Max.Y);
+        double? z = Padding("Z", root.Min.Z, root.Max.Z);
+        return x.HasValue && y.HasValue && z.HasValue ? new(x.Value, y.Value, z.Value) : null;
+    }
+
+    internal IEnumerable<EptNode> NodesForRead(PclReadOptions? options)
+    {
+        // Skipping tiles with a sampling step changes the phase of the running record index.
+        // Strict reads retain their existing validation, and transformed queries are not local.
+        if (options is not { Bounds: { } bounds, SubsampleStep: 1, Strict: false } ||
+            (options.ApplyTransform && !Transform.IsIdentity) || _nodePadding is not { } padding)
+            return _nodes;
+        if (bounds.IsEmpty) return [];
+
+        PclBounds candidate = new(
+            new(Math.BitDecrement(bounds.Min.X - padding.X),
+                Math.BitDecrement(bounds.Min.Y - padding.Y),
+                Math.BitDecrement(bounds.Min.Z - padding.Z)),
+            new(Math.BitIncrement(bounds.Max.X + padding.X),
+                Math.BitIncrement(bounds.Max.Y + padding.Y),
+                Math.BitIncrement(bounds.Max.Z + padding.Z)));
+        return _nodes.Where(node => !FiniteBounds(node.Bounds) || node.Bounds.Intersects(candidate));
+    }
+
+    private static bool FiniteBounds(PclBounds bounds) => !bounds.IsEmpty &&
+        double.IsFinite(bounds.Min.X) && double.IsFinite(bounds.Min.Y) && double.IsFinite(bounds.Min.Z) &&
+        double.IsFinite(bounds.Max.X) && double.IsFinite(bounds.Max.Y) && double.IsFinite(bounds.Max.Z);
 
     /// <summary>Streams points from the specified octree nodes.</summary>
     internal IEnumerable<PclPoint> ReadPointsFromNodes(IEnumerable<EptNode> nodes, PclReadOptions? options = null) =>
