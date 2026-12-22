@@ -6051,12 +6051,70 @@ public sealed class FormatTests
         }
     }
 
-    private static string WriteSinglePotreeBrotliNode(TempDirectory dir, int count, byte[] raw, string? attribute = null)
+    [Theory]
+    [InlineData("position", "\"numElements\":\"3\"", typeof(InvalidDataException))]
+    [InlineData("position", "\"numElements\":3.5", typeof(InvalidDataException))]
+    [InlineData("position", "\"numElements\":null", typeof(InvalidDataException))]
+    [InlineData("position", "\"numElements\":2", typeof(NotSupportedException))]
+    [InlineData("rgb", "\"numElements\":\"3\"", typeof(InvalidDataException))]
+    [InlineData("rgb", "\"numElements\":2", typeof(NotSupportedException))]
+    [InlineData("source id", "\"numElements\":\"1\"", typeof(InvalidDataException))]
+    [InlineData("source id", "\"numElements\":2", typeof(NotSupportedException))]
+    [InlineData("source id", "\"type\":5", typeof(InvalidDataException))]
+    [InlineData("source id", "\"type\":null", typeof(InvalidDataException))]
+    public void Potree2x_Brotli_Rejects_Malformed_Attribute_Declarations(string name, string field, Type expected)
+    {
+        using var dir = new TempDirectory();
+        string position = """{"name":"position","type":"int32","size":12}""";
+        string? extra = null;
+        int width = 16;
+        if (name == "position")
+        {
+            position = $$"""{"name":"position","type":"int32","size":12,{{field}}}""";
+        }
+        else if (name == "rgb")
+        {
+            extra = $$"""{"name":"rgb","type":"uint16","size":6,{{field}}}""";
+            width += 8;
+        }
+        else
+        {
+            extra = $$"""{"name":"{{name}}","size":2,{{field}}}""";
+            width += 2;
+        }
+
+        string path = WriteSinglePotreeBrotliNode(dir, 1, new byte[width], extra, position);
+        Assert.Throws(expected, () => PclFile.Open(path));
+    }
+
+    [Fact]
+    public void Potree2x_Brotli_Accepts_Declared_Element_Counts_And_Omitted_Scalar_Type()
+    {
+        using var dir = new TempDirectory();
+        string path = WriteSinglePotreeBrotliNode(dir, 1, new byte[16 + 8 + 1 + 2],
+            """
+            {"name":"rgb","type":"uint16","size":6,"numElements":3},
+            {"name":"classification","type":"uint8","size":1,"numElements":1},
+            {"name":"source id","size":2}
+            """,
+            """{"name":"position","type":"int32","size":12,"numElements":3}""");
+        using var doc = PclFile.Open(path);
+        var point = Assert.Single(doc.ReadAllPoints());
+        Assert.Equal(new PclColor(0, 0, 0, 255), point.Color);
+        Assert.Equal((byte)0, point.Classification);
+    }
+
+    private static string WriteSinglePotreeBrotliNode(
+        TempDirectory dir,
+        int count,
+        byte[] raw,
+        string? attribute = null,
+        string position = """{"name":"position","type":"int32","size":12}""")
     {
         string extras = attribute is null ? "" : "," + attribute;
         string manifest = dir.WriteText("metadata.json", $$"""
             {"version":"2.0","encoding":"BROTLI","points":{{count}},
-             "hierarchy":{"firstChunkSize":22},"attributes":[{"name":"position","type":"int32","size":12}{{extras}}]}
+             "hierarchy":{"firstChunkSize":22},"attributes":[{{position}}{{extras}}]}
             """);
         using var zipped = new MemoryStream();
         if (raw.Length > 0)
