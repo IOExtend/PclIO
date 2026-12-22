@@ -541,6 +541,10 @@ public sealed class PotreeDocument : PclDocument
                     nodes.Add(new PotreeNode(octreePath, offset, length, count, SpatialBounds: voxel));
                 // Both point record types can reference children in this chunk.
                 slots += BitOperations.PopCount(children);
+                // Every outstanding slot must be filled by a record still left in the
+                // chunk; reject early so the voxel queue stays bounded by the chunk size.
+                if (slots > left / entry.Length - 1)
+                    throw FormatError.Corrupted("Potree 2.x hierarchy chunk is missing referenced child records.");
                 if (voxel is { } parent)
                     for (int octant = 0; octant < 8; octant++)
                         if ((children & (1 << octant)) != 0) voxels.Enqueue(ChildBounds(parent, octant));
