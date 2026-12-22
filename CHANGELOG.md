@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Restore the coordinate origins of Potree 1.4+ child nodes.
+- Preserve the declared coordinate system from Potree 1.x and 2.x manifests in metadata and JSON output.
+
 ### Added
 
 - Read supported Brotli-compressed point nodes in Potree 2.x datasets.
