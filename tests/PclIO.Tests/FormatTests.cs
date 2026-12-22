@@ -6388,6 +6388,20 @@ public sealed class FormatTests
             error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Potree2x_Rejects_Hierarchy_Declaring_More_Children_Than_Records()
+    {
+        using var dir = new TempDirectory();
+        string manifest = WritePotree2xHierarchyFixture(dir, declaredPoints: 2, writer =>
+        {
+            WriteEntry(writer, 0, 0xFF, 1, 0, 12);
+            WriteEntry(writer, 1, 0, 1, 12, 12);
+        });
+
+        var error = Assert.Throws<InvalidDataException>(() => PotreeDocument.Open(manifest));
+        Assert.Contains("missing referenced child records", error.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

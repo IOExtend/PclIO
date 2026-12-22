@@ -92,6 +92,10 @@ public sealed class PotreeDocument : PclDocument
         }
     }
 
+    /// <inheritdoc />
+    public override IEnumerable<PclPoint> ReadAllPoints(PclReadOptions? options = null) =>
+        options is { Bounds: not null } ? _scans[0].ReadPoints(options) : base.ReadAllPoints(options);
+
     /// <summary>Opens a Potree dataset from a directory, a cloud.js file, a metadata.json file, a .hrc file, or a .bin file.</summary>
     /// <param name="path">Path of the dataset folder or manifest file.</param>
     /// <param name="options">Read options (currently unused during open; accepted for symmetry).</param>
@@ -399,7 +403,17 @@ public sealed class PotreeDocument : PclDocument
                 if (!File.Exists(hierarchyPath))
                     throw FormatError.Truncated("Potree 2.x dataset is missing hierarchy.bin.");
 
-                nodes = ReadHierarchy2x(hierarchyPath, firstChunkSize, octreeBinPath, binLength, layout.RecordSize, useBrotli);
+                // Spatial selection is only available for the explicitly declared integer
+                // coordinate layout and a finite, non-degenerate root voxel.
+                var positions = attrsElem.EnumerateArray().Where(IsPositionAttribute).ToArray();
+                bool spatial = positions.Length == 1
+                    && positions[0].TryGetProperty("type", out var t) && t.GetString() == "int32"
+                    && positions[0].TryGetProperty("size", out var size) && size.TryGetInt32(out int bytes) && bytes == 12
+                    && layout.PosIsInt32 && scale.X > 0 && scale.Y > 0 && scale.Z > 0
+                    && bounds.Size.X > 0 && bounds.Size.Y > 0 && bounds.Size.Z > 0
+                    && double.IsFinite(bounds.Size.X) && double.IsFinite(bounds.Size.Y) && double.IsFinite(bounds.Size.Z);
+                nodes = ReadHierarchy2x(hierarchyPath, firstChunkSize, octreeBinPath, binLength, layout.RecordSize, useBrotli,
+                    spatial ? bounds : null);
                 pointCount = nodes.Sum(node => node.PointCount);
                 if (root.TryGetProperty("points", out _) && pointCount != declaredPoints)
                     warnings.Add($"Potree 2.x hierarchy stores {pointCount} points, but the metadata declares {declaredPoints}.");
@@ -435,6 +449,11 @@ public sealed class PotreeDocument : PclDocument
         }
     }
 
+    private static bool IsPositionAttribute(JsonElement attribute) =>
+        attribute.ValueKind == JsonValueKind.Object && attribute.TryGetProperty("name", out var name)
+        && (string.Equals(name.GetString(), "position", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name.GetString(), "position_cartesian", StringComparison.OrdinalIgnoreCase));
+
     private static string? ReadProjection(JsonElement manifest, List<string> warnings)
     {
         if (!manifest.TryGetProperty("projection", out var value) || value.ValueKind != JsonValueKind.String)
@@ -457,15 +476,15 @@ public sealed class PotreeDocument : PclDocument
     }
 
     private static List<PotreeNode> ReadHierarchy2x(
-        string hierarchyPath, long firstChunkSize, string octreePath, long octreeLength, int recordSize, bool compressed)
+        string hierarchyPath, long firstChunkSize, string octreePath, long octreeLength, int recordSize, bool compressed, PclBounds? rootBounds)
     {
         using var hierarchy = File.OpenRead(hierarchyPath);
         var ranges = new HashSet<long>();
-        var chunks = new Queue<(long Offset, long Length)>();
+        var chunks = new Queue<(long Offset, long Length, PclBounds? Bounds)>();
         var nodes = new List<PotreeNode>();
         long totalRecords = 0;
 
-        void AddChunk(long offset, long length)
+        void AddChunk(long offset, long length, PclBounds? bounds)
         {
             if (offset < 0 || length <= 0 || offset % HierarchyRecordSize != 0
                 || length % HierarchyRecordSize != 0 || length > hierarchy.Length || offset > hierarchy.Length - length)
@@ -476,19 +495,21 @@ public sealed class PotreeDocument : PclDocument
             totalRecords += length / HierarchyRecordSize;
             if (totalRecords > MaxHierarchyRecords)
                 throw FormatError.Unsupported($"Potree 2.x hierarchy exceeds the {MaxHierarchyRecords:N0}-record limit.");
-            chunks.Enqueue((offset, length));
+            chunks.Enqueue((offset, length, bounds));
         }
 
-        AddChunk(0, firstChunkSize);
+        AddChunk(0, firstChunkSize, rootBounds);
         Span<byte> entry = stackalloc byte[HierarchyRecordSize];
         var pages = new List<(long Offset, long Length)>();
         while (chunks.TryDequeue(out var chunk))
         {
-            pages.Add(chunk);
+            pages.Add((chunk.Offset, chunk.Length));
             hierarchy.Position = chunk.Offset;
             // Records are stored breadth-first: the first record is the chunk root and
             // each child slot must be filled by a following record in the same chunk.
             long slots = 1;
+            var voxels = new Queue<PclBounds>();
+            if (chunk.Bounds is { } root) voxels.Enqueue(root);
             for (long left = chunk.Length; left > 0; left -= entry.Length)
             {
                 if (hierarchy.ReadAtLeast(entry, entry.Length, throwOnEndOfStream: false) != entry.Length)
@@ -497,6 +518,7 @@ public sealed class PotreeDocument : PclDocument
                 if (slots == 0)
                     throw FormatError.Corrupted("Potree 2.x hierarchy chunk contains an unreachable node record.");
                 slots--;
+                PclBounds? voxel = voxels.TryDequeue(out var box) ? box : null;
 
                 byte kind = entry[0];
                 byte children = entry[1];
@@ -506,7 +528,7 @@ public sealed class PotreeDocument : PclDocument
                 if (kind == 2)
                 {
                     // This entry names another hierarchy chunk, not point data.
-                    AddChunk(offset, length);
+                    AddChunk(offset, length, voxel);
                     continue;
                 }
 
@@ -516,9 +538,16 @@ public sealed class PotreeDocument : PclDocument
                     || (compressed ? (count == 0) != (length == 0) : length != count * recordSize))
                     throw FormatError.Corrupted("Potree 2.x node range or point count does not match octree.bin.");
                 if (count != 0)
-                    nodes.Add(new PotreeNode(octreePath, offset, length, count));
+                    nodes.Add(new PotreeNode(octreePath, offset, length, count, SpatialBounds: voxel));
                 // Both point record types can reference children in this chunk.
                 slots += BitOperations.PopCount(children);
+                // Every outstanding slot must be filled by a record still left in the
+                // chunk; reject early so the voxel queue stays bounded by the chunk size.
+                if (slots > left / entry.Length - 1)
+                    throw FormatError.Corrupted("Potree 2.x hierarchy chunk is missing referenced child records.");
+                if (voxel is { } parent)
+                    for (int octant = 0; octant < 8; octant++)
+                        if ((children & (1 << octant)) != 0) voxels.Enqueue(ChildBounds(parent, octant));
             }
             if (slots != 0)
                 throw FormatError.Corrupted("Potree 2.x hierarchy chunk is missing referenced child records.");
@@ -576,26 +605,28 @@ public sealed class PotreeDocument : PclDocument
         if (name.Length == 0 || name[0] != 'r')
             return null;
 
-        var lower = root.Min;
-        var upper = root.Max;
         foreach (char digit in name.AsSpan(1))
         {
             int octant = digit - '0';
             if (octant is < 0 or > 7)
                 return null;
-
-            // Each digit selects the upper or lower half independently for X,
-            // Y and Z (bits 2, 1 and 0). The directory depth is irrelevant.
-            var middle = lower * 0.5 + upper * 0.5;
-            lower = new PclVector3((octant & 4) != 0 ? middle.X : lower.X,
-                (octant & 2) != 0 ? middle.Y : lower.Y,
-                (octant & 1) != 0 ? middle.Z : lower.Z);
-            upper = new PclVector3((octant & 4) == 0 ? middle.X : upper.X,
-                (octant & 2) == 0 ? middle.Y : upper.Y,
-                (octant & 1) == 0 ? middle.Z : upper.Z);
+            root = ChildBounds(root, octant);
         }
 
-        return lower;
+        return root.Min;
+    }
+
+    private static PclBounds ChildBounds(PclBounds parent, int octant)
+    {
+        // Bits 2, 1 and 0 choose the high half of X, Y and Z respectively.
+        var lower = parent.Min;
+        var upper = parent.Max;
+        var middle = lower * 0.5 + upper * 0.5;
+        return new PclBounds(
+            new((octant & 4) != 0 ? middle.X : lower.X, (octant & 2) != 0 ? middle.Y : lower.Y,
+                (octant & 1) != 0 ? middle.Z : lower.Z),
+            new((octant & 4) == 0 ? middle.X : upper.X, (octant & 2) == 0 ? middle.Y : upper.Y,
+                (octant & 1) == 0 ? middle.Z : upper.Z));
     }
 
 }
