@@ -5627,6 +5627,93 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData(false, 0.5)]
+    [InlineData(false, -0.5)]
+    [InlineData(true, 0.5)]
+    [InlineData(true, -0.5)]
+    public void Glb_Applies_Node_Trs_Quaternion(bool inTileset, double component)
+    {
+        using var dir = new TempDirectory();
+        PntsSamplePoint[] pts =
+        [
+            new(1, 2, 3, Normal: new PclVector3(1, 0, 0)),
+            new(-4, 5, -6, Normal: new PclVector3(0, 0, 1)),
+        ];
+        // A 120 degree rotation about (1,1,1) maps x->y, y->z, z->x.
+        string path = dir.Write("trs.glb", SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasNormals: true,
+            nodeTranslation: [10, 20, 30], nodeRotation: [component, component, component, component],
+            nodeScale: new PclVector3(2, 3, -4)));
+        string matrixPath = dir.Write("matrix.glb", SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasNormals: true,
+            nodeMatrixColMajor: [0, 2, 0, 0, 0, 0, 3, 0, -4, 0, 0, 0, 10, 20, 30, 1]));
+        if (inTileset)
+        {
+            double[] parent = [0, 2, 0, 0, -3, 0, 0, 0, 0, 0, 4, 0, 100, 200, 300, 1];
+            path = dir.WriteText("trs-tileset.json", SyntheticFixtures.CreateSyntheticTilesetJson("trs.glb", parent));
+            matrixPath = dir.WriteText("matrix-tileset.json", SyntheticFixtures.CreateSyntheticTilesetJson("matrix.glb", parent));
+        }
+
+        using var doc = Tiles3dDocument.Open(path);
+        using var control = Tiles3dDocument.Open(matrixPath);
+        var world = doc.ReadAllPoints(new PclReadOptions { ApplyTransform = true }).ToArray();
+        var expected = control.ReadAllPoints(new PclReadOptions { ApplyTransform = true }).ToArray();
+        Assert.Equal(expected, world);
+        Assert.Equal(inTileset ? 34 : -2, world[0].X, 12);
+        Assert.Equal(inTileset ? 196 : 22, world[0].Y, 12);
+        Assert.Equal(inTileset ? 444 : 36, world[0].Z, 12);
+        Assert.Equal(inTileset ? new PclVector3(-1, 0, 0) : new PclVector3(0, 1, 0), world[0].Normal!.Value);
+        Assert.Equal(inTileset ? new PclVector3(0, -1, 0) : new PclVector3(-1, 0, 0), world[1].Normal!.Value);
+        var raw = doc.ReadAllPoints(new PclReadOptions { ApplyTransform = false }).ToArray();
+        Assert.Equal(1, raw[0].X);
+        Assert.Equal(2, raw[0].Y);
+        Assert.Equal(3, raw[0].Z);
+        Assert.Equal(new PclVector3(1, 0, 0), raw[0].Normal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Glb_IdentityQuaternion_KeepsScaleTranslation(bool negative)
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Normal: new PclVector3(0, 1, 0)) };
+        var scale = new PclVector3(2, 3, 4);
+        double[] translation = [10, 20, 30];
+        string original = dir.Write("scale.glb", SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasNormals: true,
+            nodeScale: scale, nodeTranslation: translation));
+        string identity = dir.Write("identity.glb", SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasNormals: true,
+            nodeScale: scale, nodeTranslation: translation, nodeRotation: [0, 0, 0, negative ? -1 : 1]));
+        using var control = Tiles3dDocument.Open(original);
+        using var doc = Tiles3dDocument.Open(identity);
+        Assert.Null(doc.Scans[0].Transform.Matrix4x4);
+        Assert.Equal(control.Scans[0].Transform, doc.Scans[0].Transform);
+        Assert.Equal(control.ReadAllPoints().ToArray(), doc.ReadAllPoints().ToArray());
+        Assert.Equal(new PclVector3(12, 26, 42), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void Glb_RotationOnlyQuaternion()
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Normal: new PclVector3(1, 0, 0)) };
+        string path = dir.Write("rotate.glb", SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasNormals: true,
+            nodeRotation: [0.5, 0.5, 0.5, 0.5]));
+        using var doc = Tiles3dDocument.Open(path);
+        var point = Assert.Single(doc.ReadAllPoints());
+        Assert.Equal(new PclVector3(3, 1, 2), point.Position);
+        Assert.Equal(new PclVector3(0, 1, 0), point.Normal!.Value);
+    }
+
+    [Fact]
+    public void Glb_RejectsZeroQuaternion()
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(1, 2, 3) };
+        string path = dir.Write("zero-rotation.glb", SyntheticFixtures.CreateSyntheticGlbPoints(pts,
+            nodeRotation: [0, 0, 0, 0]));
+        Assert.Throws<InvalidDataException>(() => Tiles3dDocument.Open(path));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
