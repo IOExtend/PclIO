@@ -5689,6 +5689,7 @@ public sealed class FormatTests
     [InlineData(2, 3)]
     [InlineData(-2, 3)]
     [InlineData(2, 2)]
+    [InlineData(0.01, 10000)]
     public void Glb_TransformsNormalWithScaleOnlyNode(double sx, double sy)
     {
         using var dir = new TempDirectory();
@@ -5718,6 +5719,38 @@ public sealed class FormatTests
         var point = Assert.Single(doc.ReadAllPoints());
         Assert.Equal(new PclVector3(10, 24, 39), point.Position);
         Assert.Null(point.Normal);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.01)]
+    public void Tiles3d_PntsNormalHandlesDependentColumns(double separation)
+    {
+        using var dir = new TempDirectory();
+        dir.Write("plane.pnts", SyntheticFixtures.CreateSyntheticPnts(
+            [new PntsSamplePoint(1, 2, 3, Normal: new PclVector3(0, 0, 1))], normalFormat: "NORMAL"));
+        // A flattening placement can have three nonzero columns: c = a + b.
+        double[] matrix = [3, 2, 1, 0, 2, 4, 4, 0, 5, 6, 5 + separation, 0, 10, 20, 30, 1];
+        string path = dir.WriteText("tileset.json", SyntheticFixtures.CreateSyntheticTilesetJson("plane.pnts", transformColMajor: matrix));
+        using var doc = PclFile.Open(path);
+        var raw = Assert.Single(doc.ReadAllPoints(new PclReadOptions { ApplyTransform = false }));
+        Assert.Equal(new PclVector3(1, 2, 3), raw.Position);
+        Assert.Equal(new PclVector3(0, 0, 1), raw.Normal);
+        var point = Assert.Single(doc.ReadAllPoints());
+        Assert.Equal(32, point.X, 8);
+        Assert.Equal(48, point.Y, 8);
+        Assert.Equal(54 + 3 * separation, point.Z, 8);
+        if (separation == 0)
+            Assert.Null(point.Normal);
+        else
+        {
+            // Cross product of the two placed tangents, with a positive determinant.
+            double length = Math.Sqrt(4 * 4 + 10 * 10 + 8 * 8);
+            var normal = point.Normal!.Value;
+            Assert.Equal(4 / length, normal.X, 8);
+            Assert.Equal(-10 / length, normal.Y, 8);
+            Assert.Equal(8 / length, normal.Z, 8);
+        }
     }
 
     [Fact]
