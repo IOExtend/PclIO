@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Transform GLB and PNTS normals with the inverse-transpose linear placement, retaining perpendicularity under nonuniform scale, shear and reflection. Singular placements leave the normal unknown.
 - Restore the coordinate origins of Potree 1.4+ child nodes.
 - Preserve the declared coordinate system from Potree 1.x and 2.x manifests in metadata and JSON output.
 
