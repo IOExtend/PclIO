@@ -30,7 +30,10 @@ internal readonly record struct TileNormalTransform(
         c = Divide(c, sz);
         PclVector3 x = Cross(b, c), y = Cross(c, a), z = Cross(a, b);
         double determinant = a.X * x.X + a.Y * x.Y + a.Z * x.Z;
-        if (determinant == 0 || !double.IsFinite(determinant)) return default;
+        // The normalized columns have components bounded by one. A dependent set
+        // can still have a nonzero determinant from roundoff; do not invent a sign.
+        // Independent column scaling keeps even strongly anisotropic scales usable.
+        if (Math.Abs(determinant) <= 1e-14 || !double.IsFinite(determinant)) return default;
 
         // Normalization cancels determinant magnitude but must retain its sign for reflections.
         return new(x, y, z, sx, sy, sz, Math.Sign(determinant));
