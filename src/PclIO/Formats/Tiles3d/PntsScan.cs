@@ -469,6 +469,8 @@ public sealed class PntsScan : PclScan
                 throw FormatError.Truncated($"batch table binary data ({_btBinLen} bytes expected, got {got})");
         }
 
+        bool applyTransform = options.ApplyTransform && !Transform.IsIdentity;
+        var normalTransform = applyTransform && HasNormals ? TileNormalTransform.Create(Transform) : default;
         long yielded = 0;
         for (long i = 0; i < PointCount; i++)
         {
@@ -478,11 +480,11 @@ public sealed class PntsScan : PclScan
                 continue;
 
             pt = pt with { Index = (ulong)yielded };
-            if (options.ApplyTransform && !Transform.IsIdentity)
+            if (applyTransform)
             {
                 pt = pt with { Position = Transform.TransformPoint(pt.Position) };
                 if (pt.Normal is { } n)
-                    pt = pt with { Normal = Transform.TransformVector(n) };
+                    pt = pt with { Normal = normalTransform.Apply(n) };
             }
 
             yield return pt;
