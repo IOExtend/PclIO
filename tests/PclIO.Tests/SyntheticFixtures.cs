@@ -2128,7 +2128,8 @@ internal static class SyntheticFixtures
         bool colorHasAlpha = false,
         bool hasNormals = false,
         bool hasIntensity = false,
-        double[]? nodeMatrixColMajor = null)
+        double[]? nodeMatrixColMajor = null,
+        PclVector3? nodeScale = null)
     {
         int count = points.Count;
 
@@ -2284,6 +2285,10 @@ internal static class SyntheticFixtures
         if (nodeMatrixColMajor != null && nodeMatrixColMajor.Length == 16)
         {
             node["matrix"] = nodeMatrixColMajor;
+        }
+        else if (nodeScale is { } scale)
+        {
+            node["scale"] = new[] { scale.X, scale.Y, scale.Z };
         }
 
         var gltfDict = new

@@ -5626,6 +5626,161 @@ public sealed class FormatTests
         Assert.Equal(3.0, raw.Z, 4);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Tiles3d_TransformsNormalsPerpendicularToPlacedTangents(bool glb, bool mirror)
+    {
+        using var dir = new TempDirectory();
+        double n = Math.Sqrt(0.5);
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Normal: new PclVector3(n, n, 0)) };
+        double sign = mirror ? -1 : 1;
+        // Rotation after nonuniform scale (and optional reflection), plus translation.
+        double[] matrix = [0, 2 * sign, 0, 0, -3, 0, 0, 0, 0, 0, 4, 0, 10, 20, 30, 1];
+        string path;
+        if (glb)
+            path = dir.Write("normal.glb", SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasNormals: true, nodeMatrixColMajor: matrix));
+        else
+        {
+            dir.Write("normal.pnts", SyntheticFixtures.CreateSyntheticPnts(pts, normalFormat: "NORMAL"));
+            path = dir.WriteText("tileset.json", SyntheticFixtures.CreateSyntheticTilesetJson("normal.pnts", transformColMajor: matrix));
+        }
+
+        using var doc = PclFile.Open(path);
+        var raw = Assert.Single(doc.ReadAllPoints(new PclReadOptions { ApplyTransform = false }));
+        Assert.Equal(new PclVector3(1, 2, 3), raw.Position);
+        Assert.Equal(n, raw.Normal!.Value.X, 6);
+        Assert.Equal(n, raw.Normal.Value.Y, 6);
+
+        var placed = Assert.Single(doc.ReadAllPoints(new PclReadOptions { ApplyTransform = true }));
+        Assert.Equal(new PclVector3(4, 20 + 2 * sign, 42), placed.Position);
+        var normal = placed.Normal!.Value;
+        Assert.Equal(-2 / Math.Sqrt(13), normal.X, 6);
+        Assert.Equal(3 * sign / Math.Sqrt(13), normal.Y, 6);
+        Assert.Equal(0, normal.Z, 6);
+        // Local tangent (1,-1,0) maps to (3,2*sign,0).
+        Assert.Equal(0, 3 * normal.X + 2 * sign * normal.Y, 6);
+        Assert.Equal(1, Math.Sqrt(normal.X * normal.X + normal.Y * normal.Y + normal.Z * normal.Z), 6);
+    }
+
+    [Fact]
+    public void Tiles3d_PntsNormalRemainsPerpendicularUnderShearedTileMatrix()
+    {
+        using var dir = new TempDirectory();
+        double n = Math.Sqrt(0.5);
+        dir.Write("normal.pnts", SyntheticFixtures.CreateSyntheticPnts(
+            [new PntsSamplePoint(1, 2, 3, Normal: new PclVector3(n, n, 0))], normalFormat: "NORMAL"));
+        double[] matrix = [2, 0, 0, 0, 1, 3, 0, 0, 0, 0, 4, 0, 10, 20, 30, 1];
+        string path = dir.WriteText("tileset.json", SyntheticFixtures.CreateSyntheticTilesetJson("normal.pnts", transformColMajor: matrix));
+        using var doc = PclFile.Open(path);
+        var p = Assert.Single(doc.ReadAllPoints());
+        Assert.Equal(new PclVector3(14, 26, 42), p.Position);
+        var normal = p.Normal!.Value;
+        Assert.Equal(3 / Math.Sqrt(10), normal.X, 6);
+        Assert.Equal(1 / Math.Sqrt(10), normal.Y, 6);
+        Assert.Equal(0, normal.Z, 6);
+        // Local tangent (1,-1,0) maps to (1,-3,0).
+        Assert.Equal(0, normal.X - 3 * normal.Y, 6);
+    }
+
+    [Theory]
+    [InlineData(2, 3)]
+    [InlineData(-2, 3)]
+    [InlineData(2, 2)]
+    [InlineData(0.01, 10000)]
+    public void Glb_TransformsNormalWithScaleOnlyNode(double sx, double sy)
+    {
+        using var dir = new TempDirectory();
+        double n = Math.Sqrt(0.5);
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Normal: new PclVector3(n, n, 0)) };
+        string path = dir.Write("scale.glb", SyntheticFixtures.CreateSyntheticGlbPoints(
+            pts, hasNormals: true, nodeScale: new PclVector3(sx, sy, 4)));
+        using var doc = PclFile.Open(path);
+        var point = Assert.Single(doc.ReadAllPoints());
+        Assert.Equal(new PclVector3(sx, 2 * sy, 12), point.Position);
+        var normal = point.Normal!.Value;
+        double length = Math.Sqrt(sx * sx + sy * sy);
+        Assert.Equal(sy * Math.Sign(sx) / length, normal.X, 6);
+        Assert.Equal(Math.Abs(sx) / length, normal.Y, 6);
+        Assert.Equal(0, sx * normal.X - sy * normal.Y, 6);
+    }
+
+    [Fact]
+    public void Tiles3d_SingularPlacementLeavesNormalUnknown()
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Normal: new PclVector3(1, 0, 0)) };
+        double[] matrix = [0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 10, 20, 30, 1];
+        string path = dir.Write("singular.glb", SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasNormals: true, nodeMatrixColMajor: matrix));
+        using var doc = PclFile.Open(path);
+        Assert.Equal(new PclVector3(1, 0, 0), Assert.Single(doc.ReadAllPoints(new PclReadOptions { ApplyTransform = false })).Normal);
+        var point = Assert.Single(doc.ReadAllPoints());
+        Assert.Equal(new PclVector3(10, 24, 39), point.Position);
+        Assert.Null(point.Normal);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.01)]
+    public void Tiles3d_PntsNormalHandlesDependentColumns(double separation)
+    {
+        using var dir = new TempDirectory();
+        dir.Write("plane.pnts", SyntheticFixtures.CreateSyntheticPnts(
+            [new PntsSamplePoint(1, 2, 3, Normal: new PclVector3(0, 0, 1))], normalFormat: "NORMAL"));
+        // A flattening placement can have three nonzero columns: c = a + b.
+        double[] matrix = [3, 2, 1, 0, 2, 4, 4, 0, 5, 6, 5 + separation, 0, 10, 20, 30, 1];
+        string path = dir.WriteText("tileset.json", SyntheticFixtures.CreateSyntheticTilesetJson("plane.pnts", transformColMajor: matrix));
+        using var doc = PclFile.Open(path);
+        var raw = Assert.Single(doc.ReadAllPoints(new PclReadOptions { ApplyTransform = false }));
+        Assert.Equal(new PclVector3(1, 2, 3), raw.Position);
+        Assert.Equal(new PclVector3(0, 0, 1), raw.Normal);
+        var point = Assert.Single(doc.ReadAllPoints());
+        Assert.Equal(32, point.X, 8);
+        Assert.Equal(48, point.Y, 8);
+        Assert.Equal(54 + 3 * separation, point.Z, 8);
+        if (separation == 0)
+            Assert.Null(point.Normal);
+        else
+        {
+            // Cross product of the two placed tangents, with a positive determinant.
+            double length = Math.Sqrt(4 * 4 + 10 * 10 + 8 * 8);
+            var normal = point.Normal!.Value;
+            Assert.Equal(4 / length, normal.X, 8);
+            Assert.Equal(-10 / length, normal.Y, 8);
+            Assert.Equal(8 / length, normal.Z, 8);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Tiles3d_KeepsZeroNormalNextToValidNormal(bool glb)
+    {
+        using var dir = new TempDirectory();
+        var pts = new[]
+        {
+            new PntsSamplePoint(1, 2, 3, Normal: new PclVector3(0, 0, 1)),
+            new PntsSamplePoint(4, 5, 6, Normal: PclVector3.Zero),
+        };
+        double[] matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 20, 30, 1];
+        string path;
+        if (glb)
+            path = dir.Write("zero.glb", SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasNormals: true, nodeMatrixColMajor: matrix));
+        else
+        {
+            dir.Write("zero.pnts", SyntheticFixtures.CreateSyntheticPnts(pts, normalFormat: "NORMAL"));
+            path = dir.WriteText("tileset.json", SyntheticFixtures.CreateSyntheticTilesetJson("zero.pnts", transformColMajor: matrix));
+        }
+
+        using var doc = PclFile.Open(path);
+        var points = doc.ReadAllPoints().ToList();
+        Assert.Equal(2, points.Count);
+        Assert.Equal(new PclVector3(0, 0, 1), points[0].Normal);
+        Assert.Equal(PclVector3.Zero, points[1].Normal);
+    }
+
     [Fact]
     public void Glb_Rejects_Truncated_Bin()
     {
