@@ -43,7 +43,8 @@ internal readonly record struct TileNormalTransform(
     {
         if (Sign == 0) return null;
         double magnitude = MaxComponent(normal);
-        if (!UsableScale(magnitude)) return null;
+        // A zero or non-finite source normal has no direction to rotate; keep it as stored.
+        if (!UsableScale(magnitude)) return normal;
         normal = Divide(normal, magnitude);
 
         // Only relative inverse column scales survive normalization. Use the smallest

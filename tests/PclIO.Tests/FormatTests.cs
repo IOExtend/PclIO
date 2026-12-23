@@ -5753,6 +5753,34 @@ public sealed class FormatTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Tiles3d_KeepsZeroNormalNextToValidNormal(bool glb)
+    {
+        using var dir = new TempDirectory();
+        var pts = new[]
+        {
+            new PntsSamplePoint(1, 2, 3, Normal: new PclVector3(0, 0, 1)),
+            new PntsSamplePoint(4, 5, 6, Normal: PclVector3.Zero),
+        };
+        double[] matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 20, 30, 1];
+        string path;
+        if (glb)
+            path = dir.Write("zero.glb", SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasNormals: true, nodeMatrixColMajor: matrix));
+        else
+        {
+            dir.Write("zero.pnts", SyntheticFixtures.CreateSyntheticPnts(pts, normalFormat: "NORMAL"));
+            path = dir.WriteText("tileset.json", SyntheticFixtures.CreateSyntheticTilesetJson("zero.pnts", transformColMajor: matrix));
+        }
+
+        using var doc = PclFile.Open(path);
+        var points = doc.ReadAllPoints().ToList();
+        Assert.Equal(2, points.Count);
+        Assert.Equal(new PclVector3(0, 0, 1), points[0].Normal);
+        Assert.Equal(PclVector3.Zero, points[1].Normal);
+    }
+
     [Fact]
     public void Glb_Rejects_Truncated_Bin()
     {
