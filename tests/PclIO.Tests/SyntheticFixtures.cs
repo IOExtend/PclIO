@@ -2129,7 +2129,9 @@ internal static class SyntheticFixtures
         bool hasNormals = false,
         bool hasIntensity = false,
         double[]? nodeMatrixColMajor = null,
-        PclVector3? nodeScale = null)
+        PclVector3? nodeScale = null,
+        double[]? nodeTranslation = null,
+        double[]? nodeRotation = null)
     {
         int count = points.Count;
 
@@ -2290,6 +2292,9 @@ internal static class SyntheticFixtures
         {
             node["scale"] = new[] { scale.X, scale.Y, scale.Z };
         }
+
+        if (nodeTranslation != null) node["translation"] = nodeTranslation;
+        if (nodeRotation != null) node["rotation"] = nodeRotation;
 
         var gltfDict = new
         {

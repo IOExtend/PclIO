@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Apply local glTF point-node quaternion rotations in scale, rotation, translation order, including accumulated tile placements; zero-length quaternions are rejected instead of being ignored.
 - Transform GLB and PNTS normals with the inverse-transpose linear placement, retaining perpendicularity under nonuniform scale, shear and reflection. Singular or numerically singular placements leave the normal unknown.
 - Restore the coordinate origins of Potree 1.4+ child nodes.
 - Preserve the declared coordinate system from Potree 1.x and 2.x manifests in metadata and JSON output.

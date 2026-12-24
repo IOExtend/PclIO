@@ -372,6 +372,34 @@ public sealed class GlbScan : PclScan
             scale = new PclVector3(s[0], s[1], s[2]);
         }
 
+        if (node.TryGetProperty("rotation", out var rElem) && rElem.ValueKind == JsonValueKind.Array && rElem.GetArrayLength() == 4)
+        {
+            // glTF uses a unit quaternion (X,Y,Z,W) and applies scale, rotation, then translation.
+            double[] q = rElem.EnumerateArray().Select(e => e.GetDouble()).ToArray();
+            double norm = Math.Sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+            if (!(norm > 0) || !double.IsFinite(norm))
+                throw FormatError.Corrupted("glTF node rotation must be a unit quaternion.");
+            double x = q[0] / norm, y = q[1] / norm, z = q[2] / norm, w = q[3] / norm;
+
+            if (x == 0 && y == 0 && z == 0)
+                return new PclTransform { Translation = translation, Scale = scale };
+
+            // PclTransform applies matrices in row-major order. Scale the rotation's columns
+            // so both standalone scans and accumulated tile matrices use the same T*R*S.
+            return new PclTransform
+            {
+                Translation = translation,
+                Scale = scale,
+                Matrix4x4 =
+                [
+                    (1 - 2 * (y * y + z * z)) * scale.X, 2 * (x * y - z * w) * scale.Y, 2 * (x * z + y * w) * scale.Z, translation.X,
+                    2 * (x * y + z * w) * scale.X, (1 - 2 * (x * x + z * z)) * scale.Y, 2 * (y * z - x * w) * scale.Z, translation.Y,
+                    2 * (x * z - y * w) * scale.X, 2 * (y * z + x * w) * scale.Y, (1 - 2 * (x * x + y * y)) * scale.Z, translation.Z,
+                    0, 0, 0, 1
+                ],
+            };
+        }
+
         return new PclTransform { Translation = translation, Scale = scale };
     }
 
