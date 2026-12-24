@@ -5654,6 +5654,12 @@ public sealed class FormatTests
 
         using var doc = Tiles3dDocument.Open(path);
         using var control = Tiles3dDocument.Open(matrixPath);
+        if (!inTileset)
+        {
+            Assert.Equal(new PclVector3(10, 20, 30), doc.Scans[0].Transform.Translation);
+            Assert.Equal(new PclVector3(2, 3, -4), doc.Scans[0].Transform.Scale);
+        }
+
         var world = doc.ReadAllPoints(new PclReadOptions { ApplyTransform = true }).ToArray();
         var expected = control.ReadAllPoints(new PclReadOptions { ApplyTransform = true }).ToArray();
         Assert.Equal(expected, world);

@@ -388,6 +388,8 @@ public sealed class GlbScan : PclScan
             // so both standalone scans and accumulated tile matrices use the same T*R*S.
             return new PclTransform
             {
+                Translation = translation,
+                Scale = scale,
                 Matrix4x4 =
                 [
                     (1 - 2 * (y * y + z * z)) * scale.X, 2 * (x * y - z * w) * scale.Y, 2 * (x * z + y * w) * scale.Z, translation.X,
