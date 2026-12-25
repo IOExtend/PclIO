@@ -10,7 +10,8 @@ namespace PclIO.Formats.Pts;
 /// whitespace-separated numbers: 3 columns (XYZ), 4 columns (XYZ and intensity), 6 columns (XYZ and RGB colour,
 /// or XYZ and unit normals), 7 columns (XYZ, intensity and RGB colour, or XYZ, intensity and unit normals),
 /// 8 columns (XYZ, intensity, RGB and alpha), 9 columns (XYZ, RGB and normals) or 10 columns (XYZ, intensity,
-/// RGB and normals). Points whose coordinates are not finite are skipped.
+/// RGB and normals). Points whose coordinates are not finite are skipped. A file of several sections, each a count
+/// line followed by its points (as Cyclone writes one section per scan), is read as one scan per section.
 /// </para>
 /// <para>
 /// Not read (reported with <see cref="InvalidDataException"/>): files with malformed or negative counts,
@@ -31,8 +32,8 @@ public sealed class PtsDocument : PclDocument
     /// <summary>True when the file begins with an explicit point count line.</summary>
     public bool HasCountHeader => _header.HasCountHeader;
 
-    /// <summary>The declared point count from the header line, or -1 when the count line is absent.</summary>
-    public long DeclaredPointCount => _header.DeclaredPointCount;
+    /// <summary>The declared point count from the count lines of all sections, or -1 when the count line is absent.</summary>
+    public long DeclaredPointCount { get; }
 
     /// <inheritdoc />
     public override IReadOnlyList<PclScan> Scans => _scans;
@@ -40,17 +41,25 @@ public sealed class PtsDocument : PclDocument
 
     private readonly PtsHeader _header;
 
-    private PtsDocument(string path, long fileSize, PtsHeader header)
+    private PtsDocument(string path, long fileSize, List<PtsHeader> sections, List<string> warnings)
         : base(path, fileSize)
     {
+        var header = sections[0];
         _header = header;
+        DeclaredPointCount = header.HasCountHeader ? sections.Sum(section => section.DeclaredPointCount) : -1;
         _metadata["Format"] = "Leica PTS";
         _metadata["Columns"] = header.Columns.ToString(CultureInfo.InvariantCulture);
         if (header.HasCountHeader)
-            _metadata["DeclaredPoints"] = header.DeclaredPointCount.ToString(CultureInfo.InvariantCulture);
+            _metadata["DeclaredPoints"] = DeclaredPointCount.ToString(CultureInfo.InvariantCulture);
+        _warnings.AddRange(warnings);
 
         string name = Path.GetFileNameWithoutExtension(path);
-        _scans.Add(new PtsScan("0", name, header.EffectivePointCount, path, header, this));
+        for (int i = 0; i < sections.Count; i++)
+        {
+            string scanName = sections.Count == 1 ? name : $"{name} ({i + 1})";
+            _scans.Add(new PtsScan(i.ToString(CultureInfo.InvariantCulture), scanName, sections[i].EffectivePointCount,
+                path, sections[i], this));
+        }
     }
 
     /// <summary>Opens a PTS point cloud file and inspects its structure.</summary>
@@ -65,93 +74,115 @@ public sealed class PtsDocument : PclDocument
         if (!fi.Exists) throw new FileNotFoundException("PTS file not found.", path);
 
         using var fs = File.OpenRead(path);
-        var header = ReadHeader(fs, fi.Length);
-        return new PtsDocument(path, fi.Length, header);
+        var warnings = new List<string>();
+        var sections = ReadSections(fs, fi.Length, warnings);
+        return new PtsDocument(path, fi.Length, sections, warnings);
     }
 
-    private static PtsHeader ReadHeader(FileStream fs, long fileLength)
+    private static List<PtsHeader> ReadSections(FileStream fs, long fileLength, List<string> warnings)
     {
         using var reader = new StreamReader(fs, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true,
             bufferSize: 65536, leaveOpen: true);
 
-        string? line;
-        string? firstNonEmpty = null;
         long lineIndex = 0;
+        string? firstNonEmpty = NextNonEmptyLine(reader, ref lineIndex);
+        if (firstNonEmpty == null)
+            throw FormatError.Truncated("PTS header");
 
+        Span<Range> ranges = stackalloc Range[16];
+        if (!TryParseCountLine(firstNonEmpty, ranges, out long count))
+        {
+            // Headerless PTS: count all non-empty lines to find the point count.
+            var layout = ReadLayout(firstNonEmpty, ranges, (int)lineIndex, hasCount: false, declaredCount: -1, countLine: 0);
+            long countLines = 1;
+            while (NextNonEmptyLine(reader, ref lineIndex) != null)
+                countLines++;
+            return [layout with { EffectivePointCount = countLines }];
+        }
+
+        // One or more sections, each a count line and its points. A point record has at least three numbers, so a
+        // line with one integer after the declared points of a section starts the next section.
+        var sections = new List<PtsHeader>();
+        long declaredTotal = 0;
+        long countLine = lineIndex;
+        while (true)
+        {
+            if (count < 0)
+                throw FormatError.Corrupted("PTS point count cannot be negative.");
+
+            // A point record requires at least 5 bytes (e.g. "0 0 0\n").
+            declaredTotal += count;
+            if (declaredTotal > fileLength / 5)
+                throw FormatError.Corrupted("Declared PTS point count exceeds the physical capacity of the file.");
+
+            if (count == 0)
+            {
+                var previous = sections.Count > 0 ? sections[^1] : null;
+                sections.Add(new PtsHeader(
+                    HasCountHeader: true,
+                    DeclaredPointCount: 0,
+                    EffectivePointCount: 0,
+                    Columns: previous?.Columns ?? 7,
+                    HasColors: previous?.HasColors ?? false,
+                    HasIntensities: previous?.HasIntensities ?? false,
+                    HasNormals: previous?.HasNormals ?? false,
+                    NormalsAt: previous?.NormalsAt ?? -1,
+                    IntensityAt: previous?.IntensityAt ?? -1,
+                    ColorAt: previous?.ColorAt ?? -1,
+                    AlphaAt: previous?.AlphaAt ?? -1,
+                    CountLine: countLine));
+            }
+            else
+            {
+                string? firstPointLine = NextNonEmptyLine(reader, ref lineIndex)
+                    ?? throw FormatError.Truncated("PTS points");
+                sections.Add(ReadLayout(firstPointLine, ranges, (int)lineIndex, hasCount: true, declaredCount: count, countLine));
+
+                long seen = 1;
+                while (seen < count && NextNonEmptyLine(reader, ref lineIndex) != null)
+                    seen++;
+                if (seen < count)
+                    break; // truncated; reported when the section is read
+            }
+
+            string? next = NextNonEmptyLine(reader, ref lineIndex);
+            if (next == null)
+                break;
+            if (!TryParseCountLine(next, ranges, out count))
+            {
+                warnings.Add($"PTS lines from line {lineIndex} on follow the declared points and are not read.");
+                break;
+            }
+            countLine = lineIndex;
+        }
+
+        return sections;
+    }
+
+    private static string? NextNonEmptyLine(StreamReader reader, ref long lineIndex)
+    {
+        string? line;
         while ((line = reader.ReadLine()) != null)
         {
             lineIndex++;
             if (line.Length > MaxLineLength)
                 throw FormatError.Corrupted($"PTS line {lineIndex} exceeds maximum length.");
-
             if (!string.IsNullOrWhiteSpace(line))
-            {
-                firstNonEmpty = line.Trim();
-                break;
-            }
+                return line.Trim();
         }
+        return null;
+    }
 
-        if (firstNonEmpty == null)
-            throw FormatError.Truncated("PTS header");
+    private static bool TryParseCountLine(string line, Span<Range> ranges, out long count)
+    {
+        count = 0;
+        return SplitTokens(line.AsSpan(), ranges) == 1 &&
+               long.TryParse(line.AsSpan(), NumberStyles.Integer, CultureInfo.InvariantCulture, out count);
+    }
 
-        Span<Range> ranges = stackalloc Range[16];
-        int firstTokens = SplitTokens(firstNonEmpty.AsSpan(), ranges);
-
-        bool hasCount = false;
-        long declaredCount = -1;
-        string? firstPointLine = null;
-        int pointLineIndex = 1;
-
-        if (firstTokens == 1 && long.TryParse(firstNonEmpty.AsSpan(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long count))
-        {
-            hasCount = true;
-            declaredCount = count;
-            if (declaredCount < 0)
-                throw FormatError.Corrupted("PTS point count cannot be negative.");
-
-            // A point record requires at least 5 bytes (e.g. "0 0 0\n").
-            if (declaredCount > fileLength / 5)
-                throw FormatError.Corrupted("Declared PTS point count exceeds the physical capacity of the file.");
-
-            if (declaredCount == 0)
-            {
-                return new PtsHeader(
-                    HasCountHeader: true,
-                    DeclaredPointCount: 0,
-                    EffectivePointCount: 0,
-                    Columns: 7,
-                    HasColors: false,
-                    HasIntensities: false,
-                    HasNormals: false,
-                    NormalsAt: -1,
-                    IntensityAt: -1,
-                    ColorAt: -1,
-                    AlphaAt: -1);
-            }
-
-            while ((line = reader.ReadLine()) != null)
-            {
-                lineIndex++;
-                if (line.Length > MaxLineLength)
-                    throw FormatError.Corrupted($"PTS line {lineIndex} exceeds maximum length.");
-
-                if (!string.IsNullOrWhiteSpace(line))
-                {
-                    firstPointLine = line.Trim();
-                    pointLineIndex = (int)lineIndex;
-                    break;
-                }
-            }
-
-            if (firstPointLine == null)
-                throw FormatError.Truncated("PTS points");
-        }
-        else
-        {
-            firstPointLine = firstNonEmpty;
-            pointLineIndex = (int)lineIndex;
-        }
-
+    private static PtsHeader ReadLayout(string firstPointLine, Span<Range> ranges, int pointLineIndex, bool hasCount,
+        long declaredCount, long countLine)
+    {
         int columns = SplitTokens(firstPointLine.AsSpan(), ranges);
         if (columns is not (3 or 4 or 6 or 7 or 8 or 9 or 10))
             throw FormatError.Unsupported($"PTS column count {columns} is not supported; expected 3, 4, 6, 7, 8, 9 or 10 columns.");
@@ -160,26 +191,10 @@ public sealed class PtsDocument : PclDocument
             out bool hasColors, out bool hasIntensities, out bool hasNormals,
             out int intensityAt, out int colorAt, out int alphaAt, out int normalsAt);
 
-        long effectiveCount = declaredCount;
-        if (!hasCount)
-        {
-            // Headerless PTS: count remaining lines to find total point count.
-            long countLines = 1;
-            while ((line = reader.ReadLine()) != null)
-            {
-                lineIndex++;
-                if (line.Length > MaxLineLength)
-                    throw FormatError.Corrupted($"PTS line {lineIndex} exceeds maximum length.");
-                if (!string.IsNullOrWhiteSpace(line))
-                    countLines++;
-            }
-            effectiveCount = countLines;
-        }
-
         return new PtsHeader(
             HasCountHeader: hasCount,
             DeclaredPointCount: declaredCount,
-            EffectivePointCount: effectiveCount,
+            EffectivePointCount: declaredCount,
             Columns: columns,
             HasColors: hasColors,
             HasIntensities: hasIntensities,
@@ -187,7 +202,8 @@ public sealed class PtsDocument : PclDocument
             NormalsAt: normalsAt,
             IntensityAt: intensityAt,
             ColorAt: colorAt,
-            AlphaAt: alphaAt);
+            AlphaAt: alphaAt,
+            CountLine: countLine);
     }
 
     private static void DetermineLayout(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, int columns, int lineNumber,
@@ -370,7 +386,8 @@ public sealed class PtsDocument : PclDocument
         int NormalsAt,
         int IntensityAt,
         int ColorAt,
-        int AlphaAt);
+        int AlphaAt,
+        long CountLine);
 }
 
 /// <summary>Represents a point scan inside a Leica PTS file.</summary>
@@ -431,15 +448,14 @@ public sealed class PtsScan : PclScan
         string? line;
         long lineIndex = 0;
 
-        // Skip leading whitespace / blank lines and count header line if present
+        // Skip to the count line of this scan's section, and past it
         if (_header.HasCountHeader)
         {
-            while ((line = reader.ReadLine()) != null)
+            while (lineIndex < _header.CountLine && (line = reader.ReadLine()) != null)
             {
                 lineIndex++;
                 if (line.Length > MaxLineLength)
                     throw FormatError.Corrupted($"PTS line {lineIndex} exceeds maximum length.");
-                if (!string.IsNullOrWhiteSpace(line)) break;
             }
         }
 

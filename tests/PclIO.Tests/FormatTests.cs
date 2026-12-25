@@ -3885,6 +3885,53 @@ public sealed class FormatTests
         AssertNear(new PclVector3(1, 2, 3), points[0].Position);
     }
 
+    [Fact]
+    public void Pts_Reads_Each_Section_As_A_Scan()
+    {
+        using var dir = new TempDirectory();
+        using var doc = PtsDocument.Open(dir.WriteText("sections.pts",
+            "2\n1 2 3 10 1 2 3\n4 5 6 10 1 2 3\n\n3\n7 8 9\n1 1 1\n2 2 2\n0\n1\n5 5 5 20\n"));
+
+        Assert.Equal(6, doc.DeclaredPointCount);
+        Assert.Equal("6", doc.Metadata["DeclaredPoints"]);
+        Assert.Empty(doc.Warnings);
+        Assert.Equal(["0", "1", "2", "3"], doc.Scans.Select(scan => scan.Id));
+        Assert.Equal(["sections (1)", "sections (2)", "sections (3)", "sections (4)"], doc.Scans.Select(scan => scan.Name));
+        Assert.Equal([2L, 3L, 0L, 1L], doc.Scans.Select(scan => scan.PointCount));
+        Assert.True(doc.Scans[0].HasColors);
+        Assert.False(doc.Scans[1].HasColors);
+        Assert.True(doc.Scans[3].HasIntensities);
+
+        AssertNear(new PclVector3(4, 5, 6), doc.Scans[0].ReadPoints(NoTransform).Last().Position);
+        Assert.Equal([new PclVector3(7, 8, 9), new PclVector3(1, 1, 1), new PclVector3(2, 2, 2)],
+            doc.Scans[1].ReadPoints(NoTransform).Select(point => point.Position));
+        Assert.Empty(doc.Scans[2].ReadPoints(NoTransform));
+        var last = Assert.Single(doc.Scans[3].ReadPoints(NoTransform));
+        AssertNear(new PclVector3(5, 5, 5), last.Position);
+        Assert.Equal(20f, last.Intensity);
+        Assert.Equal(6, doc.ReadAllPoints().Count());
+    }
+
+    [Fact]
+    public void Pts_Warns_About_Lines_After_The_Declared_Points()
+    {
+        using var dir = new TempDirectory();
+        using var doc = PtsDocument.Open(dir.WriteText("extra.pts", "1\n1 2 3\n4 5 6\n"));
+
+        var scan = Assert.Single(doc.Scans);
+        Assert.Equal(1, scan.PointCount);
+        Assert.Single(scan.ReadPoints(NoTransform));
+        Assert.Contains("line 3", Assert.Single(doc.Warnings));
+    }
+
+    [Fact]
+    public void Pts_Rejects_A_Later_Section_With_A_Negative_Count()
+    {
+        using var dir = new TempDirectory();
+        Assert.Throws<InvalidDataException>(() =>
+            PtsDocument.Open(dir.WriteText("bad.pts", "1\n1 2 3\n-2\n4 5 6\n")));
+    }
+
     [Theory]
     [InlineData(3)]
     [InlineData(4)]
