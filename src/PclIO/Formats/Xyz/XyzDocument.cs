@@ -113,7 +113,7 @@ public sealed class XyzDocument : PclDocument
                 trimmed.StartsWith("//", StringComparison.Ordinal))
             {
                 // Check if this comment line is an explicit header, e.g. "# x,y,z" or "// x y z"
-                string stripped = trimmed.TrimStart('#', '/', ' ');
+                string stripped = StripCommentPrefix(trimmed, commentPrefix);
                 if (stripped.Length > 0 && options?.TextColumns == null)
                 {
                     char candDelim = options?.TextDelimiter ?? DetectDelimiter(stripped);
@@ -149,12 +149,15 @@ public sealed class XyzDocument : PclDocument
         if (options?.TextColumns != null)
         {
             layout = ParseColumnLayoutFromText(options.TextColumns);
+            if (layout.TotalColumns > ranges.Length)
+                throw FormatError.Unsupported($"Delimited text TextColumns has {layout.TotalColumns} columns; at most {ranges.Length} are supported.");
 
             // Check if firstCandidateLine is a header line matching layout column names or non-numeric
             int candTokens = SplitTokens(firstCandidateLine.AsSpan(), delimiter, ranges);
             if (firstCandidateIsCommentHeader ||
                 IsHeaderTokens(firstCandidateLine.AsSpan(), ranges, candTokens, out _, out _, out _) ||
-                !IsCoordinateLineNumeric(firstCandidateLine.AsSpan(), ranges, layout))
+                (!IsCoordinateLineNumeric(firstCandidateLine.AsSpan(), ranges, candTokens, layout) &&
+                 !IsShortNumericLine(firstCandidateLine.AsSpan(), ranges, candTokens, layout)))
             {
                 hasHeader = true;
             }
@@ -251,13 +254,24 @@ public sealed class XyzDocument : PclDocument
         }
     }
 
-    private static bool IsCoordinateLineNumeric(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, XyzColumnLayout layout)
+    private static bool IsCoordinateLineNumeric(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, int count, XyzColumnLayout layout)
     {
         int maxIdx = Math.Max(layout.XIndex, Math.Max(layout.YIndex, layout.ZIndex));
-        if (ranges.Length <= maxIdx) return false;
+        if (Math.Min(count, ranges.Length) <= maxIdx) return false;
         return double.TryParse(span[ranges[layout.XIndex]], NumberStyles.Float, CultureInfo.InvariantCulture, out _) &&
                double.TryParse(span[ranges[layout.YIndex]], NumberStyles.Float, CultureInfo.InvariantCulture, out _) &&
                double.TryParse(span[ranges[layout.ZIndex]], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+    }
+
+    // A first line of numbers that is too short for the layout is a broken data line, not a header to drop.
+    private static bool IsShortNumericLine(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, int count, XyzColumnLayout layout)
+    {
+        if (count == 0 || count >= layout.TotalColumns || count > ranges.Length) return false;
+        for (int i = 0; i < count; i++)
+        {
+            if (!double.TryParse(span[ranges[i]], NumberStyles.Float, CultureInfo.InvariantCulture, out _)) return false;
+        }
+        return true;
     }
 
     internal static XyzColumnLayout ParseColumnLayoutFromText(string text)
@@ -429,6 +443,16 @@ public sealed class XyzDocument : PclDocument
         return ' ';
     }
 
+    // Removes the comment marker that matched (the TextCommentPrefix, repeated, or "//") and the blanks after it.
+    private static string StripCommentPrefix(string line, string commentPrefix)
+    {
+        ReadOnlySpan<char> rest = line.AsSpan();
+        string marker = commentPrefix.Length > 0 && rest.StartsWith(commentPrefix, StringComparison.Ordinal) ? commentPrefix : "//";
+        while (rest.StartsWith(marker, StringComparison.Ordinal))
+            rest = rest[marker.Length..].TrimStart([' ', '\t']);
+        return rest.ToString();
+    }
+
     internal static int SplitTokens(ReadOnlySpan<char> line, char delimiter, Span<Range> ranges)
     {
         int count = 0;
@@ -479,7 +503,8 @@ public sealed class XyzDocument : PclDocument
         xIdx = -1;
         yIdx = -1;
         zIdx = -1;
-        if (count < 3) return false;
+        // SplitTokens stores at most ranges.Length tokens; a longer line (a long comment) is no header
+        if (count < 3 || count > ranges.Length) return false;
 
         for (int i = 0; i < count; i++)
         {

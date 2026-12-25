@@ -4645,6 +4645,58 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void Xyz_Skips_A_Comment_Longer_Than_The_Column_Limit()
+    {
+        using var dir = new TempDirectory();
+        string comment = "# " + string.Join(' ', Enumerable.Range(0, 70).Select(i => $"word{i}"));
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(comment + "\n1 2 3\n4 5 6\n");
+
+        using var doc = XyzDocument.Open(dir.Write("long_comment.xyz", bytes));
+        Assert.False(doc.HasHeader);
+        Assert.Equal(2, doc.ReadAllPoints().Count());
+    }
+
+    [Fact]
+    public void Xyz_Rejects_TextColumns_Wider_Than_The_Column_Limit()
+    {
+        using var dir = new TempDirectory();
+        string columns = "x,y,z," + string.Join(',', Enumerable.Range(0, 70).Select(i => $"c{i}"));
+        string row = string.Join(' ', Enumerable.Range(0, 73).Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(row + "\n" + row + "\n");
+
+        var error = Assert.ThrowsAny<Exception>(() =>
+            XyzDocument.Open(dir.Write("wide.xyz", bytes), new PclReadOptions { TextColumns = columns }));
+        Assert.IsNotType<IndexOutOfRangeException>(error);
+        Assert.Contains("at most 64", error.Message);
+    }
+
+    [Theory]
+    [InlineData("%", "% x y z")]
+    [InlineData("%", "%% x y z")]
+    [InlineData("!", "!x y z")]
+    public void Xyz_Recognizes_Header_After_A_Custom_Comment_Prefix(string prefix, string header)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(header + "\n1 2 3\n4 5 6\n");
+
+        using var doc = XyzDocument.Open(dir.Write("custom_prefix.xyz", bytes), new PclReadOptions { TextCommentPrefix = prefix });
+        Assert.True(doc.HasHeader);
+        var points = doc.ReadAllPoints().ToList();
+        Assert.Equal(2, points.Count);
+        AssertNear(new PclVector3(4, 5, 6), points[1].Position);
+    }
+
+    [Fact]
+    public void Xyz_Rejects_A_Short_First_Line_With_TextColumns()
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes("1 2\n4 5 6\n");
+
+        Assert.ThrowsAny<InvalidDataException>(() =>
+            XyzDocument.Open(dir.Write("short.xyz", bytes), new PclReadOptions { TextColumns = "x,y,z" }));
+    }
+
+    [Fact]
     public void Xyz_Skips_Non_Finite_Coordinates()
     {
         using var dir = new TempDirectory();
