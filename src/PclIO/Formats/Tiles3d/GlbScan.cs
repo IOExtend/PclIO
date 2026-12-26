@@ -130,27 +130,32 @@ public sealed class GlbScan : PclScan
         byte[] jsonBytes = new byte[jsonChunkLen];
         stream.ReadExactly(jsonBytes);
 
-        // Read Chunk 1 (BIN) if present
-        int binChunkOffset = 12 + 8 + (int)jsonChunkLen;
+        // The chunks after JSON, up to the declared length: each header and payload must fit it, and the BIN chunk, if
+        // any, comes right after JSON; a complete chunk of another type is skipped
+        int binChunkOffset = 0;
         int binChunkLen = 0;
-
-        if (binChunkOffset + 8 <= totalLength)
+        long chunkAt = 12 + 8 + (long)jsonChunkLen;
+        bool second = true;
+        Span<byte> chunkHeader = stackalloc byte[8];
+        while (chunkAt < totalLength)
         {
-            stream.Position = binChunkOffset;
-            Span<byte> chunk1Header = stackalloc byte[8];
-            int read = stream.ReadAtLeast(chunk1Header, 8, throwOnEndOfStream: false);
-            if (read == 8)
+            if (totalLength - chunkAt < 8)
+                throw FormatError.Corrupted($"glTF declares {totalLength - chunkAt} more bytes after its last chunk, too few for a chunk header.");
+            stream.Position = chunkAt;
+            stream.ReadExactly(chunkHeader);
+            uint chunkLen = BinaryPrimitives.ReadUInt32LittleEndian(chunkHeader[0..4]);
+            uint chunkType = BinaryPrimitives.ReadUInt32LittleEndian(chunkHeader[4..8]);
+            long payloadAt = chunkAt + 8;
+            if (chunkLen > totalLength - payloadAt)
+                throw FormatError.Corrupted($"glTF chunk length {chunkLen} exceeds the {totalLength - payloadAt} bytes left in the file.");
+            if (second && chunkType == 0x004E4942) // "BIN\0"
             {
-                uint binLen = BinaryPrimitives.ReadUInt32LittleEndian(chunk1Header[0..4]);
-                uint binType = BinaryPrimitives.ReadUInt32LittleEndian(chunk1Header[4..8]);
-                if (binType == 0x004E4942) // "BIN\0"
-                {
-                    binChunkOffset += 8;
-                    if (binLen > totalLength - binChunkOffset)
-                        throw FormatError.Corrupted($"glTF binary chunk length {binLen} exceeds the {totalLength - binChunkOffset} bytes left in the file.");
-                    binChunkLen = (int)binLen;
-                }
+                binChunkOffset = (int)payloadAt;
+                binChunkLen = (int)chunkLen;
             }
+
+            chunkAt = payloadAt + chunkLen;
+            second = false;
         }
 
         JsonDocument doc;
@@ -165,7 +170,7 @@ public sealed class GlbScan : PclScan
 
         using (doc)
         {
-            var root = doc.RootElement;
+            var root = RequireObject(doc.RootElement, "glTF root");
             if (!root.TryGetProperty("meshes", out var meshesElem) || meshesElem.ValueKind != JsonValueKind.Array)
                 return [];
 
@@ -177,6 +182,7 @@ public sealed class GlbScan : PclScan
 
             var accessors = accessorsElem.EnumerateArray().ToArray();
             var bufferViews = bufferViewsElem.EnumerateArray().ToArray();
+            int binBufferLength = BinBufferLength(root, binChunkLen);
 
             // Build node transform mapping: meshIndex -> PclTransform
             var meshTransforms = new Dictionary<int, PclTransform>();
@@ -184,7 +190,7 @@ public sealed class GlbScan : PclScan
             {
                 foreach (var node in nodesElem.EnumerateArray())
                 {
-                    if (TryIndex(node, "mesh", int.MaxValue, "node mesh", out int mIdx))
+                    if (TryIndex(RequireObject(node, "glTF node"), "mesh", meshesElem.GetArrayLength(), "node mesh", out int mIdx))
                     {
                         var t = ParseNodeTransform(node);
                         meshTransforms[mIdx] = t;
@@ -195,15 +201,17 @@ public sealed class GlbScan : PclScan
             var scans = new List<GlbScan>();
             int meshIndex = 0;
 
-            foreach (var mesh in meshesElem.EnumerateArray())
+            foreach (var meshEntry in meshesElem.EnumerateArray())
             {
+                var mesh = RequireObject(meshEntry, "glTF mesh");
                 string meshName = JsonString(mesh, "name") ?? $"mesh_{meshIndex}";
 
                 if (mesh.TryGetProperty("primitives", out var primsElem) && primsElem.ValueKind == JsonValueKind.Array)
                 {
                     int primIndex = 0;
-                    foreach (var prim in primsElem.EnumerateArray())
+                    foreach (var primEntry in primsElem.EnumerateArray())
                     {
+                        var prim = RequireObject(primEntry, "glTF primitive");
                         // Primitive mode: 0 = POINTS. Default is 4 (TRIANGLES).
                         int mode = JsonInt(prim, "mode", 4);
                         if (mode != 0)
@@ -221,7 +229,7 @@ public sealed class GlbScan : PclScan
                         if (!TryIndex(attrs, "POSITION", accessors.Length, "POSITION accessor", out int posAccIdx))
                             throw FormatError.Corrupted("Point primitive is missing valid POSITION accessor.");
 
-                        AccessorDesc posDesc = ParseAccessor(accessors[posAccIdx], bufferViews, binChunkLen);
+                        AccessorDesc posDesc = ParseAccessor(accessors[posAccIdx], bufferViews, binBufferLength);
                         if (posDesc.ComponentType != 5126 || posDesc.Type != "VEC3")
                             throw FormatError.Unsupported("glTF POSITION accessor must have componentType FLOAT (5126) and type VEC3.");
 
@@ -242,7 +250,7 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? colDesc = null;
                         if (TryIndex(attrs, "COLOR_0", accessors.Length, "COLOR_0 accessor", out int colAccIdx))
                         {
-                            colDesc = ParseAccessor(accessors[colAccIdx], bufferViews, binChunkLen);
+                            colDesc = ParseAccessor(accessors[colAccIdx], bufferViews, binBufferLength);
                             // A colour reads three or four components of its element
                             if (colDesc.Type is not ("VEC3" or "VEC4"))
                                 throw FormatError.Unsupported("glTF COLOR_0 accessor must have type VEC3 or VEC4.");
@@ -253,7 +261,7 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? normDesc = null;
                         if (TryIndex(attrs, "NORMAL", accessors.Length, "NORMAL accessor", out int normAccIdx))
                         {
-                            normDesc = ParseAccessor(accessors[normAccIdx], bufferViews, binChunkLen);
+                            normDesc = ParseAccessor(accessors[normAccIdx], bufferViews, binBufferLength);
                             if (normDesc.Type != "VEC3" || normDesc.ComponentType != 5126)
                                 throw FormatError.Unsupported("glTF NORMAL accessor must have componentType FLOAT (5126) and type VEC3.");
                             RequireCount(normDesc, posDesc, "NORMAL");
@@ -263,7 +271,7 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? intDesc = null;
                         if (TryIndex(attrs, attrs.TryGetProperty("_INTENSITY", out _) ? "_INTENSITY" : "INTENSITY", accessors.Length, "intensity accessor", out int intAccIdx))
                         {
-                            intDesc = ParseAccessor(accessors[intAccIdx], bufferViews, binChunkLen);
+                            intDesc = ParseAccessor(accessors[intAccIdx], bufferViews, binBufferLength);
                             RequireCount(intDesc, posDesc, "intensity");
                         }
 
@@ -303,12 +311,18 @@ public sealed class GlbScan : PclScan
         }
     }
 
-    private static AccessorDesc ParseAccessor(JsonElement accessorElem, JsonElement[] bufferViews, int binChunkLen)
+    private static AccessorDesc ParseAccessor(JsonElement accessorEntry, JsonElement[] bufferViews, int binBufferLength)
     {
+        var accessorElem = RequireObject(accessorEntry, "glTF accessor");
         if (!TryIndex(accessorElem, "bufferView", bufferViews.Length, "accessor bufferView", out int bvIdx))
             throw FormatError.Corrupted("Accessor bufferView index out of range.");
 
-        var bv = bufferViews[bvIdx];
+        var bv = RequireObject(bufferViews[bvIdx], "glTF bufferView");
+        // Only the buffer the BIN chunk holds is read; a view of another buffer is refused, not read from it
+        if (!TryIndex(bv, "buffer", int.MaxValue, "bufferView buffer", out int bufferIdx))
+            throw FormatError.Corrupted("glTF bufferView has no buffer.");
+        if (bufferIdx != 0)
+            throw FormatError.Unsupported($"glTF bufferView reads buffer {bufferIdx}; only the binary chunk's buffer 0 is supported.");
         int bvOffset = JsonInt(bv, "byteOffset", 0);
         int bvStride = JsonInt(bv, "byteStride", 0);
         if (!bv.TryGetProperty("byteLength", out _))
@@ -326,10 +340,13 @@ public sealed class GlbScan : PclScan
             throw FormatError.Corrupted("glTF accessor or bufferView has a negative offset, stride or count.");
 
         int elementSize = GetTypeComponentCount(type) * GetComponentSize(compType);
+        // A vertex stride is a multiple of 4 from 4 to 252 and holds a whole element
+        if (bv.TryGetProperty("byteStride", out _) && (bvStride < 4 || bvStride > 252 || bvStride % 4 != 0 || bvStride < elementSize))
+            throw FormatError.Corrupted($"glTF bufferView byteStride {bvStride} is not a multiple of 4 from 4 to 252 that holds a {elementSize}-byte element.");
         int stride = bvStride > 0 ? bvStride : elementSize;
 
-        if ((long)bvOffset + bvLength > binChunkLen)
-            throw FormatError.Corrupted("glTF bufferView extends beyond the binary chunk.");
+        if ((long)bvOffset + bvLength > binBufferLength)
+            throw FormatError.Corrupted("glTF bufferView extends beyond the binary buffer.");
 
         long totalOffset = (long)bvOffset + accOffset;
         if (count > 0 && accOffset + (count - 1) * (long)stride + elementSize > bvLength)
@@ -344,6 +361,28 @@ public sealed class GlbScan : PclScan
             Type = type,
             Normalized = normalized
         };
+    }
+
+    private static JsonElement RequireObject(JsonElement value, string what) =>
+        value.ValueKind == JsonValueKind.Object ? value : throw FormatError.Corrupted($"{what} must be a JSON object.");
+
+    /// <summary>The bytes of buffer 0, which the BIN chunk holds: its declared byteLength, which must fit the chunk;
+    /// the chunk's padding after it is not part of the buffer. A buffer 0 with a uri is not the BIN chunk.</summary>
+    private static int BinBufferLength(JsonElement root, int binChunkLen)
+    {
+        if (!root.TryGetProperty("buffers", out var buffers)) return 0;
+        if (buffers.ValueKind != JsonValueKind.Array)
+            throw FormatError.Corrupted("glTF 'buffers' must be an array.");
+        if (buffers.GetArrayLength() == 0) return 0;
+        var buffer = RequireObject(buffers[0], "glTF buffer");
+        if (buffer.TryGetProperty("uri", out _))
+            throw FormatError.Unsupported("glTF buffer 0 has a uri; only a buffer stored in the binary chunk is supported.");
+        if (!buffer.TryGetProperty("byteLength", out _))
+            throw FormatError.Corrupted("glTF buffer has no byteLength.");
+        int length = JsonInt(buffer, "byteLength", 0);
+        if (length < 0 || length > binChunkLen)
+            throw FormatError.Corrupted($"glTF buffer 0 declares {length} bytes, but the binary chunk holds {binChunkLen}.");
+        return length;
     }
 
     private static void RequireCount(AccessorDesc attribute, AccessorDesc position, string name)

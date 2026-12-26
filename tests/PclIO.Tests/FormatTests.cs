@@ -5641,6 +5641,7 @@ public sealed class FormatTests
 
     [Theory]
     [InlineData("mesh", "\"0\"")]
+    [InlineData("mesh", "1")]
     [InlineData("translation", "[10, 0]")]
     [InlineData("translation", "\"10 0 0\"")]
     [InlineData("translation", "[1e400, 0, 0]")]
@@ -5657,6 +5658,105 @@ public sealed class FormatTests
         });
 
         Assert.IsType<InvalidDataException>(ReadGlb(dir, glb));
+    }
+
+    // Both public openers fail the same way on a damaged GLB
+    private static void AssertGlbFails<T>(TempDirectory dir, byte[] glb) where T : Exception
+    {
+        Assert.IsType<T>(ReadGlb(dir, glb));
+        Assert.IsType<T>(Record.Exception(() => PclFile.Open(dir.Write("edited_generic.glb", glb)).ReadAllPoints().ToList()));
+    }
+
+    private static readonly PntsSamplePoint[] TwoGlbPoints = [new(1, 2, 3), new(4, 5, 6)];
+
+    [Theory]
+    [InlineData(4, false)]
+    [InlineData(8, false)]
+    [InlineData(14, false)]
+    [InlineData(256, false)]
+    [InlineData(12, true)]
+    public void Glb_Reads_Only_A_Vertex_Stride_That_Holds_A_Whole_Element(int stride, bool reads)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json => json["bufferViews"]![0]!["byteStride"] = stride);
+        if (!reads)
+        {
+            AssertGlbFails<InvalidDataException>(dir, glb);
+            return;
+        }
+
+        var points = Tiles3dDocument.Open(dir.Write("stride.glb", glb)).ReadAllPoints().ToList();
+        Assert.Equal(4.0, points[1].X, 4);
+        Assert.Equal(6.0, points[1].Z, 4);
+    }
+
+    [Fact]
+    public void Glb_Checks_Every_Chunk_Up_To_The_Declared_Length()
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints);
+        byte[] Append(byte[] extra)
+        {
+            byte[] result = [.. glb, .. extra];
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(8), (uint)result.Length);
+            return result;
+        }
+
+        byte[] unknownHeader = [.. BitConverter.GetBytes(8), .. "XTRA"u8.ToArray()];
+        AssertGlbFails<InvalidDataException>(dir, Append(unknownHeader[..4]));
+        AssertGlbFails<InvalidDataException>(dir, Append(unknownHeader));
+
+        // A complete chunk of another type is skipped
+        var points = Tiles3dDocument.Open(dir.Write("extra.glb", Append([.. unknownHeader, .. new byte[8]]))).ReadAllPoints().ToList();
+        Assert.Equal(2, points.Count);
+    }
+
+    [Theory]
+    [InlineData("accessor")]
+    [InlineData("bufferView")]
+    [InlineData("root")]
+    public void Glb_Rejects_An_Entry_That_Is_No_Json_Object(string entry)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints);
+        glb = entry switch
+        {
+            "accessor" => EditGlbJson(glb, json => json["accessors"]![0] = null),
+            "bufferView" => EditGlbJson(glb, json => json["bufferViews"]![0] = 5),
+            _ => EditGlbJson(glb, json => json.AsObject().Clear()),
+        };
+        if (entry == "root")
+        {
+            // A JSON chunk that is an array, not an object
+            int jsonLength = (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12));
+            glb.AsSpan(20, jsonLength).Fill((byte)' ');
+            "[1]"u8.CopyTo(glb.AsSpan(20));
+            // Detection does not take such a file for glTF, so only the typed opener reaches the reader
+            Assert.IsType<InvalidDataException>(ReadGlb(dir, glb));
+            return;
+        }
+
+        AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Fact]
+    public void Glb_Reads_Views_Of_The_Binary_Chunk_Buffer_Only()
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints);
+        var other = System.Text.Json.Nodes.JsonNode.Parse("{\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"byteLength\":24}");
+
+        // A view of a second, embedded buffer is refused rather than read from the binary chunk
+        AssertGlbFails<NotSupportedException>(dir, EditGlbJson(glb, json =>
+        {
+            json["buffers"]!.AsArray().Add(other);
+            json["bufferViews"]![0]!["buffer"] = 1;
+        }));
+        AssertGlbFails<NotSupportedException>(dir, EditGlbJson(glb, json => json["buffers"]![0]!["uri"] = "points.bin"));
+        AssertGlbFails<InvalidDataException>(dir, EditGlbJson(glb, json => json["bufferViews"]![0]!.AsObject().Remove("buffer")));
+
+        // A view is bounded by the buffer's declared length, not the chunk's padding
+        AssertGlbFails<InvalidDataException>(dir, EditGlbJson(glb, json => json["buffers"]![0]!["byteLength"] = 23));
     }
 
     [Fact]
