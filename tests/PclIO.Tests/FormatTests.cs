@@ -6912,9 +6912,9 @@ public sealed class FormatTests
             return;
         }
 
-        foreach (PclDocument doc in new PclDocument[] { Tiles3dDocument.Open(dir.Write("stride.glb", glb)), PclFile.Open(dir.Write("stride_generic.glb", glb)) })
+        var opened = new PclDocument[] { Tiles3dDocument.Open(dir.Write("stride.glb", glb)), PclFile.Open(dir.Write("stride_generic.glb", glb)) };
+        foreach (var points in opened.Select(doc => doc.ReadAllPoints().ToList()))
         {
-            var points = doc.ReadAllPoints().ToList();
             Assert.Equal([1.0, 2.0, 3.0], [points[0].X, points[0].Y, points[0].Z]);
             Assert.Equal([4.0, 5.0, 6.0], [points[1].X, points[1].Y, points[1].Z]);
         }
