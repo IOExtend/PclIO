@@ -99,7 +99,11 @@ public sealed class XyzDocument : PclDocument
 
         Span<Range> ranges = stackalloc Range[64];
 
-        // Find the first relevant line (header candidate or first data line)
+        // Find the first relevant line (header candidate or first data line). A commented header holds only if the
+        // first data line fits it; otherwise it is just a comment, as format detection takes it too.
+        string? firstDataLine = null;
+        long firstDataLineIndex = 0;
+        string? firstCandidateRaw = null;
         while ((line = reader.ReadLine()) != null)
         {
             lineIndex++;
@@ -114,7 +118,7 @@ public sealed class XyzDocument : PclDocument
             {
                 // Check if this comment line is an explicit header, e.g. "# x,y,z" or "// x y z"
                 string stripped = StripCommentPrefix(trimmed, commentPrefix, options?.TextDelimiter);
-                if (stripped.Length > 0 && options?.TextColumns == null)
+                if (firstCandidateLine == null && stripped.Length > 0 && options?.TextColumns == null)
                 {
                     char candDelim = options?.TextDelimiter ?? DetectDelimiter(stripped);
                     int candCount = SplitTokens(stripped.AsSpan(), candDelim, ranges);
@@ -123,13 +127,25 @@ public sealed class XyzDocument : PclDocument
                         firstCandidateLine = stripped;
                         firstCandidateLineIndex = lineIndex;
                         firstCandidateIsCommentHeader = true;
-                        break;
                     }
                 }
                 continue;
             }
 
+            if (firstCandidateIsCommentHeader)
+            {
+                char candDelim = options?.TextDelimiter ?? DetectDelimiter(firstCandidateLine!);
+                if (CommentHeaderFits(firstCandidateLine!, line, candDelim, ranges))
+                {
+                    firstDataLine = line;
+                    firstDataLineIndex = lineIndex;
+                    break;
+                }
+                firstCandidateIsCommentHeader = false;
+            }
+
             firstCandidateLine = trimmed;
+            firstCandidateRaw = line;
             firstCandidateLineIndex = lineIndex;
             break;
         }
@@ -143,8 +159,6 @@ public sealed class XyzDocument : PclDocument
         // Determine column layout and whether first line is a header
         XyzColumnLayout layout;
         bool hasHeader = false;
-        string? firstDataLine = null;
-        long firstDataLineIndex = 0;
 
         if (options?.TextColumns != null)
         {
@@ -155,17 +169,19 @@ public sealed class XyzDocument : PclDocument
                 throw FormatError.Unsupported($"Delimited text TextColumns reads column {lastRead + 1}; at most {ranges.Length} columns are supported.");
 
             // The first line is a header unless the explicit layout's X, Y and Z fields in it are numbers, which makes
-            // it data even when the ignored fields hold column names
-            int candTokens = SplitTokens(firstCandidateLine.AsSpan(), delimiter, ranges);
+            // it data even when the ignored fields hold column names. Its fields are split as point lines are, before
+            // trimming, so an empty first field stays a field.
+            string candidate = firstCandidateRaw ?? firstCandidateLine;
+            int candTokens = SplitTokens(candidate.AsSpan(), delimiter, ranges);
             if (firstCandidateIsCommentHeader ||
-                !IsCoordinateLineNumeric(firstCandidateLine.AsSpan(), ranges, candTokens, layout))
+                !IsCoordinateLineNumeric(candidate.AsSpan(), ranges, candTokens, layout))
             {
                 hasHeader = true;
             }
             else
             {
                 hasHeader = false;
-                firstDataLine = firstCandidateLine;
+                firstDataLine = candidate;
                 firstDataLineIndex = firstCandidateLineIndex;
             }
         }
@@ -444,14 +460,15 @@ public sealed class XyzDocument : PclDocument
         return ' ';
     }
 
-    // Text of a comment line after its marker. A custom TextCommentPrefix is removed first, and again after spaces
-    // ("% % x y z" and "%% x y z" are "x y z"), unless the explicit delimiter is part of the prefix, so "%%z%y%x"
-    // with a '%' delimiter keeps its empty first field. Then '#', '/' and spaces are trimmed as for the built-in
-    // markers; a tab is kept, so delimiter detection still sees it.
+    // Text of a comment line after its marker, trimmed of '#', '/' and spaces as the built-in markers are. A custom
+    // TextCommentPrefix is removed first, and again after spaces ("% % x y z"), unless the explicit delimiter is
+    // part of it ("%%z%y%x" with a '%' delimiter keeps its empty first field). A line that starts with a built-in
+    // marker is trimmed as before whatever the prefix, so "//z y x" keeps its z under a "//z" prefix.
     internal static string StripCommentPrefix(string line, string commentPrefix, char? delimiter = null)
     {
         ReadOnlySpan<char> rest = line.AsSpan();
-        if (commentPrefix.Length > 0 && commentPrefix != "#" && rest.StartsWith(commentPrefix, StringComparison.Ordinal))
+        bool builtIn = rest.StartsWith("#", StringComparison.Ordinal) || rest.StartsWith("//", StringComparison.Ordinal);
+        if (!builtIn && commentPrefix.Length > 0 && rest.StartsWith(commentPrefix, StringComparison.Ordinal))
         {
             bool repeat = delimiter is not char d || !commentPrefix.Contains(d);
             while (true)
@@ -464,6 +481,20 @@ public sealed class XyzDocument : PclDocument
             }
         }
         return rest.TrimStart(['#', '/', ' ']).ToString();
+    }
+
+    // Whether a commented header describes the first data line: it has at least the header's fields, and those under
+    // X, Y and Z are numbers, as format detection requires
+    private static bool CommentHeaderFits(string header, string dataLine, char delimiter, Span<Range> ranges)
+    {
+        int headerCount = SplitTokens(header.AsSpan(), delimiter, ranges);
+        if (!IsHeaderTokens(header.AsSpan(), ranges, headerCount, out int x, out int y, out int z)) return false;
+        string data = dataLine.Trim();
+        int dataCount = SplitTokens(data.AsSpan(), delimiter, ranges);
+        if (dataCount < headerCount) return false;
+        return double.TryParse(data.AsSpan()[ranges[x]], NumberStyles.Float, CultureInfo.InvariantCulture, out _) &&
+               double.TryParse(data.AsSpan()[ranges[y]], NumberStyles.Float, CultureInfo.InvariantCulture, out _) &&
+               double.TryParse(data.AsSpan()[ranges[z]], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
     }
 
     internal static int SplitTokens(ReadOnlySpan<char> line, char delimiter, Span<Range> ranges)

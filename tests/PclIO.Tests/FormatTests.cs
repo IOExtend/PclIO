@@ -4691,19 +4691,55 @@ public sealed class FormatTests
     }
 
     [Fact]
-    public void Xyz_Reads_A_Header_After_A_Custom_Prefix_That_Starts_With_Slashes()
+    public void Xyz_Keeps_A_Built_In_Marker_Under_A_Custom_Prefix_That_Starts_The_Same()
     {
         using var dir = new TempDirectory();
-        string path = dir.Write("slash_prefix.xyz", System.Text.Encoding.UTF8.GetBytes("//:z y x\n1 2 3\n4 5 6\n"));
-        var options = new PclReadOptions { TextCommentPrefix = "//:" };
+        string path = dir.Write("slash_prefix.xyz", System.Text.Encoding.UTF8.GetBytes("//z y x\n3 2 1\n"));
+        var options = new PclReadOptions { TextCommentPrefix = "//z" };
 
         foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path, options), PclFile.Open(path, options) })
         {
             using (doc)
             {
-                AssertNear(new PclVector3(3, 2, 1), doc.ReadAllPoints().First().Position);
+                AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
             }
         }
+    }
+
+    [Fact]
+    public void Xyz_Takes_A_Commented_Heading_That_Does_Not_Fit_The_First_Row_As_A_Comment()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("long_word.xyz", System.Text.Encoding.UTF8.GetBytes("# z y x " + new string('a', 4097) + "\n3 2 1\n6 5 4\n"));
+
+        Assert.Equal(PclFileKind.Xyz, PclFile.DetectKind(path));
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path), PclFile.Open(path) })
+        {
+            using (doc)
+            {
+                var points = doc.ReadAllPoints().ToList();
+                Assert.Equal(2, points.Count);
+                AssertNear(new PclVector3(3, 2, 1), points[0].Position);
+            }
+        }
+
+        // a heading that fits still orders the columns
+        using var control = PclFile.Open(dir.Write("reordered.xyz", System.Text.Encoding.UTF8.GetBytes("# z y x\n3 2 1\n6 5 4\n")));
+        AssertNear(new PclVector3(1, 2, 3), control.ReadAllPoints().First().Position);
+    }
+
+    [Fact]
+    public void Xyz_Reads_A_First_Row_With_An_Empty_Ignored_Field_As_Data()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("empty_ignored.txt", System.Text.Encoding.UTF8.GetBytes("\t3\t2\t1\n\t6\t5\t4\n"));
+        var options = new PclReadOptions { TextColumns = "ignored,z,y,x", TextDelimiter = '\t' };
+
+        using var doc = XyzDocument.Open(path, options);
+        var points = doc.ReadAllPoints().ToList();
+        Assert.Equal(2, points.Count);
+        AssertNear(new PclVector3(1, 2, 3), points[0].Position);
+        AssertNear(new PclVector3(4, 5, 6), points[1].Position);
     }
 
     [Fact]
