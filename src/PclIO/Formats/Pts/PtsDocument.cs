@@ -158,7 +158,7 @@ public sealed class PtsDocument : PclDocument
                 long seen = 1 + reader.SkipPointLines(count - 1, ref lineIndex, out bool countShaped);
                 if (countShaped)
                     throw FormatError.Corrupted(
-                        $"PTS line {lineIndex} holds a single number inside the section that line {countLine} declares to have {count} points.");
+                        $"PTS line {lineIndex + 1} holds a single number inside the section that line {countLine} declares to have {count} points.");
                 if (seen < count)
                     break; // truncated; reported when the section is read
 
@@ -166,17 +166,20 @@ public sealed class PtsDocument : PclDocument
                 sections[^1] = sections[^1] with { PointsEnd = reader.Offset };
             }
 
-            string? next = NextNonEmptyLine(reader, ref lineIndex);
-            if (next == null)
-                break;
-            if (!TryParseCountLine(next, ranges, lineIndex, out count))
+            // No point read comes to a row past the declared points, so it is weighed like the rows before it, without
+            // the length limit; only a count line is read
+            long extra = reader.SkipPointLines(1, ref lineIndex, out bool countFollows);
+            if (!countFollows)
             {
+                if (extra == 0)
+                    break;
                 // Strict reads fail where a default read would warn and leave data out
                 if (strict)
                     throw FormatError.Corrupted($"PTS line {lineIndex} follows the declared points and starts no section.");
                 warnings.Add($"PTS lines from line {lineIndex} on follow the declared points and are not read.");
                 break;
             }
+            TryParseCountLine(NextNonEmptyLine(reader, ref lineIndex)!, ranges, lineIndex, out count);
             countLine = lineIndex;
             pointsOffset = reader.Offset;
         }
@@ -572,8 +575,8 @@ internal sealed class PtsLineSource : IDisposable
     /// Skips up to <paramref name="count"/> lines that are not blank and returns how many it skipped. Each line is
     /// weighed as it passes through the buffer, a long one piece by piece, without being kept or decoded into a
     /// string, so a line longer than the point reader takes is left for that reader to report if it reaches it. It
-    /// stops early at a line that holds one integer, with <paramref name="countShaped"/> set and
-    /// <paramref name="lineIndex"/> at that line.
+    /// stops early before a line that holds one integer, with <paramref name="countShaped"/> set;
+    /// <paramref name="lineIndex"/> and <see cref="Offset"/> then still stand before that line.
     /// </summary>
     public long SkipPointLines(long count, ref long lineIndex, out bool countShaped)
     {
@@ -585,6 +588,7 @@ internal sealed class PtsLineSource : IDisposable
             int left = _length - _position;
             if (left == 0) return seen;
 
+            long lineStart = Offset;
             lineIndex++;
             var shape = new LineShape();
             if (left < _unit)
@@ -628,11 +632,26 @@ internal sealed class PtsLineSource : IDisposable
             if (shape.CountShaped)
             {
                 countShaped = true;
+                lineIndex--;
+                Rewind(lineStart);
                 return seen;
             }
             seen++;
         }
         return seen;
+    }
+
+    // Back to an offset already passed, reading again only if it has left the buffer
+    private void Rewind(long offset)
+    {
+        if (offset >= _bufferStart)
+        {
+            _position = (int)(offset - _bufferStart);
+            return;
+        }
+        _stream.Position = offset;
+        _bufferStart = offset;
+        _position = _length = 0;
     }
 
     /// <summary>What a line looks like so far: blank, one integer with white space around it, or anything else.</summary>

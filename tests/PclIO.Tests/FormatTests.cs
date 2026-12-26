@@ -3956,7 +3956,7 @@ public sealed class FormatTests
         using var dir = new TempDirectory();
         string path = dir.WriteText("overstated.pts", "5\n1 2 3\n2 3 4\n2\n4 5 6\n5 6 7\n");
 
-        Assert.Throws<InvalidDataException>(() => PtsDocument.Open(path));
+        Assert.Contains("line 4 holds", Assert.Throws<InvalidDataException>(() => PtsDocument.Open(path)).Message);
         // the detector already sees the lone count inside the first section, so the generic open does not get as far
         var error = Assert.ThrowsAny<Exception>(() => PclFile.Open(path, new PclReadOptions { SubsampleStep = 4 }).ReadAllPoints().ToList());
         Assert.True(error is InvalidDataException or NotSupportedException, error.GetType().Name);
@@ -4070,6 +4070,30 @@ public sealed class FormatTests
         // A long padded integer there is still the next section's count
         string counted = dir.WriteText("long_count.pts", $"4\n1 2 3\n4 5 6\n7 8 9\n{new string(' ', PtsDocument.MaxLineLength)}12\n");
         Assert.Throws<InvalidDataException>(() => PtsDocument.Open(counted));
+    }
+
+    [Fact]
+    public void Pts_Does_Not_Limit_The_Length_Of_Lines_No_Point_Read_Comes_To()
+    {
+        using var dir = new TempDirectory();
+        string wide = "4" + new string(' ', PtsDocument.MaxLineLength) + "5 6";
+        string path = dir.WriteText("long_tail.pts", $"1\n1 2 3\n{wide}\n");
+
+        using (var doc = PtsDocument.Open(path))
+        {
+            Assert.Single(doc.ReadAllPoints());
+            Assert.Contains("line 3", Assert.Single(doc.Warnings));
+        }
+
+        var error = Assert.Throws<InvalidDataException>(() => PtsDocument.Open(path, new PclReadOptions { Strict = true }));
+        Assert.Contains("follows the declared points", error.Message);
+
+        // A blank line of any length between two sections is skipped, and a count line wider than the buffer is read
+        string blank = new(' ', PtsDocument.MaxLineLength + 1);
+        string padded = new string(' ', 100_000) + "1";
+        using var sections = PtsDocument.Open(dir.WriteText("long_blank.pts", $"1\n1 2 3\n{blank}\n{padded}\n4 5 6\n"));
+        Assert.Equal(2, sections.Scans.Count);
+        Assert.Equal(2, sections.ReadAllPoints().Count());
     }
 
     [Fact]
