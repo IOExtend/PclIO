@@ -4755,6 +4755,45 @@ public sealed class FormatTests
         AssertNear(new PclVector3(4, 5, 6), Assert.Single(control.ReadAllPoints()).Position);
     }
 
+    [Theory]
+    [InlineData("\u00A01,2,3\n4,5,6\n", null)]
+    [InlineData("\u00A01,2,3\n", null)]
+    [InlineData("1,2,3\u00A0\n4,5,6\n", null)]
+    [InlineData("\t3\t2\t1\n6\t5\t4\n", '\t')]
+    public void Xyz_Does_Not_Take_A_First_Row_Of_Numbers_With_Edge_Whitespace_As_A_Heading(string text, char? delimiter)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("edge.xyz", System.Text.Encoding.UTF8.GetBytes(text));
+        var options = new PclReadOptions { TextColumns = "x,y,z", TextDelimiter = delimiter };
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path, options), PclFile.Open(path, options) })
+        {
+            using (doc)
+            {
+                Assert.False(Assert.IsType<XyzDocument>(doc).HasHeader);
+                var error = Assert.Throws<InvalidDataException>(() => doc.ReadAllPoints().ToList());
+                Assert.Contains("line 1", error.Message);
+            }
+        }
+    }
+
+    [Fact]
+    public void Xyz_Keeps_A_Heading_With_Edge_Whitespace_As_A_Heading()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("edge_heading.xyz", System.Text.Encoding.UTF8.GetBytes("\u00A0x,y,z\n4,5,6\n"));
+        var options = new PclReadOptions { TextColumns = "x,y,z" };
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path, options), PclFile.Open(path, options) })
+        {
+            using (doc)
+            {
+                Assert.True(Assert.IsType<XyzDocument>(doc).HasHeader);
+                AssertNear(new PclVector3(4, 5, 6), Assert.Single(doc.ReadAllPoints()).Position);
+            }
+        }
+    }
+
     [Fact]
     public void PclFile_Opens_A_Commented_Heading_With_An_Unknown_Extension_And_TextColumns()
     {

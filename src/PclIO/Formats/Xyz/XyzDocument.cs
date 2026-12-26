@@ -158,11 +158,19 @@ public sealed class XyzDocument : PclDocument
 
             // The first line is a header unless the explicit layout's X, Y and Z fields in it are numbers, which makes
             // it data even when the ignored fields hold column names. Its fields are split as point lines are, before
-            // trimming, so an empty first field stays a field.
+            // trimming, so an empty first field stays a field. A line that has those numbers only once trimmed is
+            // data too: edge whitespace must not turn a point into a heading, and reading the points reports it.
             string candidate = firstCandidateRaw ?? firstCandidateLine;
             int candTokens = SplitTokens(candidate.AsSpan(), delimiter, ranges);
-            if (firstCandidateIsCommentHeader ||
-                !IsCoordinateLineNumeric(candidate.AsSpan(), ranges, candTokens, layout))
+            bool isData = IsCoordinateLineNumeric(candidate.AsSpan(), ranges, candTokens, layout);
+            if (!isData)
+            {
+                candidate = firstCandidateLine;
+                candTokens = SplitTokens(candidate.AsSpan(), delimiter, ranges);
+                isData = IsCoordinateLineNumeric(candidate.AsSpan(), ranges, candTokens, layout);
+            }
+
+            if (firstCandidateIsCommentHeader || !isData)
             {
                 hasHeader = true;
             }
