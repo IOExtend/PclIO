@@ -401,7 +401,11 @@ public sealed class PntsScan : PclScan
                     int i = 0;
                     foreach (var item in propElem.EnumerateArray())
                     {
-                        values[i++] = (float)JsonValues.Number(item, "PNTS table");
+                        // A finite double can still overflow the float the sample is stored as
+                        float value = (float)JsonValues.Number(item, "PNTS table");
+                        if (!float.IsFinite(value))
+                            throw FormatError.Corrupted($"PNTS batch table '{name}' holds a value too large for a 32-bit float.");
+                        values[i++] = value;
                     }
                     return new BatchProperty { Name = name, IsBinary = false, JsonArray = values };
                 }

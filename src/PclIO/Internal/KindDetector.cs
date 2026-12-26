@@ -90,7 +90,8 @@ internal static class KindDetector
             for (int depth = 0; depth < 5 && dir != null; depth++)
             {
                 string metadata = Path.Join(dir, "metadata.json");
-                if (IsPotreeManifest(Path.Join(dir, "cloud.js")) || IsPotreeManifest(metadata) || HasPotree2ManifestLayout(metadata))
+                if (IsPotreeManifest(Path.Join(dir, "cloud.js")) || IsPotreeManifest(metadata) ||
+                    (IsPotree2DataFile(path) && HasPotree2ManifestLayout(metadata)))
                     return PclFileKind.Potree;
                 string? parent = Path.GetDirectoryName(dir);
                 if (parent == dir) break;
@@ -1219,6 +1220,23 @@ internal static class KindDetector
             IsPotreeJsonHeader(stream, 0, Path.GetExtension(path), MaxPotreeManifestBytes);
     }
 
+    /// <summary>Whether a file is one of the data files of a Potree 2.x dataset, octree.bin or hierarchy.bin. Only these
+    /// lead to a metadata.json whose version is malformed, so another .bin beside such a manifest keeps its own kind.</summary>
+    private static string? DecodeOrNull(JsonElement value)
+    {
+        try
+        {
+            return value.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsPotree2DataFile(string path) =>
+        Path.GetFileName(path).ToLowerInvariant() is "octree.bin" or "hierarchy.bin";
+
     /// <summary>A metadata.json with the Potree 2.x layout whatever its version says: a version, a numeric point count, an
     /// array of attributes, and no octreeDir. Its reader then reports a version that is not a 2.x string.</summary>
     internal static bool HasPotree2ManifestLayout(string path)
@@ -1279,9 +1297,9 @@ internal static class KindDetector
                 return true;
             }
 
-            // Potree 2.x (metadata.json)
+            // Potree 2.x (metadata.json). A version that is not valid text is taken for one, so the reader reports it
             if (root.TryGetProperty("version", out var verElem) && verElem.ValueKind == JsonValueKind.String &&
-                verElem.GetString() is { } v && v.StartsWith("2.") &&
+                (DecodeOrNull(verElem) is not { } v || v.StartsWith("2.")) &&
                 root.TryGetProperty("points", out _) &&
                 (root.TryGetProperty("hierarchy", out _) || root.TryGetProperty("attributes", out _)))
             {

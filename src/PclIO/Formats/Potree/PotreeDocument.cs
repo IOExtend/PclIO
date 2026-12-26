@@ -148,7 +148,8 @@ public sealed class PotreeDocument : PclDocument
                     return OpenPotree1x(cjs);
 
                 string mjs = Path.Combine(dir, "metadata.json");
-                if (KindDetector.IsPotreeManifest(mjs) || KindDetector.HasPotree2ManifestLayout(mjs))
+                // A manifest whose version is malformed is still found from its own data file, and only from that
+                if (KindDetector.IsPotreeManifest(mjs) || (KindDetector.IsPotree2DataFile(path) && KindDetector.HasPotree2ManifestLayout(mjs)))
                     return OpenPotree2x(mjs);
 
                 string? parent = Path.GetDirectoryName(dir);
@@ -206,17 +207,18 @@ public sealed class PotreeDocument : PclDocument
             if (root.TryGetProperty("spacing", out var spElem) && JsonValues.Number(spElem, "cloud.js spacing") is double spVal)
                 spacing = spVal;
 
+            // An absent scale takes its default; a present one is one number or three, and anything else is corrupt
             PclVector3 scale = PclVector3.One;
             if (root.TryGetProperty("scale", out var scElem))
             {
                 if (scElem.ValueKind == JsonValueKind.Number)
                 {
-                    double s = JsonValues.Number(scElem, "Potree metadata");
+                    double s = JsonValues.Number(scElem, "cloud.js scale");
                     scale = new PclVector3(s, s, s);
                 }
-                else if (scElem.ValueKind == JsonValueKind.Array && scElem.GetArrayLength() == 3)
+                else
                 {
-                    double[] s = scElem.EnumerateArray().Select(e => JsonValues.Number(e, "Potree metadata")).ToArray();
+                    double[] s = JsonValues.Vector3(root, "scale", "cloud.js scale")!;
                     scale = new PclVector3(s[0], s[1], s[2]);
                 }
             }
@@ -325,7 +327,15 @@ public sealed class PotreeDocument : PclDocument
             if (root.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Potree metadata root must be a JSON object.");
 
-            string version = root.TryGetProperty("version", out var vElem) ? (JsonValues.String(vElem, "Potree metadata") ?? "2.0") : "2.0";
+            // An absent version is taken for 2.0; a present one must be a 2.x string, and a null is corrupt
+            string version = "2.0";
+            if (root.TryGetProperty("version", out var vElem))
+            {
+                version = JsonValues.String(vElem, "Potree metadata version") ??
+                    throw FormatError.Corrupted("Potree metadata version is null where a string is expected.");
+                if (!version.StartsWith("2.", StringComparison.Ordinal))
+                    throw FormatError.Unsupported($"Potree metadata version '{version}' is not a 2.x version.");
+            }
             long declaredPoints = root.TryGetProperty("points", out var pElem) ? JsonValues.Int64(pElem, "Potree metadata") : 0;
             bool useBrotli = false;
             if (root.TryGetProperty("encoding", out var encodingElement))

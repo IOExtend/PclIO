@@ -294,6 +294,105 @@ public class JsonValueTypeTests
     }
 
     [Fact]
+    public void A_Binary_Beside_A_Manifest_Of_Another_Format_Keeps_Its_Own_Kind()
+    {
+        using var dir = new TempDirectory();
+        // A readable tileset named metadata.json whose extra properties have the Potree 2.x layout's shape
+        dir.Write("tile.pnts", SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        dir.WriteText("metadata.json", Edit(SyntheticFixtures.CreateSyntheticTilesetJson("tile.pnts"), json =>
+        {
+            json["version"] = "1.1";
+            json["points"] = 1;
+            json["attributes"] = JsonNode.Parse("[{\"name\":\"position\"}]");
+        }));
+        string cloud = dir.Write("cloud.bin", SyntheticFixtures.CreateSyntheticCcBin([new(7, 8, 9)]));
+
+        Assert.Equal(7, Assert.Single(PclFile.Open(cloud).ReadAllPoints()).X, 6);
+
+        // An unrelated octree.bin beside it does not stand in for the requested cloud
+        var (_, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(42, 43, 44)], PclVector3.One, PclVector3.Zero);
+        dir.Write("octree.bin", record);
+        Assert.Equal(7, Assert.Single(PclFile.Open(cloud).ReadAllPoints()).X, 6);
+    }
+
+    [Theory]
+    [InlineData("\"2\"")]
+    [InlineData("[2,1]")]
+    [InlineData("[2,1,1,1]")]
+    [InlineData("null")]
+    public void Potree1_Rejects_A_Present_Scale_Of_The_Wrong_Shape(string scale)
+    {
+        using var dir = new TempDirectory();
+        var (cloudJs, record, _) = SyntheticFixtures.CreateSyntheticPotree1x([new(3, 2, 1)], PclVector3.One, PclVector3.Zero);
+        dir.Write("data/r/r.bin", record);
+        double ReadX(string json) => Assert.Single(PotreeDocument.Open(dir.WriteText("cloud.js", json)).ReadAllPoints()).X;
+        double plain = ReadX(cloudJs);
+        Assert.Equal(2 * plain, ReadX(Edit(cloudJs, json => json["scale"] = JsonNode.Parse("[2,1,1]"))), 6);
+        Assert.Equal(2 * plain, ReadX(Edit(cloudJs, json => json["scale"] = 2)), 6);
+
+        AssertCorruptThroughBothOpeners(dir.WriteText("cloud.js", Edit(cloudJs, json => json["scale"] = JsonNode.Parse(scale))), p => PotreeDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("\\uD800", null)]
+    [InlineData("\\u0032.0", "ok")]
+    [InlineData("null", null)]
+    [InlineData("\"3.0\"", "unsupported")]
+    public void Potree2_Reports_A_Version_That_Is_Null_Not_Text_Or_Not_2x_Through_Every_Entry_Point(string version, string? outcome)
+    {
+        using var dir = new TempDirectory();
+        var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+        string bin = dir.Write("octree.bin", record);
+        string text = Edit(metadata, json => json["version"] = "VERSION");
+        string json = version.StartsWith('\\') ? text.Replace("VERSION", version, StringComparison.Ordinal) : text.Replace("\"VERSION\"", version, StringComparison.Ordinal);
+        string path = dir.WriteText("metadata.json", json);
+
+        foreach (string entry in new[] { path, bin })
+        {
+            foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => PotreeDocument.Open(p), p => PclFile.Open(p) })
+            {
+                var error = Record.Exception(() => open(entry).ReadAllPoints().ToList());
+                if (outcome == "ok") Assert.Null(error);
+                else if (outcome == "unsupported") Assert.IsType<NotSupportedException>(error);
+                else Assert.IsType<InvalidDataException>(error);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("DEFAULT", "name")]
+    [InlineData("BROTLI", "name")]
+    [InlineData("DEFAULT", "type")]
+    [InlineData("BROTLI", "type")]
+    public void Potree2_Rejects_An_Attribute_Name_Or_Type_That_Is_Not_Text_With_Either_Encoding(string encoding, string field)
+    {
+        using var dir = new TempDirectory();
+        var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+        dir.Write("octree.bin", record);
+        string edited = Edit(metadata, json =>
+        {
+            json["encoding"] = encoding;
+            json["attributes"]![0]![field] = "BAD";
+        }).Replace("\"BAD\"", "\"\\uD800\"", StringComparison.Ordinal);
+
+        AssertCorruptThroughBothOpeners(dir.WriteText("metadata.json", edited), p => PotreeDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("1e39", false)]
+    [InlineData("-1e39", false)]
+    [InlineData("1e38", true)]
+    public void Pnts_Rejects_A_Json_Batch_Value_That_Overflows_A_Float(string value, bool reads)
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3, Intensity: 0.5f)], hasIntensity: true, intensityBinary: false);
+        byte[] edited = EditPntsBatchTable(pnts, json => json["Intensity"] = JsonNode.Parse("[" + value + "]"));
+
+        if (reads) Assert.Equal(1e38f, Assert.Single(PclFile.Open(dir.Write("tile.pnts", edited)).ReadAllPoints()).Intensity);
+        else AssertCorruptThroughBothOpeners(dir.Write("tile.pnts", edited), p => Tiles3dDocument.Open(p));
+    }
+
+    [Fact]
     public void Potree2_Rejects_A_Version_That_Is_Not_A_String_Through_File_Detection()
     {
         using var dir = new TempDirectory();
