@@ -140,4 +140,124 @@ public class JsonValueTypeTests
 
         AssertCorrupt(() => EptDocument.Open(dir.WriteText("ept.json", manifest)).ReadAllPoints().ToList());
     }
+
+    private static void AssertCorruptThroughBothOpeners(string path, Func<string, PclDocument> typed)
+    {
+        AssertCorrupt(() => typed(path).ReadAllPoints().ToList());
+        AssertCorrupt(() => PclFile.Open(path).ReadAllPoints().ToList());
+    }
+
+    [Theory]
+    [InlineData("asset", "[]")]
+    [InlineData("root", "\"tile\"")]
+    [InlineData("geometricError", "\"big\"")]
+    [InlineData("geometricError", "1e400")]
+    public void Tileset_Rejects_A_Top_Level_Element_Of_The_Wrong_Kind(string property, string value)
+    {
+        using var dir = new TempDirectory();
+        dir.Write("tile.pnts", SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        string edited = Edit(SyntheticFixtures.CreateSyntheticTilesetJson("tile.pnts"), json => json[property] = JsonNode.Parse(value));
+
+        AssertCorruptThroughBothOpeners(dir.WriteText("tileset.json", edited), p => Tiles3dDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("\"[1,0,0,0, 0,1,0,0, 0,0,1,0, 100,0,0,1]\"")]
+    [InlineData("[1,0,0,0, 0,1,0,0, 0,0,1,0, 100,0,0]")]
+    [InlineData("[1,0,0,0, 0,1,0,0, 0,0,1,0, 1e400,0,0,1]")]
+    public void Tileset_Rejects_A_Present_Transform_Of_The_Wrong_Shape(string transform)
+    {
+        using var dir = new TempDirectory();
+        dir.Write("tile.pnts", SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        string tileset = SyntheticFixtures.CreateSyntheticTilesetJson("tile.pnts");
+        string moved = Edit(tileset, json => json["root"]!["transform"] = JsonNode.Parse("[1,0,0,0, 0,1,0,0, 0,0,1,0, 100,0,0,1]"));
+        Assert.Equal(101, Assert.Single(Tiles3dDocument.Open(dir.WriteText("moved.json", moved)).ReadAllPoints()).X, 6);
+        Assert.Equal(1, Assert.Single(Tiles3dDocument.Open(dir.WriteText("plain.json", tileset)).ReadAllPoints()).X, 6);
+
+        string edited = Edit(tileset, json => json["root"]!["transform"] = JsonNode.Parse(transform));
+
+        AssertCorruptThroughBothOpeners(dir.WriteText("tileset.json", edited), p => Tiles3dDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("POINTS_LENGTH", "\"1\"")]
+    [InlineData("RTC_CENTER", "[1e400,0,0]")]
+    [InlineData("RTC_CENTER", "\"0 0 0\"")]
+    [InlineData("POSITION", "{\"byteOffset\":\"0\"}")]
+    public void Pnts_Rejects_A_Count_Offset_Or_Centre_Of_The_Wrong_Kind(string property, string value)
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]);
+        byte[] centred = EditPntsFeatureTable(pnts, json => json["RTC_CENTER"] = JsonNode.Parse("[10,0,0]"));
+        Assert.Equal(11, Assert.Single(Tiles3dDocument.Open(dir.Write("centred.pnts", centred)).ReadAllPoints()).X, 6);
+
+        byte[] edited = EditPntsFeatureTable(pnts, json => json[property] = JsonNode.Parse(value));
+
+        AssertCorruptThroughBothOpeners(dir.Write("tile.pnts", edited), p => Tiles3dDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("\\uD800", false)]
+    [InlineData("\\u0031.0", true)]
+    public void Manifests_Reject_A_String_That_Is_Not_Valid_Text(string escapedVersion, bool valid)
+    {
+        using var dir = new TempDirectory();
+        dir.Write("tile.pnts", SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        string tileset = Edit(SyntheticFixtures.CreateSyntheticTilesetJson("tile.pnts"), json => json["asset"]!["version"] = "VERSION");
+        string tilesetPath = dir.WriteText("tileset.json", tileset.Replace("VERSION", escapedVersion, StringComparison.Ordinal));
+
+        var (cloudJs, record, _) = SyntheticFixtures.CreateSyntheticPotree1x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+        dir.Write("potree/data/r/r.bin", record);
+        string cloud = Edit(cloudJs, json => json["version"] = "VERSION");
+        string cloudPath = dir.WriteText("potree/cloud.js", cloud.Replace("VERSION", escapedVersion, StringComparison.Ordinal));
+
+        if (valid)
+        {
+            Assert.Single(PclFile.Open(tilesetPath).ReadAllPoints());
+            Assert.Single(PclFile.Open(cloudPath).ReadAllPoints());
+            return;
+        }
+
+        AssertCorruptThroughBothOpeners(tilesetPath, p => Tiles3dDocument.Open(p));
+        AssertCorruptThroughBothOpeners(cloudPath, p => PotreeDocument.Open(p));
+    }
+
+    [Fact]
+    public void Potree1_Rejects_A_Spacing_That_Is_Not_A_Number()
+    {
+        using var dir = new TempDirectory();
+        var (cloudJs, record, _) = SyntheticFixtures.CreateSyntheticPotree1x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+        dir.Write("data/r/r.bin", record);
+
+        string edited = Edit(cloudJs, json => json["spacing"] = "wide");
+
+        AssertCorruptThroughBothOpeners(dir.WriteText("cloud.js", edited), p => PotreeDocument.Open(p));
+    }
+
+    [Fact]
+    public void Potree2_Rejects_A_Version_That_Is_Not_A_String_Through_File_Detection()
+    {
+        using var dir = new TempDirectory();
+        var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+        dir.Write("octree.bin", record);
+        Assert.Single(PclFile.Open(dir.WriteText("metadata.json", metadata)).ReadAllPoints());
+
+        string edited = Edit(metadata, json => json["version"] = 2);
+
+        AssertCorruptThroughBothOpeners(dir.WriteText("metadata.json", edited), p => PotreeDocument.Open(p));
+        Assert.Throws<NotSupportedException>(() => PclFile.Open(dir.WriteText("other.json", edited)));
+    }
+
+    [Fact]
+    public void Error_For_A_Large_Value_Of_The_Wrong_Type_Stays_Short()
+    {
+        using var dir = new TempDirectory();
+        var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+        dir.Write("octree.bin", record);
+        string edited = Edit(metadata, json => json["points"] = new string('x', 1 << 20));
+
+        var error = Assert.IsType<InvalidDataException>(Record.Exception(() => PotreeDocument.Open(dir.WriteText("metadata.json", edited))));
+        Assert.True(error.Message.Length < 200, error.Message);
+        Assert.Contains("a string", error.Message, StringComparison.Ordinal);
+    }
 }

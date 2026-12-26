@@ -203,7 +203,7 @@ public sealed class PotreeDocument : PclDocument
             string octreeDir = root.TryGetProperty("octreeDir", out var odElem) ? (JsonValues.String(odElem, "Potree metadata") ?? "data") : "data";
 
             double? spacing = null;
-            if (root.TryGetProperty("spacing", out var spElem) && spElem.TryGetDouble(out double spVal))
+            if (root.TryGetProperty("spacing", out var spElem) && JsonValues.Number(spElem, "cloud.js spacing") is double spVal)
                 spacing = spVal;
 
             PclVector3 scale = PclVector3.One;
@@ -464,7 +464,7 @@ public sealed class PotreeDocument : PclDocument
         {
             projection = JsonValues.String(value, "Potree metadata");
         }
-        catch (InvalidOperationException)
+        catch (InvalidDataException)
         {
             // The projection is optional metadata; a non-UTF-8 value must not
             // prevent the point data from being read.

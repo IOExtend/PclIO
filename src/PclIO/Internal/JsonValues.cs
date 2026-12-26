@@ -11,7 +11,30 @@ namespace PclIO.Internal;
 internal static class JsonValues
 {
     public static double Number(JsonElement value, string source) =>
-        value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double result) ? result : throw Wrong(value, source, "a number");
+        TryNumber(value, out double result) ? result : throw Wrong(value, source, "a finite number");
+
+    /// <summary>A finite number; false for any other JSON value or a number that overflows a double.</summary>
+    public static bool TryNumber(JsonElement value, out double result)
+    {
+        result = 0;
+        return value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out result) && double.IsFinite(result);
+    }
+
+    public static bool TryInt32(JsonElement value, out int result)
+    {
+        result = 0;
+        return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out result);
+    }
+
+    public static bool TryInt64(JsonElement value, out long result)
+    {
+        result = 0;
+        return value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out result);
+    }
+
+    /// <summary>The value itself, which must be a JSON object.</summary>
+    public static JsonElement Object(JsonElement value, string source) =>
+        value.ValueKind == JsonValueKind.Object ? value : throw Wrong(value, source, "an object");
 
     public static int Int32(JsonElement value, string source) =>
         value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int result) ? result : throw Wrong(value, source, "a 32-bit integer");
@@ -25,15 +48,37 @@ internal static class JsonValues
     /// <summary>The string, or null for a JSON null.</summary>
     public static string? String(JsonElement value, string source) => value.ValueKind switch
     {
-        JsonValueKind.String => value.GetString(),
+        JsonValueKind.String => Decode(value, source),
         JsonValueKind.Null => null,
         _ => throw Wrong(value, source, "a string"),
     };
 
+    private static string Decode(JsonElement value, string source)
+    {
+        try
+        {
+            return value.GetString()!;
+        }
+        catch (InvalidOperationException)
+        {
+            // An escape that is not valid UTF-16, such as a lone surrogate
+            throw FormatError.Corrupted(string.Format(CultureInfo.InvariantCulture, "{0} holds a string that is not valid text.", source));
+        }
+    }
+
+    // Names the JSON kind only, so the message does not grow with the rejected value.
     private static InvalidDataException Wrong(JsonElement value, string source, string expected)
     {
-        string raw = value.GetRawText();
-        if (raw.Length > 40) raw = raw[..40] + "...";
-        return FormatError.Corrupted(string.Format(CultureInfo.InvariantCulture, "{0} holds {1} where {2} is expected.", source, raw, expected));
+        string found = value.ValueKind switch
+        {
+            JsonValueKind.Object => "an object",
+            JsonValueKind.Array => "an array",
+            JsonValueKind.String => "a string",
+            JsonValueKind.Number => "a number out of range",
+            JsonValueKind.True or JsonValueKind.False => "a boolean",
+            JsonValueKind.Null => "null",
+            _ => "a value",
+        };
+        return FormatError.Corrupted(string.Format(CultureInfo.InvariantCulture, "{0} holds {1} where {2} is expected.", source, found, expected));
     }
 }

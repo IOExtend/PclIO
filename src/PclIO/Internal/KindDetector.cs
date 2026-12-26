@@ -81,6 +81,14 @@ internal static class KindDetector
             return IsEptJsonHeader(s, 0, "ept.json") ? PclFileKind.Ept : PclFileKind.Unknown;
         }
 
+        // A Potree 2.x manifest whose version is not a string still has the 2.x layout; let its reader report the version.
+        if (filename == "metadata.json")
+        {
+            using var s = File.OpenRead(path);
+            if (s.Length <= MaxPotreeManifestBytes && HasPotree2Layout(s))
+                return PclFileKind.Potree;
+        }
+
         string ext = path.EndsWith(".copc.laz", StringComparison.OrdinalIgnoreCase)
             ? ".copc.laz"
             : Path.GetExtension(path).ToLowerInvariant();
@@ -1104,6 +1112,22 @@ internal static class KindDetector
         using var stream = File.OpenRead(path);
         return stream.Length <= MaxPotreeManifestBytes &&
             IsPotreeJsonHeader(stream, 0, Path.GetExtension(path), MaxPotreeManifestBytes);
+    }
+
+    private static bool HasPotree2Layout(Stream stream)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(stream);
+            var root = doc.RootElement;
+            return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("version", out _) &&
+                root.TryGetProperty("points", out _) && root.TryGetProperty("attributes", out _) &&
+                !root.TryGetProperty("octreeDir", out _);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     // Potree manifest: cloud.js (1.x) or metadata.json (2.x)

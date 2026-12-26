@@ -213,14 +213,16 @@ public sealed class Tiles3dDocument : PclDocument
 
             if (!root.TryGetProperty("asset", out var assetElem) || !root.TryGetProperty("root", out var rootTileElem))
                 throw FormatError.Corrupted("Tileset root must contain 'asset' and 'root' elements.");
+            JsonValues.Object(assetElem, "tileset.json asset");
+            JsonValues.Object(rootTileElem, "tileset.json root");
 
             string? version = null;
             if (assetElem.TryGetProperty("version", out var versionElem))
                 version = JsonValues.String(versionElem, "tileset.json");
 
             double? geometricError = null;
-            if (root.TryGetProperty("geometricError", out var geElem) && geElem.TryGetDouble(out double geVal))
-                geometricError = geVal;
+            if (root.TryGetProperty("geometricError", out var geElem))
+                geometricError = JsonValues.Number(geElem, "tileset.json geometricError");
 
             string baseDir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
             var scans = new List<PclScan>();
@@ -261,18 +263,19 @@ public sealed class Tiles3dDocument : PclDocument
         }
 
         double[] currentTransformColMajor = parentTransformColMajor;
-        if (tileElem.TryGetProperty("transform", out var transformElem) && transformElem.ValueKind == JsonValueKind.Array)
+        if (tileElem.TryGetProperty("transform", out var transformElem))
         {
-            if (transformElem.GetArrayLength() == 16)
+            // An absent transform inherits the parent's; a present one must be 16 numbers.
+            if (transformElem.ValueKind != JsonValueKind.Array || transformElem.GetArrayLength() != 16)
+                throw FormatError.Corrupted("tileset.json tile transform must be an array of 16 numbers.");
+
+            double[] localMat = new double[16];
+            int idx = 0;
+            foreach (var item in transformElem.EnumerateArray())
             {
-                double[] localMat = new double[16];
-                int idx = 0;
-                foreach (var item in transformElem.EnumerateArray())
-                {
-                    localMat[idx++] = JsonValues.Number(item, "tileset.json");
-                }
-                currentTransformColMajor = MultiplyColumnMajor4x4(parentTransformColMajor, localMat);
+                localMat[idx++] = JsonValues.Number(item, "tileset.json tile transform");
             }
+            currentTransformColMajor = MultiplyColumnMajor4x4(parentTransformColMajor, localMat);
         }
 
         // Bounding volume if present
