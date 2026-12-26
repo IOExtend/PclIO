@@ -445,6 +445,21 @@ public sealed class CliTests
     }
 
     [Fact]
+    public void Points_Escapes_Control_Characters_In_Document_Warnings()
+    {
+        using var dir = new TempDirectory();
+        // The missing tile's name comes from the file and is repeated in the warning
+        string input = dir.WriteText("tileset.json",
+            """{"asset":{"version":"1.0"},"root":{"content":{"uri":"\u001b[2J.pnts"}}}""");
+
+        var points = Run("points", input);
+
+        Assert.Equal(Program.ExitOk, points.Exit);
+        Assert.Contains("warning: Referenced tile content file not found: '\\u001b[2J.pnts'", points.Err);
+        Assert.DoesNotContain('\u001b', points.Err);
+    }
+
+    [Fact]
     public void Points_Reports_A_Command_Error_Without_The_Document_Warnings()
     {
         using var dir = new TempDirectory();

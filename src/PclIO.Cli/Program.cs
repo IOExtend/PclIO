@@ -667,7 +667,7 @@ public static class Program
     private static void WriteDocumentWarnings(TextWriter stderr, PclDocument doc)
     {
         foreach (string warning in doc.Warnings)
-            stderr.WriteLine($"warning: {warning}");
+            stderr.WriteLine($"warning: {Printable(warning.ReplaceLineEndings(" "))}");
     }
 
     private static void ReportSkipped(TextWriter stderr, long skipped)
