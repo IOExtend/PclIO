@@ -692,7 +692,20 @@ internal sealed class PtsLineSource : IDisposable
     private void Weigh(ref LineShape shape, int start, int end, bool flush)
     {
         if (shape.Settled) return;
-        if (_unit == 1 && (_decoder is null || !_pending))
+        if (_unit > 1)
+        {
+            // Code units of UTF-16 and UTF-32 are weighed as they are: no white space or digit is a surrogate or lies
+            // past the BMP, so such a unit only makes the line something else
+            for (int at = start; at < end; at += _unit)
+            {
+                int c = CodeUnit(at);
+                shape.Add(c > char.MaxValue ? '\uFFFD' : (char)c);
+                if (shape.Settled) return;
+            }
+            return;
+        }
+
+        if (_decoder is null || !_pending)
         {
             ReadOnlySpan<byte> bytes = _buffer.AsSpan(start, end - start);
             int other = System.Text.Ascii.IsValid(bytes) ? -1 : bytes.IndexOfAnyInRange((byte)0x80, (byte)0xFF);

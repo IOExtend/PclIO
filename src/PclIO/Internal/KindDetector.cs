@@ -598,7 +598,9 @@ internal static class KindDetector
         if (extension != ".pts" || !IsNumericPtsLine(first, out int cols1)) return false;
         if (!lines.Next(out var second, out tooLong)) return true;
         // The reader takes an alpha that does not parse as opaque, so only the other fields of a later row must be numbers
-        return !tooLong && IsNumericPtsLine(second, out int cols2, optionalAt: cols1 == 8 ? 7 : -1) && cols2 == cols1;
+        // A row longer than the probe looks at is the reader's to judge
+        if (tooLong) return true;
+        return IsNumericPtsLine(second, out int cols2, optionalAt: cols1 == 8 ? 7 : -1) && cols2 == cols1;
     }
 
     /// <summary>The nonblank lines of the probe's text, trimmed, ended at LF, CRLF or CR as the PTS reader ends them.

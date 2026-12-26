@@ -4096,6 +4096,39 @@ public sealed class FormatTests
         Assert.Equal(2, sections.ReadAllPoints().Count());
     }
 
+    [Theory]
+    [InlineData(4096)]
+    [InlineData(4092)]
+    public void PclFile_Opens_A_Headerless_Pts_Whose_Last_Row_Is_Wider_Than_The_Probe_Looks_At(int spaces)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("wide_last.pts", "1 2 3\n4" + new string(' ', spaces) + "5 6");
+
+        foreach (PclDocument doc in new PclDocument[] { PtsDocument.Open(path), PclFile.Open(path) })
+        {
+            using (doc)
+            {
+                var points = doc.ReadAllPoints(NoTransform).ToList();
+                Assert.Equal(2, points.Count);
+                AssertNear(new PclVector3(4, 5, 6), points[1].Position);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("utf-16le")]
+    [InlineData("utf-32be")]
+    public void Pts_Counts_Headerless_Rows_With_Unicode_White_Space_In_Wide_Encodings(string name)
+    {
+        using var dir = new TempDirectory();
+        System.Text.Encoding encoding = name == "utf-16le" ? new System.Text.UnicodeEncoding(false, true) : new System.Text.UTF32Encoding(true, true);
+        // U+3000 and U+00A0 rows are blank, as the reader takes them; a row of other text is a row
+        string text = "1 2 3\n\u3000\n\u00A0 \n4 5 6\n";
+        using var doc = PtsDocument.Open(dir.Write($"{name}.pts", [.. encoding.GetPreamble(), .. encoding.GetBytes(text)]));
+        Assert.Equal(2, doc.Scans[0].PointCount);
+        Assert.Equal(2, doc.ReadAllPoints().Count());
+    }
+
     [Fact]
     public void PclFile_Opens_A_Headerless_Pts_Whose_Last_Row_Has_An_Alpha_The_Reader_Defaults()
     {
