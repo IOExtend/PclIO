@@ -6296,6 +6296,103 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData("count", "1.000000000000000000000000000001e0")]
+    [InlineData("count", "2.0000000000000000000000000000001")]
+    [InlineData("count", "1e10")]
+    [InlineData("mode", "1e-30")]
+    [InlineData("mode", "0.0000000000000000000000000000001")]
+    public void Glb_Rejects_A_Fraction_Or_Excess_That_Rounding_Would_Hide(string property, string value)
+    {
+        using var dir = new TempDirectory();
+        byte[] valid = SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints);
+        var edit = (System.Text.Json.Nodes.JsonNode json, string text) =>
+        {
+            var target = property == "count" ? json["accessors"]![0]! : json["meshes"]![0]!["primitives"]![0]!;
+            target[property] = System.Text.Json.Nodes.JsonNode.Parse(text);
+        };
+
+        // Exact spellings of the same integers still read both points
+        string exact = property == "count" ? "2.00000000000000000000000000000000e0" : "0.0e-30";
+        byte[] spelled = EditGlbJson(valid, json => edit(json, exact));
+        Assert.Equal(2, Tiles3dDocument.Open(dir.Write("exact.glb", spelled)).ReadAllPoints().Count());
+        Assert.Equal(2, PclFile.Open(dir.Write("exact_generic.glb", spelled)).ReadAllPoints().Count());
+
+        byte[] glb = EditGlbJson(valid, json => edit(json, value));
+        if (property == "count")
+        {
+            AssertGlbFails<InvalidDataException>(dir, glb);
+        }
+        else
+        {
+            // A mode that is not exactly an integer is corrupt, and detection does not take it for POINTS
+            Assert.IsType<InvalidDataException>(ReadGlb(dir, glb));
+            Assert.Equal(PclFileKind.Tiles3d, PclFile.DetectKind(dir.Write("exact_kind.glb", spelled)));
+            Assert.NotEqual(PclFileKind.Tiles3d, PclFile.DetectKind(dir.Write("mode_generic.glb", glb)));
+        }
+    }
+
+    [Theory]
+    [InlineData(9876, false)]
+    [InlineData(0, false)]
+    [InlineData(5120, true)]
+    public void Glb_Refuses_A_Colour_Encoding_It_Cannot_Decode(int componentType, bool validCode)
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Color: new PclColor(10, 20, 30, 255)), new PntsSamplePoint(4, 5, 6, Color: new PclColor(40, 50, 60, 255)) };
+        byte[] valid = SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasColors: true);
+        Assert.Equal(10, Tiles3dDocument.Open(dir.Write("control.glb", valid)).ReadAllPoints().First().Color!.Value.R);
+        byte[] glb = EditGlbJson(valid, json =>
+            json["accessors"]![(int)json["meshes"]![0]!["primitives"]![0]!["attributes"]!["COLOR_0"]!]!["componentType"] = componentType);
+
+        if (validCode) AssertGlbFails<NotSupportedException>(dir, glb);
+        else AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(5, true)]
+    public void Glb_Tells_A_Missing_Buffer_From_One_It_Does_Not_Read(int buffer, bool declared)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            json["bufferViews"]![0]!["buffer"] = buffer;
+            if (declared)
+            {
+                var buffers = json["buffers"]!.AsArray();
+                while (buffers.Count <= buffer) buffers.Add(System.Text.Json.Nodes.JsonNode.Parse("{\"byteLength\":24,\"uri\":\"extra.bin\"}"));
+            }
+        });
+
+        if (declared) AssertGlbFails<NotSupportedException>(dir, glb);
+        else AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Theory]
+    [InlineData("attributes")]
+    [InlineData("POSITION")]
+    [InlineData("none")]
+    public void Glb_Detects_A_Single_Point_Primitive_Whatever_Its_Attributes_Say(string removed)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var prim = json["meshes"]![0]!["primitives"]![0]!.AsObject();
+            if (removed == "attributes") prim.Remove("attributes");
+            else if (removed == "POSITION") prim["attributes"]!.AsObject().Remove("POSITION");
+        });
+
+        Assert.Equal(PclFileKind.Tiles3d, PclFile.DetectKind(dir.Write("kind.glb", glb)));
+        if (removed == "none") Assert.Equal(2, PclFile.Open(dir.Write("intact.glb", glb)).ReadAllPoints().Count());
+        else AssertGlbFails<InvalidDataException>(dir, glb);
+
+        // A file whose only primitive is a triangle list is still no point cloud
+        byte[] triangles = EditGlbJson(glb, json => json["meshes"]![0]!["primitives"]![0]!["mode"] = 4);
+        Assert.NotEqual(PclFileKind.Tiles3d, PclFile.DetectKind(dir.Write("triangles.glb", triangles)));
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData(0)]
     public void Glb_Rejects_A_Position_Accessor_Without_A_Count_Of_At_Least_One(int? count)

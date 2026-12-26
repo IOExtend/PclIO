@@ -192,6 +192,8 @@ public sealed class GlbScan : PclScan
             // buffer is skipped as before
             int? binBufferLength = null;
             int BinLength(JsonElement gltf) => binBufferLength ??= BinBufferLength(gltf, binChunkLen);
+            int BufferCount(JsonElement gltf) =>
+                gltf.TryGetProperty("buffers", out var buffers) && buffers.ValueKind == JsonValueKind.Array ? buffers.GetArrayLength() : 0;
 
             // Build node transform mapping: meshIndex -> PclTransform
             var meshTransforms = new Dictionary<int, PclTransform>();
@@ -235,7 +237,7 @@ public sealed class GlbScan : PclScan
                         if (!TryIndex(attrs, "POSITION", accessors.Length, "POSITION accessor", out int posAccIdx))
                             throw FormatError.Corrupted("Point primitive is missing valid POSITION accessor.");
 
-                        AccessorDesc posDesc = ParseAccessor(accessors[posAccIdx], bufferViews, BinLength(root));
+                        AccessorDesc posDesc = ParseAccessor(accessors[posAccIdx], bufferViews, BufferCount(root), BinLength(root));
                         if (posDesc.ComponentType != 5126 || posDesc.Type != "VEC3")
                             throw FormatError.Unsupported("glTF POSITION accessor must have componentType FLOAT (5126) and type VEC3.");
 
@@ -256,10 +258,13 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? colDesc = null;
                         if (TryIndex(attrs, "COLOR_0", accessors.Length, "COLOR_0 accessor", out int colAccIdx))
                         {
-                            colDesc = ParseAccessor(accessors[colAccIdx], bufferViews, BinLength(root));
+                            colDesc = ParseAccessor(accessors[colAccIdx], bufferViews, BufferCount(root), BinLength(root));
                             // A colour reads three or four components of its element
                             if (colDesc.Type is not ("VEC3" or "VEC4"))
                                 throw FormatError.Unsupported("glTF COLOR_0 accessor must have type VEC3 or VEC4.");
+                            // glTF colours are floats or normalized unsigned bytes or shorts; any other encoding is refused, not guessed
+                            if (colDesc.ComponentType is not (5121 or 5123 or 5126))
+                                throw FormatError.Unsupported($"glTF COLOR_0 accessor componentType {colDesc.ComponentType} is not supported; it must be FLOAT, UNSIGNED_BYTE or UNSIGNED_SHORT.");
                             RequireCount(colDesc, posDesc, "COLOR_0");
                         }
 
@@ -267,7 +272,7 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? normDesc = null;
                         if (TryIndex(attrs, "NORMAL", accessors.Length, "NORMAL accessor", out int normAccIdx))
                         {
-                            normDesc = ParseAccessor(accessors[normAccIdx], bufferViews, BinLength(root));
+                            normDesc = ParseAccessor(accessors[normAccIdx], bufferViews, BufferCount(root), BinLength(root));
                             if (normDesc.Type != "VEC3" || normDesc.ComponentType != 5126)
                                 throw FormatError.Unsupported("glTF NORMAL accessor must have componentType FLOAT (5126) and type VEC3.");
                             RequireCount(normDesc, posDesc, "NORMAL");
@@ -277,7 +282,7 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? intDesc = null;
                         if (TryIndex(attrs, attrs.TryGetProperty("_INTENSITY", out _) ? "_INTENSITY" : "INTENSITY", accessors.Length, "intensity accessor", out int intAccIdx))
                         {
-                            intDesc = ParseAccessor(accessors[intAccIdx], bufferViews, BinLength(root));
+                            intDesc = ParseAccessor(accessors[intAccIdx], bufferViews, BufferCount(root), BinLength(root));
                             RequireCount(intDesc, posDesc, "intensity");
                         }
 
@@ -317,7 +322,7 @@ public sealed class GlbScan : PclScan
         }
     }
 
-    private static AccessorDesc ParseAccessor(JsonElement accessorEntry, JsonElement[] bufferViews, int binBufferLength)
+    private static AccessorDesc ParseAccessor(JsonElement accessorEntry, JsonElement[] bufferViews, int bufferCount, int binBufferLength)
     {
         var accessorElem = RequireObject(accessorEntry, "glTF accessor");
         if (!TryIndex(accessorElem, "bufferView", bufferViews.Length, "accessor bufferView", out int bvIdx))
@@ -325,7 +330,7 @@ public sealed class GlbScan : PclScan
 
         var bv = RequireObject(bufferViews[bvIdx], "glTF bufferView");
         // Only the buffer the BIN chunk holds is read; a view of another buffer is refused, not read from it
-        if (!TryIndex(bv, "buffer", int.MaxValue, "bufferView buffer", out int bufferIdx))
+        if (!TryIndex(bv, "buffer", bufferCount, "bufferView buffer", out int bufferIdx))
             throw FormatError.Corrupted("glTF bufferView has no buffer.");
         if (bufferIdx != 0)
             throw FormatError.Unsupported($"glTF bufferView reads buffer {bufferIdx}; only the binary chunk's buffer 0 is supported.");
@@ -339,6 +344,8 @@ public sealed class GlbScan : PclScan
 
         int accOffset = JsonInt(accessorElem, "byteOffset", 0);
         int compType = JsonInt(accessorElem, "componentType", 0);
+        if (compType is not (5120 or 5121 or 5122 or 5123 or 5125 or 5126))
+            throw FormatError.Corrupted($"glTF accessor componentType {compType} is not a glTF component type.");
         if (!accessorElem.TryGetProperty("count", out _))
             throw FormatError.Corrupted("glTF accessor has no count.");
         int count = JsonInt(accessorElem, "count", 0);
@@ -408,13 +415,34 @@ public sealed class GlbScan : PclScan
         result = 0;
         if (value.ValueKind != JsonValueKind.Number) return false;
         if (value.TryGetInt32(out result)) return true;
-        if (!value.TryGetDecimal(out decimal number) || number != decimal.Truncate(number) ||
-            number < int.MinValue || number > int.MaxValue)
-        {
-            return false;
-        }
+        return TryParseIntegral(value.GetRawText(), out result);
+    }
 
-        result = (int)number;
+    /// <summary>A JSON number token that is exactly an integer within the int range, judged from its digits and
+    /// exponent so that no rounding hides a fraction or an excess (1.0e1 is 10; 1.000...01 and 1e-30 are not integers).</summary>
+    private static bool TryParseIntegral(string token, out int result)
+    {
+        result = 0;
+        int e = token.IndexOfAny(['e', 'E']);
+        string mantissa = e < 0 ? token : token[..e];
+        bool negative = mantissa.StartsWith('-');
+        if (negative) mantissa = mantissa[1..];
+        int dot = mantissa.IndexOf('.');
+        string whole = dot < 0 ? mantissa : mantissa[..dot];
+        string fraction = dot < 0 ? "" : mantissa[(dot + 1)..];
+        string digits = (whole + fraction).TrimStart('0');
+        if (digits.Length == 0) return true; // zero, whatever its exponent
+        int trailing = digits.Length - digits.TrimEnd('0').Length;
+        digits = digits[..^trailing];
+        if (!long.TryParse(e < 0 ? "0" : token[(e + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long exponent))
+            return false; // an exponent this large makes a nonzero value a fraction or out of range
+        long scale = exponent - fraction.Length + trailing;
+        if (scale < 0 || digits.Length + scale > 10) return false;
+        long magnitude = long.Parse(digits, CultureInfo.InvariantCulture);
+        for (long i = 0; i < scale; i++) magnitude *= 10;
+        long signed = negative ? -magnitude : magnitude;
+        if (signed < int.MinValue || signed > int.MaxValue) return false;
+        result = (int)signed;
         return true;
     }
 
