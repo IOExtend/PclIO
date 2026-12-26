@@ -4820,6 +4820,46 @@ public sealed class FormatTests
         }
     }
 
+    [Fact]
+    public void Xyz_Judges_A_Named_First_Line_By_The_Fields_The_Points_Are_Read_From()
+    {
+        using var dir = new TempDirectory();
+        // The leading tab is a field, so the heading is eight fields wide and no point of the seven-column layout
+        var options = new PclReadOptions { TextDelimiter = '\t', TextColumns = "ignored,ignored,ignored,z,y,x,intensity" };
+        string path = dir.Write("named.tsv", System.Text.Encoding.UTF8.GetBytes("\tx\ty\tz\t100\t200\t300\t7\n0\t0\t0\t3\t2\t1\t42\n"));
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path, options), PclFile.Open(path, options) })
+        {
+            using (doc)
+            {
+                var point = Assert.Single(doc.ReadAllPoints());
+                AssertNear(new PclVector3(1, 2, 3), point.Position);
+                Assert.Equal(42f, point.Intensity);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("NaN")]
+    [InlineData("Infinity")]
+    [InlineData("-Infinity")]
+    public void Xyz_Takes_A_Named_First_Line_Without_Finite_Coordinates_As_The_Heading(string z)
+    {
+        using var dir = new TempDirectory();
+        var options = new PclReadOptions { TextColumns = "ignored,ignored,ignored,z,y,x,intensity", SubsampleStep = 2 };
+        string path = dir.Write("named.csv", System.Text.Encoding.UTF8.GetBytes($"x,y,z,{z},200,300,7\n0,0,0,3,2,1,42\n"));
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path, options), PclFile.Open(path, options) })
+        {
+            using (doc)
+            {
+                var point = Assert.Single(doc.ReadAllPoints(options));
+                AssertNear(new PclVector3(1, 2, 3), point.Position);
+                Assert.Equal(42f, point.Intensity);
+            }
+        }
+    }
+
     [Theory]
     [InlineData("alpha", 1)]
     [InlineData("90", 2)]

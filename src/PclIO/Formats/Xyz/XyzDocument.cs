@@ -173,9 +173,13 @@ public sealed class XyzDocument : PclDocument
             // A line that names x, y and z anywhere, however wide, is the file's own heading unless it is a whole
             // point of the layout: its width and every field the points are read from must fit, not only X, Y and Z.
             // The explicit layout governs the width, so a heading is only recognised here, never checked as a layout.
-            // The names are looked for in the line as a heading is read, trimmed at its ends, and as it is split
+            // The names are looked for in the line as a heading is read, trimmed at its ends, and as it is split.
+            // Only the line as the points are read decides: its own width and fields, with finite X, Y and Z, since
+            // the reader drops a point that has none
             if (isData && (NamesAxes(firstCandidateLine.AsSpan(), delimiter) || NamesAxes(candidate.AsSpan(), delimiter)))
             {
+                candidate = firstCandidateRaw ?? firstCandidateLine;
+                candTokens = SplitTokens(candidate.AsSpan(), delimiter, ranges);
                 isData = candTokens == layout.TotalColumns && ReadFieldsParse(candidate.AsSpan(), ranges, layout);
             }
 
@@ -595,7 +599,11 @@ public sealed class XyzDocument : PclDocument
         static bool Number(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, int index) =>
             double.TryParse(span[ranges[index]], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
 
-        if (!Number(span, ranges, layout.XIndex) || !Number(span, ranges, layout.YIndex) || !Number(span, ranges, layout.ZIndex))
+        static bool Finite(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, int index) =>
+            double.TryParse(span[ranges[index]], NumberStyles.Float, CultureInfo.InvariantCulture, out double value) &&
+            double.IsFinite(value);
+
+        if (!Finite(span, ranges, layout.XIndex) || !Finite(span, ranges, layout.YIndex) || !Finite(span, ranges, layout.ZIndex))
             return false;
         if (layout.HasIntensities && !float.TryParse(span[ranges[layout.IntensityIndex]], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
             return false;
