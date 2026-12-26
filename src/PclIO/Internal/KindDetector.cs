@@ -131,7 +131,12 @@ internal static class KindDetector
         stream.Position = origin;
 
         // The extension rule for the cluster file below needs no content, so it also applies to a very short file.
-        if (read < 4) return extension is ".c3db" or ".c3ptx" ? PclFileKind.EdgeWise : PclFileKind.Unknown;
+        if (read < 4)
+        {
+            if (extension is ".c3db" or ".c3ptx") return PclFileKind.EdgeWise;
+            // A .pts file of counts alone, such as "0" or "0\n0", is shorter than any signature
+            return extension == ".pts" && IsPtsHeader(stream, origin, extension) ? PclFileKind.Pts : PclFileKind.Unknown;
+        }
         ReadOnlySpan<byte> head = buffer[..read];
 
         if (head.StartsWith(CcBinMagic) && IsCcBinStructure(head))
@@ -500,7 +505,9 @@ internal static class KindDetector
         const int maxProbeBytes = 64 * 1024;
         long length = stream.CanSeek ? stream.Length : long.MaxValue;
         int toRead = (int)Math.Min(maxProbeBytes, Math.Max(0, length - origin));
-        if (toRead < 5) return false;
+        // A .pts file of counts alone, such as "0", can be shorter than a point row
+        int minimum = extension == ".pts" ? 1 : 5;
+        if (toRead < minimum) return false;
 
         byte[] buffer = new byte[toRead];
         stream.Position = origin;
@@ -514,68 +521,38 @@ internal static class KindDetector
                 got += n;
             }
 
-            if (got < 5) return false;
+            if (got < minimum) return false;
 
-            // Reject files containing NUL bytes in the probe region (binary files)
-            ReadOnlySpan<byte> headSpan = buffer.AsSpan(0, got);
-            if (headSpan.Contains((byte)0)) return false;
+            // The probe reached the end of the stream, so a last line without a newline is complete
+            bool atEnd = got < toRead || (stream.CanSeek && origin + got >= length);
 
-            int pos = 0;
-            string? firstLine = null;
-            string? secondLine = null;
-            string? thirdLine = null;
+            // The reader takes UTF-8, or UTF-16 or UTF-32 named by a byte order mark; the probe is decoded the same way
+            ReadOnlySpan<byte> head = buffer.AsSpan(0, got);
+            (System.Text.Encoding encoding, int unit, int bom) =
+                head.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE, 0, 0]) ? (new System.Text.UTF32Encoding(false, false), 4, 4) :
+                head.StartsWith((ReadOnlySpan<byte>)[0, 0, 0xFE, 0xFF]) ? (new System.Text.UTF32Encoding(true, false), 4, 4) :
+                head.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]) ? (new System.Text.UnicodeEncoding(false, false), 2, 2) :
+                head.StartsWith((ReadOnlySpan<byte>)[0xFE, 0xFF]) ? (new System.Text.UnicodeEncoding(true, false), 2, 2) :
+                head.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]) ? ((System.Text.Encoding)System.Text.Encoding.UTF8, 1, 3) :
+                (System.Text.Encoding.UTF8, 1, 0);
+            head = head[bom..];
+            head = head[..(head.Length / unit * unit)];
 
-            while (pos < got)
+            // Reject files containing NUL in the probe region (binary files)
+            if (unit == 1 && head.Contains((byte)0)) return false;
+
+            char[] chars = System.Buffers.ArrayPool<char>.Shared.Rent(encoding.GetMaxCharCount(head.Length));
+            try
             {
-                int end = Array.IndexOf(buffer, (byte)'\n', pos, got - pos);
-                if (end < 0)
-                {
-                    if (firstLine == null) return false;
-                    break;
-                }
-
-                int lineLen = end - pos;
-                if (lineLen > 0 && buffer[end - 1] == (byte)'\r') lineLen--;
-
-                if (lineLen > 4096) return false;
-
-                if (lineLen > 0)
-                {
-                    string line = System.Text.Encoding.ASCII.GetString(buffer, pos, lineLen).Trim();
-                    if (line.Length > 0)
-                    {
-                        if (firstLine == null) firstLine = line;
-                        else if (secondLine == null) secondLine = line;
-                        else { thirdLine = line; break; }
-                    }
-                }
-
-                pos = end + 1;
+                int charCount = encoding.GetChars(head, chars);
+                var text = chars.AsSpan(0, charCount);
+                if (unit > 1 && text.Contains('\0')) return false;
+                return IsPtsText(new ProbeLines(text, atEnd), extension);
             }
-
-            if (firstLine == null) return false;
-
-            // Check if firstLine is a single integer count
-            if (long.TryParse(firstLine, NumberStyles.None, CultureInfo.InvariantCulture, out long count) && count >= 0)
+            finally
             {
-                // Count header found. If count is 0 and no more lines, it is a valid empty PTS
-                if (secondLine == null) return count == 0;
-
-                // secondLine must have numeric tokens (3, 4, 6, 7, 8, 9, 10)
-                if (!IsNumericPtsLine(secondLine, out int cols)) return false;
-                if (thirdLine != null && (!IsNumericPtsLine(thirdLine, out int cols3) || cols3 != cols)) return false;
-                return true;
+                System.Buffers.ArrayPool<char>.Shared.Return(chars);
             }
-
-            // No count header: can only be detected as PTS if extension is .pts
-            if (extension == ".pts")
-            {
-                if (!IsNumericPtsLine(firstLine, out int cols1)) return false;
-                if (secondLine != null && (!IsNumericPtsLine(secondLine, out int cols2) || cols2 != cols1)) return false;
-                return true;
-            }
-
-            return false;
         }
         finally
         {
@@ -583,18 +560,147 @@ internal static class KindDetector
         }
     }
 
-    private static bool IsNumericPtsLine(string line, out int tokenCount)
+    // The PTS layout decision over the probe's nonblank lines, taken one at a time: a count line starts one or more
+    // sections. Empty sections ("0") may come first; the first point row after them decides, and the rows after it
+    // are left to the reader. Without a point row, only a .pts file, or a lone zero count, is PTS; a .pts count
+    // prefix also leaves a line too long for the probe, or a tail after empty sections, to the reader. Without a
+    // count line only a .pts file of point rows is PTS.
+    private static bool IsPtsText(ProbeLines lines, string? extension)
+    {
+        if (!lines.Next(out var first, out bool tooLong) || tooLong) return false;
+
+        if (IsPtsCountToken(first))
+        {
+            long open = 0;
+            int seen = 0;
+            var line = first;
+            do
+            {
+                seen++;
+                if (tooLong) return extension == ".pts";
+                if (IsPtsCountToken(line))
+                {
+                    // A count while the section before it still expects points is no PTS
+                    if (open != 0) return false;
+                    if (!long.TryParse(line, NumberStyles.Integer, CultureInfo.InvariantCulture, out open) || open < 0)
+                        return extension == ".pts"; // a count the reader reports
+                    continue;
+                }
+
+                if (open == 0)
+                {
+                    // The tail the reader warns about. Point rows right after a lone zero count were taken for PTS
+                    // whatever the extension, so the reader can still report them
+                    if (extension == ".pts") return true;
+                    if (seen != 2 || !IsNumericPtsLine(line, out int tailColumns)) return false;
+                    if (!lines.Next(out var third, out bool thirdTooLong) || !lines.LastEndedWithLineFeed) return true;
+                    return !thirdTooLong && IsNumericPtsLine(third, out int thirdColumns) && thirdColumns == tailColumns;
+                }
+
+                return IsNumericPtsLine(line, out _);
+            }
+            while (lines.Next(out line, out tooLong));
+
+            if (seen == 1)
+            {
+                // The first point row of a .pts file may lie past the probe
+                return (extension == ".pts" && !lines.AtEnd) ||
+                    (long.TryParse(first, NumberStyles.Integer, CultureInfo.InvariantCulture, out long only) && only == 0);
+            }
+            return extension == ".pts";
+        }
+
+        // No count header: can only be detected as PTS if extension is .pts
+        if (extension != ".pts" || !IsNumericPtsLine(first, out int cols1)) return false;
+        if (!lines.Next(out var second, out tooLong)) return true;
+        // The reader takes an alpha that does not parse as opaque, so only the other fields of a later row must be numbers.
+        // A row longer than the probe looks at, or a last row without a line end, is the reader's to judge: a limited
+        // read may stop before it, and the reader skips a point without finite coordinates
+        if (tooLong || !lines.LastEndedWithLineFeed) return true;
+        return IsNumericPtsLine(second, out int cols2, optionalAt: cols1 == 8 ? 7 : -1) && cols2 == cols1;
+    }
+
+    /// <summary>The nonblank lines of the probe's text, trimmed, ended at LF, CRLF or CR as the PTS reader ends them.
+    /// A line longer than the probe looks at is reported once and ends the lines; so does a last line without a
+    /// terminator unless the probe reached the end of the stream.</summary>
+    private ref struct ProbeLines(ReadOnlySpan<char> text, bool atEnd)
+    {
+        private readonly ReadOnlySpan<char> _text = text;
+        private int _pos;
+        private bool _done;
+
+        public readonly bool AtEnd => atEnd;
+
+        /// <summary>Whether the line <see cref="Next"/> gave last ended with LF or CRLF, the line ends a row needs before
+        /// it may keep a file from being taken for PTS; a bare CR or the end of the stream leaves the row to the reader.</summary>
+        public bool LastEndedWithLineFeed { get; private set; }
+
+        public bool Next(out ReadOnlySpan<char> line, out bool tooLong)
+        {
+            line = default;
+            tooLong = false;
+            while (!_done && _pos < _text.Length)
+            {
+                var rest = _text[_pos..];
+                int end = rest.IndexOfAny('\n', '\r');
+                int next;
+                if (end < 0)
+                {
+                    if (!atEnd) break;
+                    end = rest.Length;
+                    next = _text.Length;
+                    LastEndedWithLineFeed = false;
+                }
+                else
+                {
+                    bool crlf = rest[end] == '\r' && end + 1 < rest.Length && rest[end + 1] == '\n';
+                    LastEndedWithLineFeed = rest[end] == '\n' || crlf;
+                    next = _pos + end + (crlf ? 2 : 1);
+                }
+
+                if (end > 4096)
+                {
+                    _done = true;
+                    tooLong = true;
+                    return true;
+                }
+
+                line = rest[..end].Trim();
+                _pos = next;
+                if (!line.IsEmpty) return true;
+            }
+
+            _done = true;
+            return false;
+        }
+    }
+
+    // A count line as the PTS reader takes it: one integer, signed or not; whether it fits is the reader's to say
+    private static bool IsPtsCountToken(ReadOnlySpan<char> line)
+    {
+        ReadOnlySpan<char> digits = line;
+        if (digits.Length > 0 && digits[0] is '+' or '-') digits = digits[1..];
+        return digits.Length > 0 && !digits.ContainsAnyExceptInRange('0', '9');
+    }
+
+    private static bool IsNumericPtsLine(ReadOnlySpan<char> line, out int tokenCount, int optionalAt = -1)
     {
         tokenCount = 0;
-        string[] parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-        tokenCount = parts.Length;
-        if (tokenCount is not (3 or 4 or 6 or 7 or 8 or 9 or 10)) return false;
-        foreach (var p in parts)
+        bool numeric = true;
+        var rest = line;
+        while (true)
         {
-            if (!double.TryParse(p, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
-                return false;
+            int start = rest.IndexOfAnyExcept(' ', '\t');
+            if (start < 0) break;
+            rest = rest[start..];
+            int end = rest.IndexOfAny(' ', '\t');
+            var part = end < 0 ? rest : rest[..end];
+            numeric &= tokenCount == optionalAt || double.TryParse(part, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+            tokenCount++;
+            if (end < 0) break;
+            rest = rest[end..];
         }
-        return true;
+        return numeric && tokenCount is 3 or 4 or 6 or 7 or 8 or 9 or 10;
     }
 
     // True when the stream starts with a PTX layout: grid dimensions (cols, rows), scanner origin and axes,
