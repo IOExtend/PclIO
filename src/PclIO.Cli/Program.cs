@@ -559,7 +559,8 @@ public static class Program
             throw Usage("output path is the same as the input path");
 
         using var doc = PclFile.Open(input, options);
-        WriteInputWarnings(doc, stderr);
+        // A scene export reports the document's warnings itself, as reader-warning diagnostics
+        if (format != "scene") WriteInputWarnings(doc, stderr);
 
         long count;
         long skipped = 0;

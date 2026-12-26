@@ -437,6 +437,11 @@ public sealed class CliTests
         Assert.Equal(Program.ExitOk, points.Exit);
         Assert.Contains("warning: PTS lines from line 4 on follow the declared points", export.Err);
         Assert.Contains("warning: PTS lines from line 4 on follow the declared points", points.Err);
+
+        // a scene export reports it once, as its own reader-warning diagnostic
+        var scene = Run("export", input, dir.PathOf("out.scene"), "--format", "scene");
+        Assert.Equal(Program.ExitOk, scene.Exit);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(scene.Err, "follow the declared points"));
     }
 
     [Fact]

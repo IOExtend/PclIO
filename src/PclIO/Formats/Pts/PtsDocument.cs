@@ -67,7 +67,7 @@ public sealed class PtsDocument : PclDocument
 
     /// <summary>Opens a PTS point cloud file and inspects its structure.</summary>
     /// <param name="path">Path of the .pts file.</param>
-    /// <param name="options">Currently unused; accepted for symmetry with the other readers.</param>
+    /// <param name="options">Read options; with <see cref="PclReadOptions.Strict"/>, lines after the declared points that start no section fail the open instead of adding a warning.</param>
     /// <exception cref="FileNotFoundException">The file does not exist.</exception>
     /// <exception cref="InvalidDataException">The file is malformed, truncated or declares an impossible count.</exception>
     /// <exception cref="NotSupportedException">The point layout is not supported.</exception>
@@ -79,11 +79,11 @@ public sealed class PtsDocument : PclDocument
         using var fs = File.OpenRead(path);
         var warnings = new List<string>();
         using var lines = PtsLineSource.Open(fs, 0);
-        var sections = ReadSections(lines, fi.Length, warnings);
+        var sections = ReadSections(lines, fi.Length, options?.Strict ?? false, warnings);
         return new PtsDocument(path, fi.Length, sections, warnings);
     }
 
-    private static List<PtsHeader> ReadSections(PtsLineSource reader, long fileLength, List<string> warnings)
+    private static List<PtsHeader> ReadSections(PtsLineSource reader, long fileLength, bool strict, List<string> warnings)
     {
         long lineIndex = 0;
         string? firstNonEmpty = NextNonEmptyLine(reader, ref lineIndex);
@@ -166,6 +166,9 @@ public sealed class PtsDocument : PclDocument
                 break;
             if (!TryParseCountLine(next, ranges, lineIndex, out count))
             {
+                // Strict reads fail where a default read would warn and leave data out
+                if (strict)
+                    throw FormatError.Corrupted($"PTS line {lineIndex} follows the declared points and starts no section.");
                 warnings.Add($"PTS lines from line {lineIndex} on follow the declared points and are not read.");
                 break;
             }
@@ -417,100 +420,127 @@ public sealed class PtsDocument : PclDocument
 }
 
 /// <summary>
-/// Lines of a PTS file with the byte offset after each, so that a section can be read from where it starts. UTF-8
-/// (with or without a byte order mark) is read directly; another encoding that a byte order mark names is read with a
-/// <see cref="StreamReader"/>, and then no offset is known.
+/// Lines of a PTS file with the byte offset after each, so that a section can be read from where it starts. The
+/// encoding is UTF-8 unless a byte order mark names UTF-16 or UTF-32, in either byte order, as StreamReader takes
+/// them; lines end at LF, CRLF or CR.
 /// </summary>
 internal sealed class PtsLineSource : IDisposable
 {
     private readonly Stream _stream;
-    private readonly StreamReader? _reader;
-    private readonly byte[] _buffer = new byte[65536];
+    private readonly System.Text.Encoding _encoding;
+    private readonly int _unit;
+    private readonly bool _bigEndian;
+    private byte[] _buffer;
     private int _length;
     private int _position;
     private long _bufferStart;
-    private byte[] _line = new byte[256];
+    private byte[] _line;
+    private bool _sawAny;
 
-    private PtsLineSource(Stream stream, long offset, StreamReader? reader)
+    private PtsLineSource(Stream stream, long offset, System.Text.Encoding encoding, int unit, bool bigEndian)
     {
         _stream = stream;
-        _reader = reader;
+        _encoding = encoding;
+        _unit = unit;
+        _bigEndian = bigEndian;
         _bufferStart = offset;
+        // A short section needs only a small buffer; a pooled one is shared between scans
+        _buffer = System.Buffers.ArrayPool<byte>.Shared.Rent((int)Math.Clamp(stream.Length - offset, 256, 65536));
+        _line = System.Buffers.ArrayPool<byte>.Shared.Rent(256);
+        stream.Position = offset;
     }
 
-    /// <summary>The byte offset just after the last line returned, or -1 when it is not known.</summary>
-    public long Offset => _reader is null ? _bufferStart + _position : -1;
+    /// <summary>The byte offset just after the last line returned.</summary>
+    public long Offset => _bufferStart + _position;
 
+    /// <summary>Opens the file at <paramref name="offset"/>, which is 0 or an <see cref="Offset"/> this type gave.</summary>
     public static PtsLineSource Open(Stream stream, long offset)
     {
-        stream.Position = offset;
-        if (offset == 0)
-        {
-            Span<byte> bom = stackalloc byte[3];
-            int got = stream.ReadAtLeast(bom, 3, throwOnEndOfStream: false);
-            stream.Position = 0;
-            bool utf8Bom = got == 3 && bom[0] == 0xEF && bom[1] == 0xBB && bom[2] == 0xBF;
-            bool otherBom = got >= 2 && ((bom[0] == 0xFF && bom[1] == 0xFE) || (bom[0] == 0xFE && bom[1] == 0xFF));
-            if (otherBom)
-            {
-                return new PtsLineSource(stream, 0, new StreamReader(stream, System.Text.Encoding.UTF8,
-                    detectEncodingFromByteOrderMarks: true, bufferSize: 65536, leaveOpen: true));
-            }
-            if (utf8Bom)
-            {
-                stream.Position = 3;
-                return new PtsLineSource(stream, 3, null);
-            }
-        }
+        stream.Position = 0;
+        Span<byte> bom = stackalloc byte[4];
+        int got = stream.ReadAtLeast(bom, 4, throwOnEndOfStream: false);
+        bom = bom[..got];
 
-        return new PtsLineSource(stream, offset, null);
+        (System.Text.Encoding encoding, int unit, bool bigEndian, int bomLength) =
+            bom.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE, 0, 0]) ? (new System.Text.UTF32Encoding(false, false), 4, false, 4) :
+            bom.StartsWith((ReadOnlySpan<byte>)[0, 0, 0xFE, 0xFF]) ? (new System.Text.UTF32Encoding(true, false), 4, true, 4) :
+            bom.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]) ? (new System.Text.UnicodeEncoding(false, false), 2, false, 2) :
+            bom.StartsWith((ReadOnlySpan<byte>)[0xFE, 0xFF]) ? (new System.Text.UnicodeEncoding(true, false), 2, true, 2) :
+            bom.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]) ? ((System.Text.Encoding)new System.Text.UTF8Encoding(false), 1, false, 3) :
+            (new System.Text.UTF8Encoding(false), 1, false, 0);
+
+        return new PtsLineSource(stream, Math.Max(offset, bomLength), encoding, unit, bigEndian);
     }
 
-    /// <summary>The next line without its terminator (\n, \r\n or \r, as StreamReader takes them), or null at the end.</summary>
+    /// <summary>The next line without its terminator, or null at the end.</summary>
     public string? ReadLine()
     {
-        if (_reader is not null) return _reader.ReadLine();
-
         int lineLength = 0;
         while (true)
         {
-            if (_position == _length && !Fill())
+            if (_length - _position < _unit && !Fill())
                 return lineLength == 0 && !_sawAny ? null : Finish(lineLength);
 
             _sawAny = true;
-            byte b = _buffer[_position++];
-            if (b == (byte)'\n') return Finish(lineLength);
-            if (b == (byte)'\r')
+            int c = CodeUnit(_position);
+            _position += _unit;
+            if (c == '\n') return Finish(lineLength);
+            if (c == '\r')
             {
-                if ((_position < _length || Fill()) && _buffer[_position] == (byte)'\n') _position++;
+                if ((_length - _position >= _unit || Fill()) && _length - _position >= _unit && CodeUnit(_position) == '\n')
+                    _position += _unit;
                 return Finish(lineLength);
             }
 
-            // UTF-8 takes at most four bytes a character, so a longer run cannot be a line the reader accepts
+            // A character takes at most four bytes, so a longer run cannot be a line the reader accepts
             if (lineLength >= 4 * PtsDocument.MaxLineLength)
                 throw FormatError.Corrupted("PTS line exceeds maximum length.");
-            if (lineLength == _line.Length) Array.Resize(ref _line, _line.Length * 2);
-            _line[lineLength++] = b;
+            if (lineLength + _unit > _line.Length)
+            {
+                var larger = System.Buffers.ArrayPool<byte>.Shared.Rent(_line.Length * 2);
+                _line.AsSpan(0, lineLength).CopyTo(larger);
+                System.Buffers.ArrayPool<byte>.Shared.Return(_line);
+                _line = larger;
+            }
+            _buffer.AsSpan(_position - _unit, _unit).CopyTo(_line.AsSpan(lineLength));
+            lineLength += _unit;
         }
     }
 
-    private bool _sawAny;
+    private int CodeUnit(int at) => _unit switch
+    {
+        1 => _buffer[at],
+        2 => _bigEndian ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(_buffer.AsSpan(at))
+                        : System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(_buffer.AsSpan(at)),
+        _ => (int)Math.Min(int.MaxValue, _bigEndian ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(_buffer.AsSpan(at))
+                                                     : System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(at))),
+    };
 
     private string Finish(int lineLength)
     {
         _sawAny = false;
-        return System.Text.Encoding.UTF8.GetString(_line, 0, lineLength);
+        return _encoding.GetString(_line, 0, lineLength);
     }
 
+    // Keeps a partial code unit at the end of the buffer and reads after it
     private bool Fill()
     {
-        _bufferStart += _length;
+        int left = _length - _position;
+        if (left > 0) _buffer.AsSpan(_position, left).CopyTo(_buffer);
+        _bufferStart += _position;
         _position = 0;
-        _length = _stream.Read(_buffer, 0, _buffer.Length);
-        return _length > 0;
+        int read = _stream.Read(_buffer, left, _buffer.Length - left);
+        _length = left + read;
+        return read > 0 && _length >= _unit;
     }
 
-    public void Dispose() => _reader?.Dispose();
+    public void Dispose()
+    {
+        System.Buffers.ArrayPool<byte>.Shared.Return(_buffer);
+        System.Buffers.ArrayPool<byte>.Shared.Return(_line);
+        _buffer = [];
+        _line = [];
+    }
 }
 
 /// <summary>Represents a point scan inside a Leica PTS file.</summary>
@@ -557,39 +587,17 @@ public sealed class PtsScan : PclScan
     private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
-        long targetCount = options.MaxPoints ?? PointCount;
+        // Clamped before the check, so that an empty scan reads nothing whatever the limit
+        long targetCount = Math.Min(options.MaxPoints ?? PointCount, PointCount);
         if (targetCount <= 0) yield break;
-        targetCount = Math.Min(targetCount, PointCount);
         int step = Math.Max(1, options.SubsampleStep);
 
         using var fs = File.OpenRead(_filePath);
         string? line;
         long lineIndex = 0;
-        PtsLineSource reader;
-
-        if (_header.HasCountHeader && _header.PointsOffset >= 0)
-        {
-            // Start at this scan's section, found when the file was opened, without rereading the sections before it
-            reader = PtsLineSource.Open(fs, _header.PointsOffset);
-            lineIndex = _header.CountLine;
-        }
-        else
-        {
-            reader = PtsLineSource.Open(fs, 0);
-
-            // Skip to the count line of this scan's section, and past it
-            if (_header.HasCountHeader)
-            {
-                while (lineIndex < _header.CountLine && (line = reader.ReadLine()) != null)
-                {
-                    lineIndex++;
-                    if (line.Length > PtsDocument.MaxLineLength)
-                        throw FormatError.Corrupted($"PTS line {lineIndex} exceeds maximum length.");
-                }
-            }
-        }
-
-        using var lines = reader;
+        // Start at this scan's section, found when the file was opened, without rereading the sections before it
+        using var reader = PtsLineSource.Open(fs, _header.HasCountHeader ? _header.PointsOffset : 0);
+        if (_header.HasCountHeader) lineIndex = _header.CountLine;
 
         long yielded = 0;
         long pointIndex = 0;
