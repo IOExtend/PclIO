@@ -261,7 +261,7 @@ public sealed class PntsScan : PclScan
             }
 
             // Positions: POSITION or POSITION_QUANTIZED
-            if (ftRoot.TryGetProperty("POSITION", out var posElem) && posElem.ValueKind == JsonValueKind.Object)
+            if (JsonValues.TryObject(ftRoot, "POSITION", "PNTS POSITION", out var posElem))
             {
                 if (!posElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out posOffset) || posOffset < 0)
                     throw FormatError.Corrupted("POSITION byteOffset is invalid.");
@@ -270,7 +270,7 @@ public sealed class PntsScan : PclScan
                 if (requiredBytes > ftBinLen)
                     throw FormatError.Corrupted($"POSITION buffer ({requiredBytes} bytes) exceeds feature table binary length ({ftBinLen}).");
             }
-            else if (ftRoot.TryGetProperty("POSITION_QUANTIZED", out var pqElem) && pqElem.ValueKind == JsonValueKind.Object)
+            else if (JsonValues.TryObject(ftRoot, "POSITION_QUANTIZED", "PNTS POSITION_QUANTIZED", out var pqElem))
             {
                 isQuantized = true;
                 if (!pqElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out posOffset) || posOffset < 0)
@@ -302,7 +302,7 @@ public sealed class PntsScan : PclScan
             }
 
             // Colors: RGBA, RGB, RGB565, CONSTANT_RGBA
-            if (ftRoot.TryGetProperty("RGBA", out var rgbaElem) && rgbaElem.ValueKind == JsonValueKind.Object)
+            if (JsonValues.TryObject(ftRoot, "RGBA", "PNTS RGBA", out var rgbaElem))
             {
                 colorFormat = ColorFormat.Rgba;
                 if (!rgbaElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out colOffset) || colOffset < 0)
@@ -310,7 +310,7 @@ public sealed class PntsScan : PclScan
                 if (colOffset + pointCount * 4L > ftBinLen)
                     throw FormatError.Corrupted("RGBA buffer exceeds feature table binary length.");
             }
-            else if (ftRoot.TryGetProperty("RGB", out var rgbElem) && rgbElem.ValueKind == JsonValueKind.Object)
+            else if (JsonValues.TryObject(ftRoot, "RGB", "PNTS RGB", out var rgbElem))
             {
                 colorFormat = ColorFormat.Rgb;
                 if (!rgbElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out colOffset) || colOffset < 0)
@@ -318,7 +318,7 @@ public sealed class PntsScan : PclScan
                 if (colOffset + pointCount * 3L > ftBinLen)
                     throw FormatError.Corrupted("RGB buffer exceeds feature table binary length.");
             }
-            else if (ftRoot.TryGetProperty("RGB565", out var rgb565Elem) && rgb565Elem.ValueKind == JsonValueKind.Object)
+            else if (JsonValues.TryObject(ftRoot, "RGB565", "PNTS RGB565", out var rgb565Elem))
             {
                 colorFormat = ColorFormat.Rgb565;
                 if (!rgb565Elem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out colOffset) || colOffset < 0)
@@ -326,8 +326,10 @@ public sealed class PntsScan : PclScan
                 if (colOffset + pointCount * 2L > ftBinLen)
                     throw FormatError.Corrupted("RGB565 buffer exceeds feature table binary length.");
             }
-            else if (ftRoot.TryGetProperty("CONSTANT_RGBA", out var crgbaElem) && crgbaElem.ValueKind == JsonValueKind.Array && crgbaElem.GetArrayLength() == 4)
+            else if (ftRoot.TryGetProperty("CONSTANT_RGBA", out var crgbaElem))
             {
+                if (crgbaElem.ValueKind != JsonValueKind.Array || crgbaElem.GetArrayLength() != 4)
+                    throw FormatError.Corrupted("PNTS CONSTANT_RGBA must be an array of four integers from 0 to 255.");
                 colorFormat = ColorFormat.ConstantRgba;
                 byte[] rgba = new byte[4];
                 int idx = 0;
@@ -336,7 +338,7 @@ public sealed class PntsScan : PclScan
             }
 
             // Normals: NORMAL, NORMAL_OCT16P
-            if (ftRoot.TryGetProperty("NORMAL", out var normElem) && normElem.ValueKind == JsonValueKind.Object)
+            if (JsonValues.TryObject(ftRoot, "NORMAL", "PNTS NORMAL", out var normElem))
             {
                 normalFormat = NormalFormat.Vec3Float;
                 if (!normElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out normOffset) || normOffset < 0)
@@ -344,7 +346,7 @@ public sealed class PntsScan : PclScan
                 if (normOffset + pointCount * 12L > ftBinLen)
                     throw FormatError.Corrupted("NORMAL buffer exceeds feature table binary length.");
             }
-            else if (ftRoot.TryGetProperty("NORMAL_OCT16P", out var octElem) && octElem.ValueKind == JsonValueKind.Object)
+            else if (JsonValues.TryObject(ftRoot, "NORMAL_OCT16P", "PNTS NORMAL_OCT16P", out var octElem))
             {
                 normalFormat = NormalFormat.Oct16p;
                 if (!octElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out normOffset) || normOffset < 0)

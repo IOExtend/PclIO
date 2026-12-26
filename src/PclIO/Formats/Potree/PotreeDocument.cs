@@ -139,28 +139,46 @@ public sealed class PotreeDocument : PclDocument
 
         if (ext is ".hrc" or ".bin")
         {
-            // Search ancestor directories for cloud.js or metadata.json
-            string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
-            for (int depth = 0; depth < 5 && dir != null; depth++)
+            // Search ancestor directories for cloud.js or metadata.json, in the detector's order: a recognized manifest at
+            // any level first, and only then, from the dataset's own data file, a manifest whose version is malformed
+            foreach (string dir in AncestorDirectories(path))
             {
-                string cjs = Path.Combine(dir, "cloud.js");
+                string cjs = Path.Join(dir, "cloud.js");
                 if (KindDetector.IsPotreeManifest(cjs))
                     return OpenPotree1x(cjs);
 
-                string mjs = Path.Combine(dir, "metadata.json");
-                // A manifest whose version is malformed is still found from its own data file, and only from that
-                if (KindDetector.IsPotreeManifest(mjs) || (KindDetector.IsPotree2DataFile(path) && KindDetector.HasPotree2ManifestLayout(mjs)))
+                string mjs = Path.Join(dir, "metadata.json");
+                if (KindDetector.IsPotreeManifest(mjs))
                     return OpenPotree2x(mjs);
+            }
 
-                string? parent = Path.GetDirectoryName(dir);
-                if (parent == dir) break;
-                dir = parent;
+            if (KindDetector.IsPotree2DataFile(path))
+            {
+                foreach (string dir in AncestorDirectories(path))
+                {
+                    string mjs = Path.Join(dir, "metadata.json");
+                    if (KindDetector.HasPotree2ManifestLayout(mjs))
+                        return OpenPotree2x(mjs);
+                }
             }
 
             throw new FileNotFoundException($"Could not find companion 'cloud.js' or 'metadata.json' for '{path}'.", path);
         }
 
         throw FormatError.Corrupted($"Unrecognized Potree file: '{path}'.");
+    }
+
+    /// <summary>The folder of a data file and up to four folders above it, nearest first.</summary>
+    private static IEnumerable<string> AncestorDirectories(string path)
+    {
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        for (int depth = 0; depth < 5 && dir != null; depth++)
+        {
+            yield return dir;
+            string? parent = Path.GetDirectoryName(dir);
+            if (parent == dir) break;
+            dir = parent;
+        }
     }
 
     private static bool IsPotree2xFile(string path)
@@ -228,7 +246,7 @@ public sealed class PotreeDocument : PclDocument
             PclVector3 max = PclVector3.Zero;
             bool hasBoundingBox = false;
 
-            if (root.TryGetProperty("boundingBox", out var bbElem) && bbElem.ValueKind == JsonValueKind.Object)
+            if (JsonValues.TryObject(root, "boundingBox", "Potree boundingBox", out var bbElem))
             {
                 double lx = bbElem.TryGetProperty("lx", out var lxElem) ? JsonValues.Number(lxElem, "Potree metadata") : 0;
                 double ly = bbElem.TryGetProperty("ly", out var lyElem) ? JsonValues.Number(lyElem, "Potree metadata") : 0;
@@ -245,7 +263,7 @@ public sealed class PotreeDocument : PclDocument
             PclVector3 offset = min;
 
             // Tight bounding box overrides bounds if available
-            if (root.TryGetProperty("tightBoundingBox", out var tbbElem) && tbbElem.ValueKind == JsonValueKind.Object)
+            if (JsonValues.TryObject(root, "tightBoundingBox", "Potree tightBoundingBox", out var tbbElem))
             {
                 double lx = tbbElem.TryGetProperty("lx", out var lxElem) ? JsonValues.Number(lxElem, "Potree metadata") : min.X;
                 double ly = tbbElem.TryGetProperty("ly", out var lyElem) ? JsonValues.Number(lyElem, "Potree metadata") : min.Y;
@@ -358,13 +376,12 @@ public sealed class PotreeDocument : PclDocument
                 : PclVector3.Zero;
 
             PclBounds bounds = PclBounds.Empty;
-            if (root.TryGetProperty("boundingBox", out var bbElem) && bbElem.ValueKind == JsonValueKind.Object)
+            if (JsonValues.TryObject(root, "boundingBox", "Potree boundingBox", out var bbElem))
             {
-                if (bbElem.TryGetProperty("min", out var minElem) && minElem.ValueKind == JsonValueKind.Array && minElem.GetArrayLength() == 3 &&
-                    bbElem.TryGetProperty("max", out var maxElem) && maxElem.ValueKind == JsonValueKind.Array && maxElem.GetArrayLength() == 3)
+                double[]? min = JsonValues.Vector3(bbElem, "min", "Potree boundingBox min");
+                double[]? max = JsonValues.Vector3(bbElem, "max", "Potree boundingBox max");
+                if (min is not null && max is not null)
                 {
-                    double[] min = minElem.EnumerateArray().Select(e => JsonValues.Number(e, "Potree metadata")).ToArray();
-                    double[] max = maxElem.EnumerateArray().Select(e => JsonValues.Number(e, "Potree metadata")).ToArray();
                     bounds = new PclBounds(new PclVector3(min[0], min[1], min[2]), new PclVector3(max[0], max[1], max[2]));
                 }
             }

@@ -41,6 +41,14 @@ internal static class JsonValues
         return value.EnumerateArray().Select(e => Number(e, source)).ToArray();
     }
 
+    /// <summary>Whether an object has a property, which must then be a JSON object.</summary>
+    public static bool TryObject(JsonElement obj, string name, string source, out JsonElement value)
+    {
+        if (!obj.TryGetProperty(name, out value)) return false;
+        if (value.ValueKind != JsonValueKind.Object) throw Wrong(value, source, "an object");
+        return true;
+    }
+
     /// <summary>The value itself, which must be a JSON object.</summary>
     public static JsonElement Object(JsonElement value, string source) =>
         value.ValueKind == JsonValueKind.Object ? value : throw Wrong(value, source, "an object");

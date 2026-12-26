@@ -112,6 +112,10 @@ public class JsonValueTypeTests
     [InlineData("CONSTANT_RGBA", "[255,0,0,\"x\"]")]
     [InlineData("CONSTANT_RGBA", "[255,0,0,0.5]")]
     [InlineData("CONSTANT_RGBA", "[255,0,0,300]")]
+    [InlineData("CONSTANT_RGBA", "[255,0,0]")]
+    [InlineData("CONSTANT_RGBA", "\"red\"")]
+    [InlineData("RGB", "5")]
+    [InlineData("NORMAL", "[0,0,1]")]
     public void Pnts_Rejects_A_Feature_Table_Value_Of_The_Wrong_Type(string property, string value)
     {
         using var dir = new TempDirectory();
@@ -120,7 +124,21 @@ public class JsonValueTypeTests
 
         byte[] edited = EditPntsFeatureTable(pnts, json => json[property] = JsonNode.Parse(value));
 
-        AssertCorrupt(() => Tiles3dDocument.Open(dir.Write("tile.pnts", edited)).ReadAllPoints().ToList());
+        AssertCorruptThroughBothOpeners(dir.Write("tile.pnts", edited), p => Tiles3dDocument.Open(p));
+    }
+
+    [Fact]
+    public void Pnts_Reads_A_Constant_Colour_Of_Four_Bytes()
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]);
+        Assert.Null(Assert.Single(Tiles3dDocument.Open(dir.Write("plain.pnts", pnts)).ReadAllPoints()).Color);
+        byte[] red = EditPntsFeatureTable(pnts, json => json["CONSTANT_RGBA"] = JsonNode.Parse("[255,0,0,128]"));
+        foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => Tiles3dDocument.Open(p), p => PclFile.Open(p) })
+        {
+            var color = Assert.Single(open(dir.Write("red.pnts", red)).ReadAllPoints()).Color;
+            Assert.Equal(new PclColor(255, 0, 0, 128), color);
+        }
     }
 
     [Theory]
@@ -138,6 +156,82 @@ public class JsonValueTypeTests
         string edited = Edit(metadata, json => json[property] = JsonNode.Parse(value));
 
         AssertCorrupt(() => PotreeDocument.Open(dir.WriteText("metadata.json", edited)).ReadAllPoints().ToList());
+    }
+
+    [Theory]
+    [InlineData("boundingBox")]
+    [InlineData("tightBoundingBox")]
+    public void Potree1_Rejects_A_Present_Bounding_Box_That_Is_Not_An_Object(string property)
+    {
+        // The box's minimum places the points, so a box that is not read moves them
+        using var dir = new TempDirectory();
+        var (cloudJs, record, _) = SyntheticFixtures.CreateSyntheticPotree1x([new(3, 2, 1)], PclVector3.One, PclVector3.Zero);
+        dir.Write("data/r/r.bin", record);
+        string placed = Edit(cloudJs, json => json["boundingBox"]!["lx"] = 100);
+        double x = Assert.Single(PotreeDocument.Open(dir.WriteText("cloud.js", placed)).ReadAllPoints()).X;
+        Assert.Equal(x, Assert.Single(PclFile.Open(dir.WriteText("cloud.js", placed)).ReadAllPoints()).X);
+        Assert.True(x >= 100, $"X = {x}");
+
+        AssertCorruptThroughBothOpeners(dir.WriteText("cloud.js", Edit(placed, json => json[property] = "box")), p => PotreeDocument.Open(p));
+    }
+
+    [Fact]
+    public void Potree2_Rejects_A_Present_Bounding_Box_Of_The_Wrong_Shape()
+    {
+        using var dir = new TempDirectory();
+        var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+        dir.Write("octree.bin", record);
+        Assert.Single(PotreeDocument.Open(dir.WriteText("metadata.json", metadata)).ReadAllPoints());
+        foreach (string box in new[] { "\"box\"", "{\"min\":[0,0],\"max\":[1,1,1]}", "{\"min\":\"0\",\"max\":[1,1,1]}" })
+            AssertCorruptThroughBothOpeners(dir.WriteText("metadata.json", Edit(metadata, json => json["boundingBox"] = JsonNode.Parse(box))), p => PotreeDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("5", "corrupt")]
+    [InlineData("\"\\uD800\"", "corrupt")]
+    [InlineData("\"lz4\"", "unsupported")]
+    public void Ept_Reports_A_Data_Type_That_Is_Not_Text_Or_Unknown_Through_Both_Openers(string dataType, string outcome)
+    {
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{ext}", data);
+        Assert.Single(PclFile.Open(dir.WriteText("ept.json", manifest)).ReadAllPoints());
+
+        string edited = Edit(manifest, json => json["dataType"] = "TYPE").Replace("\"TYPE\"", dataType, StringComparison.Ordinal);
+        string path = dir.WriteText("ept.json", edited);
+        foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => EptDocument.Open(p), p => PclFile.Open(p) })
+        {
+            var error = Record.Exception(() => open(path).ReadAllPoints().ToList());
+            if (outcome == "corrupt") Assert.IsType<InvalidDataException>(error);
+            else Assert.IsType<NotSupportedException>(error);
+        }
+
+        // A JSON file with another name that names no data type the reader reads is no EPT manifest
+        Assert.Throws<NotSupportedException>(() => PclFile.Open(dir.WriteText("other.json", edited)));
+    }
+
+    [Fact]
+    public void Potree2_Keeps_A_Recognized_Ancestor_Manifest_Over_A_Nearer_Malformed_One()
+    {
+        using var dir = new TempDirectory();
+        var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(7, 0, 0)], PclVector3.One, PclVector3.Zero);
+        dir.WriteText("metadata.json", metadata);
+        dir.Write("octree.bin", record);
+        string nested = dir.Write("sub/octree.bin", record);
+        foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => PotreeDocument.Open(p), p => PclFile.Open(p) })
+            Assert.Equal(7, Assert.Single(open(nested).ReadAllPoints()).X, 6);
+
+        // A nearer guess with a malformed version does not take the ancestor's place
+        dir.WriteText("sub/metadata.json", "{\"version\":1,\"points\":1,\"attributes\":[]}");
+        foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => PotreeDocument.Open(p), p => PclFile.Open(p) })
+            Assert.Equal(7, Assert.Single(open(nested).ReadAllPoints()).X, 6);
+
+        // With no recognized manifest above it, that guess is the dataset's, and its version is reported
+        using var alone = new TempDirectory();
+        string bin = alone.Write("octree.bin", record);
+        alone.WriteText("metadata.json", "{\"version\":1,\"points\":1,\"attributes\":[]}");
+        AssertCorruptThroughBothOpeners(bin, p => PotreeDocument.Open(p));
     }
 
     [Fact]

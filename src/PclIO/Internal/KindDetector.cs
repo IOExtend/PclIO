@@ -1374,6 +1374,7 @@ internal static class KindDetector
         if (extension != null && extension != ".json" && !extension.EndsWith("ept.json", StringComparison.OrdinalIgnoreCase))
             return false;
 
+        bool canonical = extension != null && extension.EndsWith("ept.json", StringComparison.OrdinalIgnoreCase);
         long length = stream.CanSeek ? stream.Length : long.MaxValue;
         if (length - origin < 10) return false;
 
@@ -1400,9 +1401,11 @@ internal static class KindDetector
                 var root = doc.RootElement;
                 if (root.ValueKind != JsonValueKind.Object) return false;
 
+                // A file named ept.json is the manifest by its structure, so a malformed or unknown data type is left to the
+                // reader to report; another JSON file must name a data type the reader reads
                 return root.TryGetProperty("bounds", out var bElem) && bElem.ValueKind == JsonValueKind.Array && bElem.GetArrayLength() == 6 &&
-                       root.TryGetProperty("dataType", out var dtElem) && dtElem.ValueKind == JsonValueKind.String &&
-                       dtElem.GetString() is "laszip" or "binary" or "zstandard" &&
+                       root.TryGetProperty("dataType", out var dtElem) &&
+                       (canonical || (dtElem.ValueKind == JsonValueKind.String && dtElem.GetString() is "laszip" or "binary" or "zstandard")) &&
                        root.TryGetProperty("schema", out var sElem) && sElem.ValueKind == JsonValueKind.Array;
             }
             else
@@ -1410,7 +1413,7 @@ internal static class KindDetector
                 string text = Encoding.UTF8.GetString(buf, start, got - start);
                 return text.Contains("\"bounds\"") &&
                        text.Contains("\"dataType\"") &&
-                       (text.Contains("\"laszip\"") || text.Contains("\"binary\"") || text.Contains("\"zstandard\"")) &&
+                       (canonical || text.Contains("\"laszip\"") || text.Contains("\"binary\"") || text.Contains("\"zstandard\"")) &&
                        text.Contains("\"schema\"");
             }
         }
