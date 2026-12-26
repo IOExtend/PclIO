@@ -173,7 +173,8 @@ public sealed class XyzDocument : PclDocument
             // A line that names x, y and z anywhere, however wide, is the file's own heading unless it is a whole
             // point of the layout: its width and every field the points are read from must fit, not only X, Y and Z.
             // The explicit layout governs the width, so a heading is only recognised here, never checked as a layout.
-            if (isData && NamesAxes(candidate.AsSpan(), delimiter))
+            // The names are looked for in the line as a heading is read, trimmed at its ends, and as it is split
+            if (isData && (NamesAxes(firstCandidateLine.AsSpan(), delimiter) || NamesAxes(candidate.AsSpan(), delimiter)))
             {
                 isData = candTokens == layout.TotalColumns && ReadFieldsParse(candidate.AsSpan(), ranges, layout);
             }
@@ -305,7 +306,7 @@ public sealed class XyzDocument : PclDocument
     {
         string[] tokens = new string[count];
         for (int i = 0; i < count; i++)
-            tokens[i] = span[ranges[i]].Trim([' ', '\t', '\"', '\'']).ToString();
+            tokens[i] = NormalizeField(span[ranges[i]]).ToString();
         return BuildLayoutFromTokens(tokens);
     }
 
@@ -317,7 +318,7 @@ public sealed class XyzDocument : PclDocument
 
         for (int i = 0; i < tokens.Length; i++)
         {
-            string t = tokens[i].Trim([' ', '\t', '\"', '\'']).ToLowerInvariant();
+            string t = NormalizeField(tokens[i]).ToString().ToLowerInvariant();
             switch (t)
             {
                 case "x" or "coord_x" or "coordx" or "pos_x" or "posx" or "easting" or "x_coord":
@@ -359,7 +360,7 @@ public sealed class XyzDocument : PclDocument
         if (xIdx < 0 || yIdx < 0 || zIdx < 0)
             throw new ArgumentException("Column specification must contain at least X, Y, and Z coordinates.");
 
-        string description = string.Join(",", tokens.Select(t => t.Trim([' ', '\t', '\"', '\''])));
+        string description = string.Join(",", tokens.Select(t => NormalizeField(t).ToString()));
         return new XyzColumnLayout(
             TotalColumns: tokens.Length,
             XIndex: xIdx,
@@ -539,11 +540,13 @@ public sealed class XyzDocument : PclDocument
         return xIdx >= 0 && yIdx >= 0 && zIdx >= 0;
     }
 
+    // A heading field as its name is read, for recognising a heading and for building its layout alike
+    private static ReadOnlySpan<char> NormalizeField(ReadOnlySpan<char> field) => field.Trim([' ', '\t', '\"', '\'']);
+
     // The axis a heading field names, or 0
     private static char AxisOf(ReadOnlySpan<char> field)
     {
-        // White space of any kind and quotes around a name, as a trimmed heading has them
-        var t = field.Trim().Trim(['\"', '\'']).Trim();
+        var t = NormalizeField(field);
         static bool Any(ReadOnlySpan<char> t, string[] names)
         {
             foreach (string name in names)
@@ -598,9 +601,10 @@ public sealed class XyzDocument : PclDocument
             return false;
         if (layout.HasColors && (!Number(span, ranges, layout.RedIndex) || !Number(span, ranges, layout.GreenIndex) || !Number(span, ranges, layout.BlueIndex)))
             return false;
-        // A point row may leave its alpha out of number form and is read as opaque, but a named line whose alpha is
-        // no number is the heading
-        if (layout.HasColors && layout.AlphaIndex >= 0 && !Number(span, ranges, layout.AlphaIndex))
+        // A point row may leave its alpha empty and is read as opaque, but a named line whose alpha holds anything
+        // else that is no number, such as the label alpha, is the heading
+        if (layout.HasColors && layout.AlphaIndex >= 0 && !Number(span, ranges, layout.AlphaIndex) &&
+            !span[ranges[layout.AlphaIndex]].IsWhiteSpace())
             return false;
         return !layout.HasNormals ||
             (Number(span, ranges, layout.NxIndex) && Number(span, ranges, layout.NyIndex) && Number(span, ranges, layout.NzIndex));

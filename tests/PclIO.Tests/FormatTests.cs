@@ -4842,6 +4842,51 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void Xyz_Reads_A_Named_First_Row_With_An_Empty_Alpha_As_A_Point()
+    {
+        using var dir = new TempDirectory();
+        var options = new PclReadOptions { TextColumns = "ignored,ignored,ignored,z,y,x,r,g,b,alpha" };
+        string path = dir.Write("blank_alpha.csv", System.Text.Encoding.UTF8.GetBytes("x,\u00A0y,z,3,2,1,40,50,60,\n0,0,0,6,5,4,15,25,35,45\n"));
+        string named = dir.Write("named_blank_alpha.csv", System.Text.Encoding.UTF8.GetBytes("x,y,z,3,2,1,40,50,60,\n0,0,0,6,5,4,15,25,35,45\n"));
+
+        foreach (string file in new[] { path, named })
+        {
+            foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(file, options), PclFile.Open(file, options) })
+            {
+                using (doc)
+                {
+                    var read = doc.ReadAllPoints().ToList();
+                    Assert.Equal(2, read.Count);
+                    AssertNear(new PclVector3(1, 2, 3), read[0].Position);
+                    Assert.Equal(255, read[0].Color!.Value.A);
+                    AssertNear(new PclVector3(4, 5, 6), read[1].Position);
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("# z,\" 'y' \",x", 1)]
+    [InlineData("# z,\u00A0y,x", 3)]
+    public void Xyz_Recognises_A_Heading_By_The_Names_Its_Layout_Reads(string heading, double firstX)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("spelled.csv", System.Text.Encoding.UTF8.GetBytes($"{heading}\n3,2,1\n6,5,4\n"));
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path), PclFile.Open(path) })
+        {
+            using (doc)
+            {
+                var read = doc.ReadAllPoints().ToList();
+                Assert.Equal(2, read.Count);
+                // A heading with z first swaps the axes; one whose y is not read as a name leaves them as they are
+                Assert.Equal(firstX, read[0].Position.X, 4);
+                Assert.Equal(4 - firstX, read[0].Position.Z, 4);
+            }
+        }
+    }
+
+    [Fact]
     public void Xyz_Recognises_A_Heading_Behind_Unicode_White_Space_Under_TextColumns()
     {
         using var dir = new TempDirectory();
