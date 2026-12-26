@@ -180,9 +180,28 @@ public sealed class GlbScan : PclScan
 
         using (doc)
         {
-            var root = RequireObject(doc.RootElement, "glTF root");
-            if (!root.TryGetProperty("meshes", out var meshesElem) || meshesElem.ValueKind != JsonValueKind.Array)
+            try
+            {
+                return ReadScans(doc.RootElement, filePath, binChunkOffset, binChunkLen, parentTransform, scanIdPrefix);
+            }
+            catch (InvalidOperationException)
+            {
+                // A property name or string escape that is not valid text, met anywhere in the walk
+                throw FormatError.Corrupted($"glTF JSON in '{filePath}' holds a name or string that is not valid text.");
+            }
+        }
+    }
+
+    private static List<GlbScan> ReadScans(JsonElement rootElement, string filePath, int binChunkOffset, int binChunkLen,
+        PclTransform? parentTransform, string? scanIdPrefix)
+    {
+        {
+            var root = RequireObject(rootElement, "glTF root");
+            // No meshes is a file with no points; meshes of the wrong kind would lose them unnoticed
+            if (!root.TryGetProperty("meshes", out var meshesElem))
                 return [];
+            if (meshesElem.ValueKind != JsonValueKind.Array)
+                throw FormatError.Corrupted("glTF 'meshes' must be an array.");
 
             if (!root.TryGetProperty("accessors", out var accessorsElem) || accessorsElem.ValueKind != JsonValueKind.Array)
                 throw FormatError.Corrupted("glTF is missing 'accessors' array.");
@@ -223,8 +242,10 @@ public sealed class GlbScan : PclScan
                 var mesh = RequireObject(meshEntry, "glTF mesh");
                 string meshName = JsonString(mesh, "name") ?? $"mesh_{meshIndex}";
 
-                if (mesh.TryGetProperty("primitives", out var primsElem) && primsElem.ValueKind == JsonValueKind.Array)
+                if (mesh.TryGetProperty("primitives", out var primsElem))
                 {
+                    if (primsElem.ValueKind != JsonValueKind.Array)
+                        throw FormatError.Corrupted("glTF mesh 'primitives' must be an array.");
                     int primIndex = 0;
                     foreach (var primEntry in primsElem.EnumerateArray())
                     {
@@ -239,6 +260,10 @@ public sealed class GlbScan : PclScan
 
                         if (!prim.TryGetProperty("attributes", out var attrs) || attrs.ValueKind != JsonValueKind.Object)
                             throw FormatError.Corrupted("Point primitive has no attributes object.");
+
+                        // Indices pick and order the points; reading every vertex instead would return the wrong set
+                        if (TryIndex(prim, "indices", accessors.Length, "primitive indices accessor", out _))
+                            throw FormatError.Unsupported("glTF point primitives with indices are not supported.");
 
                         if (!TryIndex(attrs, "POSITION", accessors.Length, "POSITION accessor", out int posAccIdx))
                             throw FormatError.Corrupted("Point primitive is missing valid POSITION accessor.");
@@ -289,6 +314,9 @@ public sealed class GlbScan : PclScan
                         if (TryIndex(attrs, attrs.TryGetProperty("_INTENSITY", out _) ? "_INTENSITY" : "INTENSITY", accessors.Length, "intensity accessor", out int intAccIdx))
                         {
                             intDesc = ParseAccessor(accessors[intAccIdx], bufferViews, BufferCount(root), BinLength(root));
+                            // Only a scalar of the encodings the reader decodes; any other would read as no intensity or a part
+                            if (intDesc.Type != "SCALAR" || intDesc.ComponentType is not (5121 or 5123 or 5126))
+                                throw FormatError.Unsupported("glTF intensity accessor must be a SCALAR of FLOAT, UNSIGNED_BYTE or UNSIGNED_SHORT.");
                             RequireCount(intDesc, posDesc, "intensity");
                         }
 

@@ -7260,6 +7260,108 @@ public sealed class FormatTests
         }
     }
 
+    [Theory]
+    [InlineData("meshes")]
+    [InlineData("primitives")]
+    public void Glb_Rejects_Meshes_Or_Primitives_That_Are_Not_An_Array(string property)
+    {
+        using var dir = new TempDirectory();
+        // Two point meshes; one of them damaged loses its points unless it is reported
+        byte[] two = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var meshes = json["meshes"]!.AsArray();
+            meshes.Add(meshes[0]!.DeepClone());
+        });
+        Assert.Equal(4, Tiles3dDocument.Open(dir.Write("two.glb", two)).ReadAllPoints().Count());
+
+        byte[] glb = EditGlbJson(two, json =>
+        {
+            if (property == "meshes")
+            {
+                json["meshes"] = json["meshes"]![0]!.DeepClone();
+                return;
+            }
+
+            var mesh = json["meshes"]![1]!;
+            mesh["primitives"] = mesh["primitives"]![0]!.DeepClone();
+        });
+        // With no meshes array left there is no point primitive for detection to go by, so only the typed opener reads it
+        if (property == "meshes") Assert.IsType<InvalidDataException>(ReadGlb(dir, glb));
+        else AssertGlbFails<InvalidDataException>(dir, glb);
+        // As the tile of a tileset, the damaged GLB is not passed over as a tile with no points
+        dir.Write("tile.glb", glb);
+        string tileset = dir.WriteText("tileset.json", SyntheticFixtures.CreateSyntheticTilesetJson("tile.glb"));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => Tiles3dDocument.Open(tileset).ReadAllPoints().ToList()));
+    }
+
+    [Theory]
+    [InlineData("0", "unsupported")]
+    [InlineData("\"x\"", "corrupt")]
+    [InlineData("99", "corrupt")]
+    [InlineData("-1", "corrupt")]
+    public void Glb_Refuses_Point_Indices_Instead_Of_Reading_Every_Vertex(string indices, string outcome)
+    {
+        using var dir = new TempDirectory();
+        Assert.Equal(2, Tiles3dDocument.Open(dir.Write("plain.glb", SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints))).ReadAllPoints().Count());
+
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+            json["meshes"]![0]!["primitives"]![0]!["indices"] = System.Text.Json.Nodes.JsonNode.Parse(indices));
+        if (outcome == "unsupported") AssertGlbFails<NotSupportedException>(dir, glb);
+        else AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Theory]
+    [InlineData("SCALAR", 5126, true)]
+    [InlineData("SCALAR", 5122, false)]
+    [InlineData("VEC2", 5123, false)]
+    public void Glb_Refuses_An_Intensity_It_Does_Not_Decode(string type, int componentType, bool reads)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints, hasIntensity: true), json =>
+        {
+            var attributes = json["meshes"]![0]!["primitives"]![0]!["attributes"]!.AsObject();
+            string name = attributes.ContainsKey("_INTENSITY") ? "_INTENSITY" : "INTENSITY";
+            var accessor = json["accessors"]![(int)attributes[name]!]!;
+            accessor["type"] = type;
+            accessor["componentType"] = componentType;
+        });
+
+        if (reads)
+            Assert.All(Tiles3dDocument.Open(dir.Write("float.glb", glb)).ReadAllPoints(), p => Assert.NotNull(p.Intensity));
+        else
+            AssertGlbFails<NotSupportedException>(dir, glb);
+    }
+
+    [Fact]
+    public void Glb_Reports_A_Property_Name_That_Is_Not_Valid_Text_As_Corrupt()
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+            json["meshes"]![0]!["primitives"]![0]!["NAME"] = 1);
+        string text = System.Text.Encoding.UTF8.GetString(glb, 20, (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12)));
+        Assert.Contains("\"NAME\"", text, StringComparison.Ordinal);
+        byte[] damaged = ReplaceGlbJsonText(glb, text.Replace("\"NAME\"", "\"\\udc00aaaa\"", StringComparison.Ordinal));
+        Assert.IsType<InvalidDataException>(ReadGlb(dir, damaged));
+    }
+
+    // A GLB with its JSON chunk replaced by this text, padded with spaces; the BIN chunk is kept as it is
+    private static byte[] ReplaceGlbJsonText(byte[] glb, string text)
+    {
+        int jsonLength = (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12));
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        int padded = (bytes.Length + 3) & ~3;
+        byte[] rest = glb[(20 + jsonLength)..];
+        var result = new byte[20 + padded + rest.Length];
+        glb.AsSpan(0, 12).CopyTo(result);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(8), (uint)result.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(12), (uint)padded);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(16), 0x4E4F534A);
+        result.AsSpan(20, padded).Fill((byte)' ');
+        bytes.CopyTo(result, 20);
+        rest.CopyTo(result, 20 + padded);
+        return result;
+    }
+
     [Fact]
     public void Glb_Refuses_A_Sparse_Accessor_Instead_Of_Reading_Only_Its_Dense_Values()
     {
