@@ -152,17 +152,13 @@ public sealed class PtsDocument : PclDocument
                 var layout = ReadLayout(firstPointLine, ranges, (int)lineIndex, hasCount: true, declaredCount: count, countLine);
                 sections.Add(layout with { PointsOffset = pointsOffset });
 
-                long seen = 1;
-                string? pointLine;
-                while (seen < count && (pointLine = NextNonEmptyLine(reader, ref lineIndex)) != null)
-                {
-                    // A lone number before the declared points are all there is the next section's count, so this
-                    // section's count is too large
-                    if (SplitTokens(pointLine.AsSpan(), ranges) == 1)
-                        throw FormatError.Corrupted(
-                            $"PTS line {lineIndex} holds a single number inside the section that line {countLine} declares to have {count} points.");
-                    seen++;
-                }
+                // The rows are only weighed here, in the buffer; the point reader parses the ones it is asked for. A
+                // lone integer before the declared points are all there is the next section's count, so this
+                // section's count is too large; any other bad row is left to the point reader.
+                long seen = 1 + reader.SkipPointLines(count - 1, ref lineIndex, out bool countShaped);
+                if (countShaped)
+                    throw FormatError.Corrupted(
+                        $"PTS line {lineIndex} holds a single number inside the section that line {countLine} declares to have {count} points.");
                 if (seen < count)
                     break; // truncated; reported when the section is read
 
@@ -200,6 +196,14 @@ public sealed class PtsDocument : PclDocument
                 return line.Trim();
         }
         return null;
+    }
+
+    /// <summary>Whether a line holds one integer and nothing else, as a count line does.</summary>
+    internal static bool IsCountShaped(ReadOnlySpan<char> line)
+    {
+        ReadOnlySpan<char> digits = line.Trim();
+        if (digits.Length > 0 && digits[0] is '+' or '-') digits = digits[1..];
+        return digits.Length > 0 && !digits.ContainsAnyExceptInRange('0', '9');
     }
 
     // A count line holds one integer. An integer too large for a count is an error, not a line of some other kind.
@@ -570,6 +574,80 @@ internal sealed class PtsLineSource : IDisposable
                 _position += _unit;
             }
         }
+    }
+
+    /// <summary>
+    /// Skips up to <paramref name="count"/> lines that are not blank, checking their length as
+    /// <see cref="PtsDocument.NextNonEmptyLine"/> does, and returns how many it skipped. A line inside the buffer is
+    /// weighed there without being decoded. It stops early at a line that holds one integer, with
+    /// <paramref name="countShaped"/> set and <paramref name="lineIndex"/> at that line.
+    /// </summary>
+    public long SkipPointLines(long count, ref long lineIndex, out bool countShaped)
+    {
+        countShaped = false;
+        long seen = 0;
+        while (seen < count)
+        {
+            int stop = _length - _position < _unit && !Fill() ? -1 : FindTerminator(_position, out _);
+            if (stop < 0 || (stop - _position) / _unit > PtsDocument.MaxLineLength / 2)
+            {
+                // A line across the buffer's end, a long one or what is left at the end is read as a whole
+                string? line = PtsDocument.NextNonEmptyLine(this, ref lineIndex);
+                if (line == null) return seen;
+                if (PtsDocument.IsCountShaped(line))
+                {
+                    countShaped = true;
+                    return seen;
+                }
+                seen++;
+                continue;
+            }
+
+            // Weighed before moving on, since filling the buffer moves its bytes
+            lineIndex++;
+            bool blank = IsBlank(_position, stop);
+            bool lone = !blank && IsCountShaped(_position, stop);
+            int terminator = CodeUnit(stop);
+            _position = stop + _unit;
+            if (terminator == '\r' && (_length - _position >= _unit || Fill()) && _length - _position >= _unit &&
+                CodeUnit(_position) == '\n')
+            {
+                _position += _unit;
+            }
+
+            if (blank) continue;
+            if (lone)
+            {
+                countShaped = true;
+                return seen;
+            }
+            seen++;
+        }
+        return seen;
+    }
+
+    // Whether the code units from start to stop hold one integer, as PtsDocument.IsCountShaped takes a line
+    private bool IsCountShaped(int start, int stop)
+    {
+        // Skip white space at both ends; a line with any other character is decoded and judged as a string
+        int first = start;
+        while (first < stop && CodeUnit(first) is ' ' or '\t' or '\v' or '\f') first += _unit;
+        int last = stop;
+        while (last > first && CodeUnit(last - _unit) is ' ' or '\t' or '\v' or '\f') last -= _unit;
+        if (first == last) return false;
+
+        int at = first;
+        if (CodeUnit(at) is '+' or '-') at += _unit;
+        if (at == last) return false;
+        for (; at < last; at += _unit)
+        {
+            int c = CodeUnit(at);
+            if (c is >= '0' and <= '9') continue;
+            // A row of numbers has white space or a decimal point inside; other text may hold Unicode white space
+            if (c is ' ' or '\t' or '.' or 'e' or 'E' || c < 0x80) return false;
+            return PtsDocument.IsCountShaped(_encoding.GetString(_buffer, start, stop - start));
+        }
+        return true;
     }
 
     // Whether the code units from start to stop are all white space, as string.IsNullOrWhiteSpace takes them

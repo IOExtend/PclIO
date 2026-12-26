@@ -3988,6 +3988,7 @@ public sealed class FormatTests
     [InlineData("utf-32be")]
     [InlineData("utf-16le")]
     [InlineData("utf-16be")]
+    [InlineData("utf-8")]
     public void Pts_Reads_Sections_In_Every_Encoding_A_Byte_Order_Mark_Names(string name)
     {
         using var dir = new TempDirectory();
@@ -3996,14 +3997,78 @@ public sealed class FormatTests
             "utf-32le" => new System.Text.UTF32Encoding(false, true),
             "utf-32be" => new System.Text.UTF32Encoding(true, true),
             "utf-16le" => new System.Text.UnicodeEncoding(false, true),
-            _ => new System.Text.UnicodeEncoding(true, true),
+            "utf-16be" => new System.Text.UnicodeEncoding(true, true),
+            _ => new System.Text.UTF8Encoding(true),
         };
         byte[] bytes = [.. encoding.GetPreamble(), .. encoding.GetBytes("2\r\n1 2 3\r\n4 5 6\r\n1\r\n7 8 9\r\n")];
-        using var doc = PtsDocument.Open(dir.Write($"{name}.pts", bytes));
+        string path = dir.Write($"{name}.pts", bytes);
+        byte[] empty = [.. encoding.GetPreamble(), .. encoding.GetBytes("2\n1 2 3\n4 5 6\n0\n1\n7 8 9\n")];
+        string withEmpty = dir.Write($"{name}_empty.pts", empty);
 
-        Assert.Equal(2, doc.Scans.Count);
-        AssertNear(new PclVector3(7, 8, 9), Assert.Single(doc.Scans[1].ReadPoints(NoTransform)).Position);
-        Assert.Equal(3, doc.ReadAllPoints().Count());
+        // The typed opener and the generic one read the same sections, so the detector takes the byte order mark too
+        foreach (PclDocument doc in new PclDocument[] { PtsDocument.Open(path), PclFile.Open(path) })
+        {
+            using (doc)
+            {
+                Assert.Equal(2, doc.Scans.Count);
+                AssertNear(new PclVector3(7, 8, 9), Assert.Single(doc.Scans[1].ReadPoints(NoTransform)).Position);
+                Assert.Equal(3, doc.ReadAllPoints().Count());
+            }
+        }
+
+        using var sections = PclFile.Open(withEmpty);
+        Assert.Equal(3, sections.Scans.Count);
+        Assert.Equal(3, sections.ReadAllPoints().Count());
+    }
+
+    [Fact]
+    public void Pts_Leaves_A_Bad_Row_That_Is_No_Count_To_The_Point_Reader()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("bad_row.pts", "4\n1 2 3\n4 5 6\n7 8 9\nmissing\n");
+
+        using var doc = PtsDocument.Open(path);
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints(new PclReadOptions { MaxPoints = 1, ApplyTransform = false })).Position);
+        Assert.Equal(2, doc.ReadAllPoints(new PclReadOptions { SubsampleStep = 2, MaxPoints = 2, ApplyTransform = false }).Count());
+        Assert.Throws<InvalidDataException>(() => doc.ReadAllPoints().ToList());
+
+        // An integer in that row is the next section's count, so the first count is too large
+        string counted = dir.WriteText("count_row.pts", "4\n1 2 3\n4 5 6\n7 8 9\n12\n");
+        Assert.Throws<InvalidDataException>(() => PtsDocument.Open(counted));
+    }
+
+    [Fact]
+    public void Pts_Indexes_Its_Sections_Without_Decoding_Each_Row()
+    {
+        using var dir = new TempDirectory();
+        var text = new System.Text.StringBuilder("250000\n");
+        for (int i = 0; i < 250_000; i++) text.Append("1.5 2.5 3.5 10 20 30 40   \n");
+        string path = dir.WriteText("xyzirgb.pts", text.ToString());
+
+        PtsDocument.Open(path).Dispose();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        using var doc = PtsDocument.Open(path);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(250_000, doc.Scans[0].PointCount);
+        Assert.True(allocated < 1 << 20, $"opening allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void PclFile_Detects_Xyz_Without_Decoding_The_Whole_Pts_Probe()
+    {
+        var text = new System.Text.StringBuilder();
+        for (int i = 0; i < 72 * 1024 / 6; i++) text.Append("1 2 3\n");
+        byte[] bytes = System.Text.Encoding.ASCII.GetBytes(text.ToString());
+
+        using (var warm = new MemoryStream(bytes)) PclFile.DetectKind(warm, ".xyz");
+        using var stream = new MemoryStream(bytes);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var kind = PclFile.DetectKind(stream, ".xyz");
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(PclFileKind.Xyz, kind);
+        Assert.True(allocated < 512 * 1024, $"detection allocated {allocated} bytes");
     }
 
     [Fact]
