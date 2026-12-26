@@ -358,19 +358,19 @@ internal sealed class PotreeLayout
 
             if (item.ValueKind == JsonValueKind.String)
             {
-                name = item.GetString() ?? "";
+                name = JsonValues.String(item, "Potree metadata") ?? "";
                 size = GetAttributeDefaultSize1x(name);
             }
             else if (item.ValueKind == JsonValueKind.Object)
             {
                 if (item.TryGetProperty("name", out var nElem))
-                    name = nElem.GetString() ?? "";
+                    name = JsonValues.String(nElem, "Potree metadata") ?? "";
                 if (item.TryGetProperty("size", out var sElem))
-                    size = sElem.GetInt32();
+                    size = JsonValues.Int32(sElem, "Potree metadata");
                 else
                     size = GetAttributeDefaultSize1x(name);
                 if (item.TryGetProperty("type", out var tElem))
-                    type = tElem.GetString() ?? "";
+                    type = JsonValues.String(tElem, "Potree metadata") ?? "";
             }
 
             string upper = name.ToUpperInvariant();
@@ -455,10 +455,10 @@ internal sealed class PotreeLayout
         {
             if (item.ValueKind != JsonValueKind.Object) continue;
 
-            string name = item.TryGetProperty("name", out var nElem) ? (nElem.GetString() ?? "") : "";
-            int size = item.TryGetProperty("size", out var sElem) ? sElem.GetInt32() : 0;
-            string type = item.TryGetProperty("type", out var tElem) ? (tElem.GetString() ?? "") : "";
-            int numElements = item.TryGetProperty("numElements", out var neElem) ? neElem.GetInt32() : 1;
+            string name = item.TryGetProperty("name", out var nElem) ? (JsonValues.String(nElem, "Potree metadata") ?? "") : "";
+            int size = item.TryGetProperty("size", out var sElem) ? JsonValues.Int32(sElem, "Potree metadata") : 0;
+            string type = item.TryGetProperty("type", out var tElem) ? (JsonValues.String(tElem, "Potree metadata") ?? "") : "";
+            int numElements = item.TryGetProperty("numElements", out var neElem) ? JsonValues.Int32(neElem, "Potree metadata") : 1;
 
             string upper = name.ToUpperInvariant();
             if (upper is "POSITION" or "POSITION_CARTESIAN")

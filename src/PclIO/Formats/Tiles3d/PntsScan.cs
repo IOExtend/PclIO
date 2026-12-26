@@ -223,25 +223,27 @@ public sealed class PntsScan : PclScan
             if (ftRoot.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Feature table root must be a JSON object.");
 
-            if (!ftRoot.TryGetProperty("POINTS_LENGTH", out var plElem) || !plElem.TryGetInt64(out pointCount) || pointCount < 0)
+            if (!ftRoot.TryGetProperty("POINTS_LENGTH", out var plElem) || !JsonValues.TryInt64(plElem, out pointCount) || pointCount < 0)
                 throw FormatError.Corrupted("Feature table is missing valid 'POINTS_LENGTH'.");
 
             if (pointCount > MaxPointsLimit)
                 throw FormatError.Corrupted($"Point count ({pointCount}) exceeds maximum limit of {MaxPointsLimit}.");
 
             // RTC_CENTER
-            if (ftRoot.TryGetProperty("RTC_CENTER", out var rtcElem) && rtcElem.ValueKind == JsonValueKind.Array && rtcElem.GetArrayLength() == 3)
+            if (ftRoot.TryGetProperty("RTC_CENTER", out var rtcElem))
             {
+                if (rtcElem.ValueKind != JsonValueKind.Array || rtcElem.GetArrayLength() != 3)
+                    throw FormatError.Corrupted("PNTS RTC_CENTER must be an array of 3 numbers.");
                 double[] rtc = new double[3];
                 int i = 0;
-                foreach (var item in rtcElem.EnumerateArray()) rtc[i++] = item.GetDouble();
+                foreach (var item in rtcElem.EnumerateArray()) rtc[i++] = JsonValues.Number(item, "PNTS table");
                 rtcCenter = new PclVector3(rtc[0], rtc[1], rtc[2]);
             }
 
             // Positions: POSITION or POSITION_QUANTIZED
             if (ftRoot.TryGetProperty("POSITION", out var posElem) && posElem.ValueKind == JsonValueKind.Object)
             {
-                if (!posElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out posOffset) || posOffset < 0)
+                if (!posElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out posOffset) || posOffset < 0)
                     throw FormatError.Corrupted("POSITION byteOffset is invalid.");
 
                 long requiredBytes = posOffset + pointCount * 12L;
@@ -251,7 +253,7 @@ public sealed class PntsScan : PclScan
             else if (ftRoot.TryGetProperty("POSITION_QUANTIZED", out var pqElem) && pqElem.ValueKind == JsonValueKind.Object)
             {
                 isQuantized = true;
-                if (!pqElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out posOffset) || posOffset < 0)
+                if (!pqElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out posOffset) || posOffset < 0)
                     throw FormatError.Corrupted("POSITION_QUANTIZED byteOffset is invalid.");
 
                 long requiredBytes = posOffset + pointCount * 6L;
@@ -266,12 +268,12 @@ public sealed class PntsScan : PclScan
 
                 double[] qvo = new double[3];
                 int idx = 0;
-                foreach (var item in qvoElem.EnumerateArray()) qvo[idx++] = item.GetDouble();
+                foreach (var item in qvoElem.EnumerateArray()) qvo[idx++] = JsonValues.Number(item, "PNTS table");
                 qOffset = new PclVector3(qvo[0], qvo[1], qvo[2]);
 
                 double[] qvs = new double[3];
                 idx = 0;
-                foreach (var item in qvsElem.EnumerateArray()) qvs[idx++] = item.GetDouble();
+                foreach (var item in qvsElem.EnumerateArray()) qvs[idx++] = JsonValues.Number(item, "PNTS table");
                 qScale = new PclVector3(qvs[0], qvs[1], qvs[2]);
             }
             else if (pointCount > 0)
@@ -283,7 +285,7 @@ public sealed class PntsScan : PclScan
             if (ftRoot.TryGetProperty("RGBA", out var rgbaElem) && rgbaElem.ValueKind == JsonValueKind.Object)
             {
                 colorFormat = ColorFormat.Rgba;
-                if (!rgbaElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out colOffset) || colOffset < 0)
+                if (!rgbaElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out colOffset) || colOffset < 0)
                     throw FormatError.Corrupted("RGBA byteOffset is invalid.");
                 if (colOffset + pointCount * 4L > ftBinLen)
                     throw FormatError.Corrupted("RGBA buffer exceeds feature table binary length.");
@@ -291,7 +293,7 @@ public sealed class PntsScan : PclScan
             else if (ftRoot.TryGetProperty("RGB", out var rgbElem) && rgbElem.ValueKind == JsonValueKind.Object)
             {
                 colorFormat = ColorFormat.Rgb;
-                if (!rgbElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out colOffset) || colOffset < 0)
+                if (!rgbElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out colOffset) || colOffset < 0)
                     throw FormatError.Corrupted("RGB byteOffset is invalid.");
                 if (colOffset + pointCount * 3L > ftBinLen)
                     throw FormatError.Corrupted("RGB buffer exceeds feature table binary length.");
@@ -299,7 +301,7 @@ public sealed class PntsScan : PclScan
             else if (ftRoot.TryGetProperty("RGB565", out var rgb565Elem) && rgb565Elem.ValueKind == JsonValueKind.Object)
             {
                 colorFormat = ColorFormat.Rgb565;
-                if (!rgb565Elem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out colOffset) || colOffset < 0)
+                if (!rgb565Elem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out colOffset) || colOffset < 0)
                     throw FormatError.Corrupted("RGB565 byteOffset is invalid.");
                 if (colOffset + pointCount * 2L > ftBinLen)
                     throw FormatError.Corrupted("RGB565 buffer exceeds feature table binary length.");
@@ -309,7 +311,7 @@ public sealed class PntsScan : PclScan
                 colorFormat = ColorFormat.ConstantRgba;
                 byte[] rgba = new byte[4];
                 int idx = 0;
-                foreach (var item in crgbaElem.EnumerateArray()) rgba[idx++] = (byte)item.GetInt32();
+                foreach (var item in crgbaElem.EnumerateArray()) rgba[idx++] = JsonValues.Byte(item, "PNTS table");
                 constantColor = new PclColor(rgba[0], rgba[1], rgba[2], rgba[3]);
             }
 
@@ -317,7 +319,7 @@ public sealed class PntsScan : PclScan
             if (ftRoot.TryGetProperty("NORMAL", out var normElem) && normElem.ValueKind == JsonValueKind.Object)
             {
                 normalFormat = NormalFormat.Vec3Float;
-                if (!normElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out normOffset) || normOffset < 0)
+                if (!normElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out normOffset) || normOffset < 0)
                     throw FormatError.Corrupted("NORMAL byteOffset is invalid.");
                 if (normOffset + pointCount * 12L > ftBinLen)
                     throw FormatError.Corrupted("NORMAL buffer exceeds feature table binary length.");
@@ -325,7 +327,7 @@ public sealed class PntsScan : PclScan
             else if (ftRoot.TryGetProperty("NORMAL_OCT16P", out var octElem) && octElem.ValueKind == JsonValueKind.Object)
             {
                 normalFormat = NormalFormat.Oct16p;
-                if (!octElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out normOffset) || normOffset < 0)
+                if (!octElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out normOffset) || normOffset < 0)
                     throw FormatError.Corrupted("NORMAL_OCT16P byteOffset is invalid.");
                 if (normOffset + pointCount * 2L > ftBinLen)
                     throw FormatError.Corrupted("NORMAL_OCT16P buffer exceeds feature table binary length.");
@@ -399,16 +401,22 @@ public sealed class PntsScan : PclScan
                     int i = 0;
                     foreach (var item in propElem.EnumerateArray())
                     {
-                        values[i++] = (float)item.GetDouble();
+                        // A finite double can still overflow the float the sample is stored as
+                        float value = (float)JsonValues.Number(item, "PNTS table");
+                        if (!float.IsFinite(value))
+                            throw FormatError.Corrupted($"PNTS batch table '{name}' holds a value too large for a 32-bit float.");
+                        values[i++] = value;
                     }
                     return new BatchProperty { Name = name, IsBinary = false, JsonArray = values };
                 }
 
+                // A declared byte offset of the wrong JSON type is corrupt, not a reason to drop the channel unnoticed
                 if (propElem.ValueKind == JsonValueKind.Object &&
-                    propElem.TryGetProperty("byteOffset", out var boElem) && boElem.TryGetInt32(out int byteOffset) && byteOffset >= 0 &&
+                    propElem.TryGetProperty("byteOffset", out var boElem) && JsonValues.Int32(boElem, "PNTS batch table byteOffset") is int byteOffset &&
+                    byteOffset >= 0 &&
                     propElem.TryGetProperty("componentType", out var ctElem))
                 {
-                    string? compType = ctElem.GetString();
+                    string? compType = JsonValues.String(ctElem, "PNTS table");
                     int compBytes = GetComponentTypeSize(compType);
                     if (compBytes > 0 && byteOffset + pointCount * (long)compBytes <= btBinLen)
                     {

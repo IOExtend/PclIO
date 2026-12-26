@@ -89,7 +89,9 @@ internal static class KindDetector
             string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
             for (int depth = 0; depth < 5 && dir != null; depth++)
             {
-                if (IsPotreeManifest(Path.Combine(dir, "cloud.js")) || IsPotreeManifest(Path.Combine(dir, "metadata.json")))
+                string metadata = Path.Join(dir, "metadata.json");
+                if (IsPotreeManifest(Path.Join(dir, "cloud.js")) || IsPotreeManifest(metadata) ||
+                    (IsPotree2DataFile(path) && HasPotree2ManifestLayout(metadata)))
                     return PclFileKind.Potree;
                 string? parent = Path.GetDirectoryName(dir);
                 if (parent == dir) break;
@@ -98,7 +100,13 @@ internal static class KindDetector
         }
 
         using var stream = File.OpenRead(path);
-        return Detect(stream, ext);
+        var kind = Detect(stream, ext);
+
+        // A Potree 2.x manifest whose version is not a string still has the 2.x layout; let its reader report the
+        // version. Every other detector comes first, so a readable manifest of another format keeps its kind.
+        if (kind == PclFileKind.Unknown && filename == "metadata.json" && HasPotree2ManifestLayout(path))
+            return PclFileKind.Potree;
+        return kind;
     }
 
     public static PclFileKind Detect(Stream stream, string? extension = null)
@@ -1212,6 +1220,45 @@ internal static class KindDetector
             IsPotreeJsonHeader(stream, 0, Path.GetExtension(path), MaxPotreeManifestBytes);
     }
 
+    /// <summary>Whether a file is one of the data files of a Potree 2.x dataset, octree.bin or hierarchy.bin. Only these
+    /// lead to a metadata.json whose version is malformed, so another .bin beside such a manifest keeps its own kind.</summary>
+    private static string? DecodeOrNull(JsonElement value)
+    {
+        try
+        {
+            return value.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsPotree2DataFile(string path) =>
+        Path.GetFileName(path).ToLowerInvariant() is "octree.bin" or "hierarchy.bin";
+
+    /// <summary>A metadata.json with the Potree 2.x layout whatever its version says: a version, a numeric point count, an
+    /// array of attributes, and no octreeDir. Its reader then reports a version that is not a 2.x string.</summary>
+    internal static bool HasPotree2ManifestLayout(string path)
+    {
+        if (!File.Exists(path)) return false;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            if (stream.Length > MaxPotreeManifestBytes) return false;
+            using var doc = JsonDocument.Parse(stream);
+            var root = doc.RootElement;
+            return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("version", out _) &&
+                root.TryGetProperty("points", out var points) && points.ValueKind == JsonValueKind.Number &&
+                root.TryGetProperty("attributes", out var attributes) && attributes.ValueKind == JsonValueKind.Array &&
+                !root.TryGetProperty("octreeDir", out _);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     // Potree manifest: cloud.js (1.x) or metadata.json (2.x)
     private static bool IsPotreeJsonHeader(Stream stream, long origin, string? extension, int maxProbeBytes = 8192)
     {
@@ -1250,9 +1297,9 @@ internal static class KindDetector
                 return true;
             }
 
-            // Potree 2.x (metadata.json)
+            // Potree 2.x (metadata.json). A version that is not valid text is taken for one, so the reader reports it
             if (root.TryGetProperty("version", out var verElem) && verElem.ValueKind == JsonValueKind.String &&
-                verElem.GetString() is { } v && v.StartsWith("2.") &&
+                (DecodeOrNull(verElem) is not { } v || v.StartsWith("2.")) &&
                 root.TryGetProperty("points", out _) &&
                 (root.TryGetProperty("hierarchy", out _) || root.TryGetProperty("attributes", out _)))
             {

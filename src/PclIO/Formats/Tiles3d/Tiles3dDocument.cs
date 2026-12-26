@@ -213,14 +213,16 @@ public sealed class Tiles3dDocument : PclDocument
 
             if (!root.TryGetProperty("asset", out var assetElem) || !root.TryGetProperty("root", out var rootTileElem))
                 throw FormatError.Corrupted("Tileset root must contain 'asset' and 'root' elements.");
+            JsonValues.Object(assetElem, "tileset.json asset");
+            JsonValues.Object(rootTileElem, "tileset.json root");
 
             string? version = null;
             if (assetElem.TryGetProperty("version", out var versionElem))
-                version = versionElem.GetString();
+                version = JsonValues.String(versionElem, "tileset.json");
 
             double? geometricError = null;
-            if (root.TryGetProperty("geometricError", out var geElem) && geElem.TryGetDouble(out double geVal))
-                geometricError = geVal;
+            if (root.TryGetProperty("geometricError", out var geElem))
+                geometricError = JsonValues.Number(geElem, "tileset.json geometricError");
 
             string baseDir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
             var scans = new List<PclScan>();
@@ -261,18 +263,19 @@ public sealed class Tiles3dDocument : PclDocument
         }
 
         double[] currentTransformColMajor = parentTransformColMajor;
-        if (tileElem.TryGetProperty("transform", out var transformElem) && transformElem.ValueKind == JsonValueKind.Array)
+        if (tileElem.TryGetProperty("transform", out var transformElem))
         {
-            if (transformElem.GetArrayLength() == 16)
+            // An absent transform inherits the parent's; a present one must be 16 numbers.
+            if (transformElem.ValueKind != JsonValueKind.Array || transformElem.GetArrayLength() != 16)
+                throw FormatError.Corrupted("tileset.json tile transform must be an array of 16 numbers.");
+
+            double[] localMat = new double[16];
+            int idx = 0;
+            foreach (var item in transformElem.EnumerateArray())
             {
-                double[] localMat = new double[16];
-                int idx = 0;
-                foreach (var item in transformElem.EnumerateArray())
-                {
-                    localMat[idx++] = item.GetDouble();
-                }
-                currentTransformColMajor = MultiplyColumnMajor4x4(parentTransformColMajor, localMat);
+                localMat[idx++] = JsonValues.Number(item, "tileset.json tile transform");
             }
+            currentTransformColMajor = MultiplyColumnMajor4x4(parentTransformColMajor, localMat);
         }
 
         // Bounding volume if present
@@ -314,9 +317,9 @@ public sealed class Tiles3dDocument : PclDocument
     {
         string? uri = null;
         if (contentElem.TryGetProperty("uri", out var uriElem))
-            uri = uriElem.GetString();
+            uri = JsonValues.String(uriElem, "tileset.json");
         else if (contentElem.TryGetProperty("url", out var urlElem))
-            uri = urlElem.GetString();
+            uri = JsonValues.String(urlElem, "tileset.json");
 
         if (string.IsNullOrEmpty(uri)) return;
 
@@ -404,7 +407,7 @@ public sealed class Tiles3dDocument : PclDocument
         {
             double[] b = new double[12];
             int i = 0;
-            foreach (var item in boxElem.EnumerateArray()) b[i++] = item.GetDouble();
+            foreach (var item in boxElem.EnumerateArray()) b[i++] = JsonValues.Number(item, "tileset.json");
 
             double cx = b[0], cy = b[1], cz = b[2];
             double rx = Math.Abs(b[3]) + Math.Abs(b[6]) + Math.Abs(b[9]);
@@ -418,7 +421,7 @@ public sealed class Tiles3dDocument : PclDocument
         {
             double[] s = new double[4];
             int i = 0;
-            foreach (var item in sphereElem.EnumerateArray()) s[i++] = item.GetDouble();
+            foreach (var item in sphereElem.EnumerateArray()) s[i++] = JsonValues.Number(item, "tileset.json");
             double cx = s[0], cy = s[1], cz = s[2], radius = s[3];
             return new PclBounds(new PclVector3(cx - radius, cy - radius, cz - radius), new PclVector3(cx + radius, cy + radius, cz + radius));
         }
