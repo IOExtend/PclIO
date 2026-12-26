@@ -125,4 +125,50 @@ public sealed class DatasetFolderTests
         using var doc = PotreeDocument.Open(path);
         Assert.Equal(1, doc.TotalPoints);
     }
+
+    [Theory]
+    [InlineData("tiles/scan:1.pnts")]
+    [InlineData("tiles/scan*?.pnts")]
+    public void Tileset_ReadsAnInFolderNameThatTheHostAllows(string uri)
+    {
+        // Windows allows none of these characters in a file name, so only another host can hold such a tile
+        if (OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        dir.Write("set/" + uri, SyntheticFixtures.CreateSyntheticPnts(Points));
+        string path = dir.WriteText("set/tileset.json", Tileset(uri));
+
+        using var doc = Tiles3dDocument.Open(path);
+
+        Assert.Equal(1, doc.TotalPoints);
+        Assert.Empty(doc.Warnings);
+    }
+
+    [Theory]
+    [InlineData("http:tiles/a.pnts")]
+    [InlineData("C:a.pnts")]
+    public void Tileset_DoesNotReadAContentPathWithASchemeOrADrive(string uri)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("set/tileset.json", Tileset(uri));
+
+        using var doc = Tiles3dDocument.Open(path);
+
+        Assert.Equal(0, doc.TotalPoints);
+        Assert.Contains(doc.Warnings, w => w.Contains("inside the tileset folder", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Potree1x_ReadsAnOctreeFolderNameThatTheHostAllows()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x(
+            [new(1, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+        dir.Write("set/octree/v:2/r/r.bin", rBin);
+        dir.Write("set/octree/v:2/r/r.hrc", rHrc);
+        string path = dir.WriteText("set/cloud.js", cloudJs.Replace("\"octreeDir\": \"data\"", "\"octreeDir\": \"octree/v:2\"", StringComparison.Ordinal));
+
+        using var doc = PotreeDocument.Open(path);
+        Assert.Equal(1, doc.TotalPoints);
+    }
 }
