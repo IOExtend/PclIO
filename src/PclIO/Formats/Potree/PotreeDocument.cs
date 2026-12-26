@@ -154,9 +154,8 @@ public sealed class PotreeDocument : PclDocument
 
             if (KindDetector.IsPotree2DataFile(path))
             {
-                foreach (string dir in AncestorDirectories(path))
+                foreach (string mjs in AncestorDirectories(path).Select(dir => Path.Join(dir, "metadata.json")))
                 {
-                    string mjs = Path.Join(dir, "metadata.json");
                     if (KindDetector.HasPotree2ManifestLayout(mjs))
                         return OpenPotree2x(mjs);
                 }
