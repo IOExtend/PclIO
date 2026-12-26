@@ -4164,6 +4164,13 @@ public sealed class FormatTests
             Assert.NotEmpty(doc.Warnings);
         }
 
+        // A third row ended only by a bare CR is the reader's to judge, as a row without a line end is
+        using (var doc = PclFile.Open(dir.WriteText("cr_tail.txt", "0\n1 2 3\n4 5 6 7\r")))
+        {
+            Assert.Equal(PclFileKind.Pts, doc.Kind);
+            Assert.Equal(0, Assert.Single(doc.Scans).PointCount);
+        }
+
         // A column of zeros, or rows of another width after the zero count, is no PTS without the extension
         Assert.Throws<NotSupportedException>(() => PclFile.Open(dir.WriteText("zeros.txt", "0\n0\n0\n")));
         Assert.Throws<NotSupportedException>(() => PclFile.Open(dir.WriteText("mixed.txt", "0\n1 2 3\n4 5 6 7\n")));
@@ -4172,6 +4179,8 @@ public sealed class FormatTests
     [Theory]
     [InlineData("1 2 3 5\nNaN 5 6 missing")]
     [InlineData("1 2 3\n4 5 missing")]
+    [InlineData("1 2 3 5\nNaN 5 6 missing\r")]
+    [InlineData("1 2 3\r\n4 5 missing\r")]
     public void PclFile_Leaves_An_Unterminated_Last_Row_Of_A_Headerless_Pts_To_The_Reader(string text)
     {
         using var dir = new TempDirectory();

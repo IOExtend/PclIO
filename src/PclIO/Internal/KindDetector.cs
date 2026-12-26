@@ -586,7 +586,7 @@ internal static class KindDetector
                     // whatever the extension, so the reader can still report them
                     if (extension == ".pts") return true;
                     if (seen != 2 || !IsNumericPtsLine(line, out int tailColumns)) return false;
-                    if (!lines.Next(out var third, out bool thirdTooLong) || !lines.LastTerminated) return true;
+                    if (!lines.Next(out var third, out bool thirdTooLong) || !lines.LastEndedWithLineFeed) return true;
                     return !thirdTooLong && IsNumericPtsLine(third, out int thirdColumns) && thirdColumns == tailColumns;
                 }
 
@@ -609,7 +609,7 @@ internal static class KindDetector
         // The reader takes an alpha that does not parse as opaque, so only the other fields of a later row must be numbers.
         // A row longer than the probe looks at, or a last row without a line end, is the reader's to judge: a limited
         // read may stop before it, and the reader skips a point without finite coordinates
-        if (tooLong || !lines.LastTerminated) return true;
+        if (tooLong || !lines.LastEndedWithLineFeed) return true;
         return IsNumericPtsLine(second, out int cols2, optionalAt: cols1 == 8 ? 7 : -1) && cols2 == cols1;
     }
 
@@ -624,8 +624,9 @@ internal static class KindDetector
 
         public readonly bool AtEnd => atEnd;
 
-        /// <summary>Whether the line <see cref="Next"/> gave last ended with a line end, not at the end of the stream.</summary>
-        public bool LastTerminated { get; private set; }
+        /// <summary>Whether the line <see cref="Next"/> gave last ended with LF or CRLF, the line ends a row needs before
+        /// it may keep a file from being taken for PTS; a bare CR or the end of the stream leaves the row to the reader.</summary>
+        public bool LastEndedWithLineFeed { get; private set; }
 
         public bool Next(out ReadOnlySpan<char> line, out bool tooLong)
         {
@@ -641,12 +642,13 @@ internal static class KindDetector
                     if (!atEnd) break;
                     end = rest.Length;
                     next = _text.Length;
-                    LastTerminated = false;
+                    LastEndedWithLineFeed = false;
                 }
                 else
                 {
-                    LastTerminated = true;
-                    next = _pos + end + (rest[end] == '\r' && end + 1 < rest.Length && rest[end + 1] == '\n' ? 2 : 1);
+                    bool crlf = rest[end] == '\r' && end + 1 < rest.Length && rest[end + 1] == '\n';
+                    LastEndedWithLineFeed = rest[end] == '\n' || crlf;
+                    next = _pos + end + (crlf ? 2 : 1);
                 }
 
                 if (end > 4096)
