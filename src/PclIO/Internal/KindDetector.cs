@@ -565,14 +565,14 @@ internal static class KindDetector
 
             // A count line starts one or more sections. Empty sections ("0") may come first; the first point row
             // after them decides, and the rows after it are left to the reader. Without a point row, only a .pts
-            // file, or a lone zero count, is PTS; a .pts count prefix also leaves a first point row too long for
-            // the probe, or a tail after empty sections, to the reader.
+            // file, or a lone zero count, is PTS; a .pts count prefix also leaves a line too long for the probe,
+            // or a tail after empty sections, to the reader.
             if (IsPtsCountToken(firstLine))
             {
                 long open = 0;
                 foreach (string? line in lines)
                 {
-                    if (line is null) return open > 0 && extension == ".pts";
+                    if (line is null) return extension == ".pts";
                     if (IsPtsCountToken(line))
                     {
                         // A count while the section before it still expects points is no PTS
@@ -587,7 +587,11 @@ internal static class KindDetector
                 }
 
                 if (lines.Count == 1)
-                    return long.TryParse(firstLine, NumberStyles.Integer, CultureInfo.InvariantCulture, out long only) && only == 0;
+                {
+                    // The first point row of a .pts file may lie past the probe
+                    return (extension == ".pts" && !atEnd) ||
+                        (long.TryParse(firstLine, NumberStyles.Integer, CultureInfo.InvariantCulture, out long only) && only == 0);
+                }
                 return extension == ".pts";
             }
 

@@ -4370,6 +4370,18 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData("0\n", 5000, "x\n", 0)]
+    [InlineData("1\n1", 70000, "2 3\n", 1)]
+    public void PclFile_Leaves_A_Line_Past_The_Probe_Of_A_Counted_Pts_File_To_The_Reader(string head, int spaces, string tail, int points)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("long_line.pts", head + new string(' ', spaces) + tail);
+
+        using var doc = PclFile.Open(path);
+        Assert.Equal(points, doc.ReadAllPoints().Count());
+    }
+
+    [Theory]
     [InlineData("\u001c", 3, false)]
     [InlineData("\v", 2, true)]
     public void Pts_Counts_Headerless_Lines_As_The_Reader_Reads_Them(string line, long count, bool readable)
