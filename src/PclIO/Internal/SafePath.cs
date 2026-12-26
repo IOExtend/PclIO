@@ -13,8 +13,18 @@ internal static class SafePath
     /// Throws <see cref="InvalidDataException"/> when the input is empty, rooted, a UNC or device path,
     /// contains invalid characters, or resolves outside the base directory. The check is lexical; symbolic links are not followed.
     /// </summary>
-    public static string Combine(string baseDirectory, string untrustedRelativePath)
+    public static string Combine(string baseDirectory, string untrustedRelativePath) =>
+        Combine(baseDirectory, baseDirectory, untrustedRelativePath);
+
+    /// <summary>
+    /// Joins an untrusted relative path to <paramref name="baseDirectory"/>, which lies inside
+    /// <paramref name="rootDirectory"/>, and throws as <see cref="Combine(string, string)"/> does when the result
+    /// resolves outside <paramref name="rootDirectory"/>. A file in a subfolder may so refer to a sibling folder of the
+    /// same dataset with <c>..</c>.
+    /// </summary>
+    public static string Combine(string rootDirectory, string baseDirectory, string untrustedRelativePath)
     {
+        ArgumentException.ThrowIfNullOrEmpty(rootDirectory);
         ArgumentException.ThrowIfNullOrEmpty(baseDirectory);
 
         if (string.IsNullOrWhiteSpace(untrustedRelativePath))
@@ -35,8 +45,8 @@ internal static class SafePath
         string full;
         try
         {
-            baseFull = Path.GetFullPath(baseDirectory);
-            full = Path.GetFullPath(Path.Combine(baseFull, relative));
+            baseFull = Path.GetFullPath(rootDirectory);
+            full = Path.GetFullPath(Path.Combine(Path.GetFullPath(baseDirectory), relative));
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {

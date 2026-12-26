@@ -105,7 +105,8 @@ Where the readers look for the files a project refers to:
   data files match a scan, the first one in ordinal path order is used.
 - EdgeWise database: each cluster file is named relative to the database's folder; a missing one is skipped with a warning.
 - SBF: when opening a `.sbf` header file, the reader looks for a companion `.sbf.data` or `.data` binary file in the same directory. When opening a `.sbf.data` or `.data` file, it looks for a companion `.sbf` header file.
-- 3D Tiles tileset: referenced tile contents (`.pnts`, `.glb`, or external `.json` tilesets) are resolved relative to the directory of `tileset.json`; missing content files are reported with a warning.
+- 3D Tiles tileset: referenced tile contents (`.pnts`, `.glb`, or external `.json` tilesets) are resolved relative to the tileset file that names them; missing content files are reported with a warning. Only files in the folder of the opened tileset and below it are read: a content path that is absolute or leaves that folder with `..` is skipped with a warning.
+- Potree 1.x: the octree folder (`octreeDir`) must lie inside the folder of `cloud.js`; one that is absolute or leaves it with `..` is rejected.
 - Leica PTG index: relative scan paths referenced by an index file are resolved inside the index file's directory; path traversal outside the directory is rejected.
 
 ### Data filters

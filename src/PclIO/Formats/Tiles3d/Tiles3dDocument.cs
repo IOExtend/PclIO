@@ -233,7 +233,7 @@ public sealed class Tiles3dDocument : PclDocument
                 0, 0, 0, 1
             ];
 
-            CollectTileScans(rootTileElem, baseDir, identity16, scans, warnings, depth: 0);
+            CollectTileScans(rootTileElem, baseDir, baseDir, identity16, scans, warnings, depth: 0);
 
             return new Tiles3dDocument(
                 path,
@@ -248,6 +248,7 @@ public sealed class Tiles3dDocument : PclDocument
 
     private static void CollectTileScans(
         JsonElement tileElem,
+        string rootDir,
         string baseDir,
         double[] parentTransformColMajor,
         List<PclScan> scans,
@@ -281,14 +282,14 @@ public sealed class Tiles3dDocument : PclDocument
         // Check for content
         if (tileElem.TryGetProperty("content", out var contentElem) && contentElem.ValueKind == JsonValueKind.Object)
         {
-            ProcessTileContent(contentElem, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
+            ProcessTileContent(contentElem, rootDir, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
         }
         else if (tileElem.TryGetProperty("contents", out var contentsElem) && contentsElem.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in contentsElem.EnumerateArray())
             {
                 if (item.ValueKind == JsonValueKind.Object)
-                    ProcessTileContent(item, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
+                    ProcessTileContent(item, rootDir, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
             }
         }
 
@@ -298,13 +299,14 @@ public sealed class Tiles3dDocument : PclDocument
             foreach (var child in childrenElem.EnumerateArray())
             {
                 if (child.ValueKind == JsonValueKind.Object)
-                    CollectTileScans(child, baseDir, currentTransformColMajor, scans, warnings, depth + 1);
+                    CollectTileScans(child, rootDir, baseDir, currentTransformColMajor, scans, warnings, depth + 1);
             }
         }
     }
 
     private static void ProcessTileContent(
         JsonElement contentElem,
+        string rootDir,
         string baseDir,
         double[] transformColMajor,
         PclBounds declaredBounds,
@@ -325,7 +327,18 @@ public sealed class Tiles3dDocument : PclDocument
         if (ext is ".b3dm" or ".i3dm" or ".cmpt")
             return;
 
-        string targetPath = Path.GetFullPath(Path.Combine(baseDir, uri.Replace('/', Path.DirectorySeparatorChar)));
+        // Content is read only from the folder of the top-level tileset and below it.
+        string targetPath;
+        try
+        {
+            targetPath = SafePath.Combine(rootDir, baseDir, uri);
+        }
+        catch (InvalidDataException)
+        {
+            warnings.Add($"Tile content '{uri}' is not a relative path inside the tileset folder and was not read.");
+            return;
+        }
+
         if (!File.Exists(targetPath))
         {
             warnings.Add($"Referenced tile content file not found: '{uri}'");
@@ -358,7 +371,7 @@ public sealed class Tiles3dDocument : PclDocument
                 if (nestedDoc.RootElement.TryGetProperty("root", out var nestedRoot))
                 {
                     string nestedBaseDir = Path.GetDirectoryName(targetPath) ?? baseDir;
-                    CollectTileScans(nestedRoot, nestedBaseDir, transformColMajor, scans, warnings, depth + 1);
+                    CollectTileScans(nestedRoot, rootDir, nestedBaseDir, transformColMajor, scans, warnings, depth + 1);
                 }
             }
             catch (Exception ex)
