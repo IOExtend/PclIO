@@ -455,7 +455,11 @@ public sealed class CliTests
         var points = Run("points", input);
 
         Assert.Equal(Program.ExitOk, points.Exit);
-        Assert.Contains("warning: Referenced tile content file not found: '\\u001b[2J.pnts'", points.Err);
+        // Windows takes a control character for one no path may hold, so the tile is refused there rather than missing;
+        // either way the warning names it escaped
+        Assert.Contains(OperatingSystem.IsWindows()
+            ? "warning: Tile content '\\u001b[2J.pnts' is not a relative path inside the tileset folder"
+            : "warning: Referenced tile content file not found: '\\u001b[2J.pnts'", points.Err);
         Assert.DoesNotContain('\u001b', points.Err);
     }
 

@@ -271,7 +271,8 @@ public sealed class PotreeDocument : PclDocument
                 throw FormatError.Corrupted("Potree pointAttributes resulted in an invalid record size of 0.");
 
             string baseDir = Path.GetDirectoryName(Path.GetFullPath(cloudJsPath)) ?? "";
-            string dataDir = Path.Combine(baseDir, octreeDir);
+            // The octree is read only from the dataset folder and below it.
+            string dataDir = SafePath.CombineDirectory(baseDir, octreeDir);
 
             // From Potree 1.4, integer positions are relative to each octree
             // node, not the root. Use the original bounding box, not the tight bounds.

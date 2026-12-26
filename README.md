@@ -90,9 +90,9 @@ EdgeWise and fail with `InvalidDataException` when they are opened. A path that 
 
 ### Referenced files and path containment
 
-Reading never executes code from a file. File names stored inside project files (ReCap, PinPoint, EdgeWise) are joined to a
-base folder and rejected when they are empty, rooted, contain invalid characters, or resolve outside that folder. This check is
-lexical: the path is normalised and compared with the base folder, and symbolic links and junctions are not resolved, so a link
+Reading never executes code from a file. File names stored inside project files and dataset manifests (ReCap, PinPoint,
+EdgeWise, Leica PTG indexes, 3D Tiles tilesets and Potree 1.x `cloud.js`) are joined to a base folder and rejected when they
+are empty, rooted, contain invalid characters, or resolve outside that folder. This check is lexical: the path is normalised and compared with the base folder, and symbolic links and junctions are not resolved, so a link
 inside the project folder counts as part of it. A rejected name is reported as `InvalidDataException`, or as a warning where the
 reader can carry on without the file. The FARO folder reader searches the folder it was given and does not use names from the data.
 
@@ -105,7 +105,8 @@ Where the readers look for the files a project refers to:
   data files match a scan, the first one in ordinal path order is used.
 - EdgeWise database: each cluster file is named relative to the database's folder; a missing one is skipped with a warning.
 - SBF: when opening a `.sbf` header file, the reader looks for a companion `.sbf.data` or `.data` binary file in the same directory. When opening a `.sbf.data` or `.data` file, it looks for a companion `.sbf` header file.
-- 3D Tiles tileset: referenced tile contents (`.pnts`, `.glb`, or external `.json` tilesets) are resolved relative to the directory of `tileset.json`; missing content files are reported with a warning.
+- 3D Tiles tileset: referenced tile contents (`.pnts`, `.glb`, or external `.json` tilesets) are resolved relative to the tileset file that names them; missing content files are reported with a warning. Only files in the folder of the opened tileset and below it are read: a content path that is absolute or leaves that folder with `..` is skipped with a warning.
+- Potree 1.x: the octree folder (`octreeDir`) must be the folder of `cloud.js` (`.`) or lie inside it; one that is absolute or leaves it with `..` is rejected.
 - Leica PTG index: relative scan paths referenced by an index file are resolved inside the index file's directory; path traversal outside the directory is rejected.
 
 ### Data filters
