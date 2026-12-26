@@ -7379,6 +7379,30 @@ public sealed class FormatTests
         Assert.IsType<InvalidDataException>(ReadGlb(dir, damaged));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void Glb_Detects_Points_Beside_A_Primitive_Whose_Property_Name_Is_Not_Valid_Text(bool triangleFirst, bool damagedName)
+    {
+        // A default-mode triangle primitive with an extra property, beside the point primitive
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var prims = json["meshes"]![0]!["primitives"]!.AsArray();
+            var triangle = System.Text.Json.Nodes.JsonNode.Parse("{\"attributes\":{\"POSITION\":0},\"NAME\":1}");
+            if (triangleFirst) prims.Insert(0, triangle);
+            else prims.Add(triangle);
+        });
+        string text = System.Text.Encoding.UTF8.GetString(glb, 20, (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12)));
+        byte[] edited = ReplaceGlbJsonText(glb, text.Replace("\"NAME\"", damagedName ? "\"\\udc00aaaa\"" : "\"\\u0041aaaa\"", StringComparison.Ordinal));
+
+        Assert.Equal(PclFileKind.Tiles3d, PclFile.DetectKind(dir.Write("kind.glb", edited)));
+        if (damagedName) AssertGlbFails<InvalidDataException>(dir, edited);
+        else Assert.Equal(2, PclFile.Open(dir.Write("valid.glb", edited)).ReadAllPoints().Count());
+    }
+
     // A GLB with its JSON chunk replaced by this text, padded with spaces; the BIN chunk is kept as it is
     private static byte[] ReplaceGlbJsonText(byte[] glb, string text)
     {

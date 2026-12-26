@@ -1139,15 +1139,28 @@ internal static class KindDetector
 
             // An explicit POINTS mode is the evidence; entries of the wrong JSON type are passed over, so a malformed
             // sibling does not hide a point primitive, and the reader reports damaged attributes
+            // A property name that is not valid text in one entry does not stop the search either
+            static bool TryProperty(JsonElement element, string name, out JsonElement value)
+            {
+                value = default;
+                if (element.ValueKind != JsonValueKind.Object) return false;
+                try
+                {
+                    return element.TryGetProperty(name, out value);
+                }
+                catch (InvalidOperationException)
+                {
+                    return false;
+                }
+            }
+
             foreach (var mesh in meshes.EnumerateArray())
             {
-                if (mesh.ValueKind == JsonValueKind.Object &&
-                    mesh.TryGetProperty("primitives", out var prims) && prims.ValueKind == JsonValueKind.Array)
+                if (TryProperty(mesh, "primitives", out var prims) && prims.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var prim in prims.EnumerateArray())
                     {
-                        if (prim.ValueKind == JsonValueKind.Object &&
-                            prim.TryGetProperty("mode", out var modeElem) &&
+                        if (TryProperty(prim, "mode", out var modeElem) &&
                             PclIO.Formats.Tiles3d.GlbScan.TryGetIntegral(modeElem, out int mode) && mode == 0)
                         {
                             return true;
