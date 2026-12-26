@@ -4129,6 +4129,58 @@ public sealed class FormatTests
         Assert.Equal(2, doc.ReadAllPoints().Count());
     }
 
+    [Theory]
+    [InlineData("utf-16le")]
+    [InlineData("utf-16be")]
+    [InlineData("utf-32le")]
+    [InlineData("utf-32be")]
+    public void Pts_Finds_Every_Line_End_In_Wide_Encodings(string name)
+    {
+        using var dir = new TempDirectory();
+        System.Text.Encoding encoding = name switch
+        {
+            "utf-16le" => new System.Text.UnicodeEncoding(false, true),
+            "utf-16be" => new System.Text.UnicodeEncoding(true, true),
+            "utf-32le" => new System.Text.UTF32Encoding(false, true),
+            _ => new System.Text.UTF32Encoding(true, true),
+        };
+        // LF, CR and CRLF, in a headerless file and after a count, with a blank row between points
+        foreach (string text in new[] { "1 2 3\r\n4 5 6\r\n\r7 8 9\n", "3\n1 2 3\r4 5 6\r\n7 8 9" })
+        {
+            using var doc = PtsDocument.Open(dir.Write($"{name}.pts", [.. encoding.GetPreamble(), .. encoding.GetBytes(text)]));
+            Assert.Equal([1.0, 4.0, 7.0], doc.ReadAllPoints().Select(p => p.X));
+        }
+    }
+
+    [Fact]
+    public void PclFile_Opens_A_Zero_Count_Followed_By_Point_Rows_Whatever_The_Extension()
+    {
+        using var dir = new TempDirectory();
+        // The point rows after an empty section are the tail the reader reports
+        using (var doc = PclFile.Open(dir.WriteText("empty_then_rows.txt", "0\n1 2 3\n4 5 6\n")))
+        {
+            Assert.Equal(PclFileKind.Pts, doc.Kind);
+            Assert.Equal(0, Assert.Single(doc.Scans).PointCount);
+            Assert.NotEmpty(doc.Warnings);
+        }
+
+        // A column of zeros, or rows of another width after the zero count, is no PTS without the extension
+        Assert.Throws<NotSupportedException>(() => PclFile.Open(dir.WriteText("zeros.txt", "0\n0\n0\n")));
+        Assert.Throws<NotSupportedException>(() => PclFile.Open(dir.WriteText("mixed.txt", "0\n1 2 3\n4 5 6 7\n")));
+    }
+
+    [Theory]
+    [InlineData("1 2 3 5\nNaN 5 6 missing")]
+    [InlineData("1 2 3\n4 5 missing")]
+    public void PclFile_Leaves_An_Unterminated_Last_Row_Of_A_Headerless_Pts_To_The_Reader(string text)
+    {
+        using var dir = new TempDirectory();
+        using var doc = PclFile.Open(dir.WriteText("last.pts", text));
+        Assert.Equal(PclFileKind.Pts, doc.Kind);
+        var point = Assert.Single(doc.ReadAllPoints(new PclReadOptions { MaxPoints = 1 }));
+        AssertNear(new PclVector3(1, 2, 3), point.Position);
+    }
+
     [Fact]
     public void PclFile_Opens_A_Headerless_Pts_Whose_Last_Row_Has_An_Alpha_The_Reader_Defaults()
     {

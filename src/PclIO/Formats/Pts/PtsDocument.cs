@@ -31,7 +31,7 @@ public sealed class PtsDocument : PclDocument
 
     /// <summary>
     /// Number of columns per point line of the first section (the <c>Columns</c> metadata entry says the same). In a
-    /// file of several sections, each scan's <c>Columns</c> property gives the layout of its own section.
+    /// file of several sections, each scan's <c>Properties["Columns"]</c> entry gives the layout of its own section.
     /// </summary>
     public int Columns => _header.Columns;
 
@@ -765,16 +765,28 @@ internal sealed class PtsLineSource : IDisposable
             return start + i;
         }
 
-        for (int at = start; at + _unit <= _length; at += _unit)
+        // Whole code units are searched in bulk, for the terminators as they are stored in this byte order
+        int units = (_length - start) / _unit;
+        var bytes = _buffer.AsSpan(start, units * _unit);
+        bool swap = _bigEndian == BitConverter.IsLittleEndian;
+        int found;
+        if (_unit == 2)
         {
-            int c = CodeUnit(at);
-            if (c is '\n' or '\r')
-            {
-                terminator = c;
-                return at;
-            }
+            ushort lf = swap ? System.Buffers.Binary.BinaryPrimitives.ReverseEndianness((ushort)'\n') : '\n';
+            ushort cr = swap ? System.Buffers.Binary.BinaryPrimitives.ReverseEndianness((ushort)'\r') : '\r';
+            found = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(bytes).IndexOfAny(lf, cr);
         }
-        return -1;
+        else
+        {
+            uint lf = swap ? System.Buffers.Binary.BinaryPrimitives.ReverseEndianness((uint)'\n') : '\n';
+            uint cr = swap ? System.Buffers.Binary.BinaryPrimitives.ReverseEndianness((uint)'\r') : '\r';
+            found = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(bytes).IndexOfAny(lf, cr);
+        }
+
+        if (found < 0) return -1;
+        int at = start + found * _unit;
+        terminator = CodeUnit(at);
+        return at;
     }
 
     private string Decode(byte[] bytes, int start, int count)

@@ -580,7 +580,16 @@ internal static class KindDetector
                     continue;
                 }
 
-                if (open == 0) return extension == ".pts"; // the tail the reader warns about
+                if (open == 0)
+                {
+                    // The tail the reader warns about. Point rows right after a lone zero count were taken for PTS
+                    // whatever the extension, so the reader can still report them
+                    if (extension == ".pts") return true;
+                    if (seen != 2 || !IsNumericPtsLine(line, out int tailColumns)) return false;
+                    if (!lines.Next(out var third, out bool thirdTooLong) || !lines.LastTerminated) return true;
+                    return !thirdTooLong && IsNumericPtsLine(third, out int thirdColumns) && thirdColumns == tailColumns;
+                }
+
                 return IsNumericPtsLine(line, out _);
             }
             while (lines.Next(out line, out tooLong));
@@ -597,9 +606,10 @@ internal static class KindDetector
         // No count header: can only be detected as PTS if extension is .pts
         if (extension != ".pts" || !IsNumericPtsLine(first, out int cols1)) return false;
         if (!lines.Next(out var second, out tooLong)) return true;
-        // The reader takes an alpha that does not parse as opaque, so only the other fields of a later row must be numbers
-        // A row longer than the probe looks at is the reader's to judge
-        if (tooLong) return true;
+        // The reader takes an alpha that does not parse as opaque, so only the other fields of a later row must be numbers.
+        // A row longer than the probe looks at, or a last row without a line end, is the reader's to judge: a limited
+        // read may stop before it, and the reader skips a point without finite coordinates
+        if (tooLong || !lines.LastTerminated) return true;
         return IsNumericPtsLine(second, out int cols2, optionalAt: cols1 == 8 ? 7 : -1) && cols2 == cols1;
     }
 
@@ -613,6 +623,9 @@ internal static class KindDetector
         private bool _done;
 
         public readonly bool AtEnd => atEnd;
+
+        /// <summary>Whether the line <see cref="Next"/> gave last ended with a line end, not at the end of the stream.</summary>
+        public bool LastTerminated { get; private set; }
 
         public bool Next(out ReadOnlySpan<char> line, out bool tooLong)
         {
@@ -628,9 +641,11 @@ internal static class KindDetector
                     if (!atEnd) break;
                     end = rest.Length;
                     next = _text.Length;
+                    LastTerminated = false;
                 }
                 else
                 {
+                    LastTerminated = true;
                     next = _pos + end + (rest[end] == '\r' && end + 1 < rest.Length && rest[end + 1] == '\n' ? 2 : 1);
                 }
 
