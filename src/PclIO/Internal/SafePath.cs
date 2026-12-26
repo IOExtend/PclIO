@@ -17,12 +17,22 @@ internal static class SafePath
         Combine(baseDirectory, baseDirectory, untrustedRelativePath);
 
     /// <summary>
+    /// Joins an untrusted relative path that names a directory to <paramref name="baseDirectory"/>, and throws as
+    /// <see cref="Combine(string, string)"/> does; the base directory itself, as <c>.</c> names it, is accepted too.
+    /// </summary>
+    public static string CombineDirectory(string baseDirectory, string untrustedRelativePath) =>
+        Combine(baseDirectory, baseDirectory, untrustedRelativePath, allowRoot: true);
+
+    /// <summary>
     /// Joins an untrusted relative path to <paramref name="baseDirectory"/>, which lies inside
     /// <paramref name="rootDirectory"/>, and throws as <see cref="Combine(string, string)"/> does when the result
     /// resolves outside <paramref name="rootDirectory"/>. A file in a subfolder may so refer to a sibling folder of the
     /// same dataset with <c>..</c>.
     /// </summary>
-    public static string Combine(string rootDirectory, string baseDirectory, string untrustedRelativePath)
+    public static string Combine(string rootDirectory, string baseDirectory, string untrustedRelativePath) =>
+        Combine(rootDirectory, baseDirectory, untrustedRelativePath, allowRoot: false);
+
+    private static string Combine(string rootDirectory, string baseDirectory, string untrustedRelativePath, bool allowRoot)
     {
         ArgumentException.ThrowIfNullOrEmpty(rootDirectory);
         ArgumentException.ThrowIfNullOrEmpty(baseDirectory);
@@ -53,9 +63,11 @@ internal static class SafePath
             throw FormatError.Corrupted("referenced path is not a valid path.");
         }
 
-        if (!Path.EndsInDirectorySeparator(baseFull)) baseFull += Path.DirectorySeparatorChar;
-
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (allowRoot && Path.TrimEndingDirectorySeparator(full).Equals(Path.TrimEndingDirectorySeparator(baseFull), comparison))
+            return full;
+
+        if (!Path.EndsInDirectorySeparator(baseFull)) baseFull += Path.DirectorySeparatorChar;
         if (!full.StartsWith(baseFull, comparison))
             throw FormatError.Corrupted("referenced path resolves outside the project directory.");
 

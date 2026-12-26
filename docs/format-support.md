@@ -36,6 +36,11 @@ The placement column describes positions returned with `ApplyTransform = true` (
 For detailed layouts, channel encoding, warnings, configured size limits and reference-file requirements, see the [README](https://github.com/IOExtend/PclIO#supported-formats). The [private test fixture guide](test-fixtures.md) explains which file tests require local samples; the synthetic test suite does not require them.
 
 
+Paths read from a file, such as the scans of a ReCap project, the contents of a 3D Tiles tileset or the octree folder of a
+Potree 1.x `cloud.js`, are only followed inside the folder of the file that names them: an absolute path, or one that
+leaves that folder with `..`, is rejected (a tileset skips the content with a warning). The check is lexical, so symbolic
+links and junctions inside the folder are not resolved and count as part of it.
+
 ### LAS export
 
 The CLI writes LAS 1.2 point format 2 by default. Use `--las14` to write LAS 1.4 point format 7 (including RGB).

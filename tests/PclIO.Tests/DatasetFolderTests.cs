@@ -89,6 +89,29 @@ public sealed class DatasetFolderTests
         Assert.IsType<InvalidDataException>(Record.Exception(() => PotreeDocument.Open(path)));
     }
 
+    [Theory]
+    [InlineData(".")]
+    [InlineData("./")]
+    public void Potree1x_ReadsAnOctreeInTheFolderOfItsManifest(string octreeDir)
+    {
+        using var dir = new TempDirectory();
+        var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x(
+            [new(1, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+        dir.Write("set/r/r.bin", rBin);
+        dir.Write("set/r/r.hrc", rHrc);
+        string path = dir.WriteText("set/cloud.js", cloudJs.Replace("\"octreeDir\": \"data\"", $"\"octreeDir\": {JsonSerializer.Serialize(octreeDir)}", StringComparison.Ordinal));
+
+        foreach (PclDocument doc in new PclDocument[] { PotreeDocument.Open(path), PclFile.Open(path) })
+        {
+            using (doc)
+            {
+                var point = Assert.Single(doc.ReadAllPoints());
+                Assert.Equal(1.0, point.X, 3);
+                Assert.Equal(3.0, point.Z, 3);
+            }
+        }
+    }
+
     [Fact]
     public void Potree1x_StillReadsAnOctreeInASubfolder()
     {
