@@ -316,10 +316,11 @@ public sealed class Tiles3dDocument : PclDocument
         int depth)
     {
         string? uri = null;
+        // A present uri (or the legacy url) names the content; null does not, so it is no reason to drop the tile
         if (contentElem.TryGetProperty("uri", out var uriElem))
-            uri = JsonValues.String(uriElem, "tileset.json");
+            uri = JsonValues.String(uriElem, "tileset.json") ?? throw FormatError.Corrupted("tileset.json content uri must be a string, not null.");
         else if (contentElem.TryGetProperty("url", out var urlElem))
-            uri = JsonValues.String(urlElem, "tileset.json");
+            uri = JsonValues.String(urlElem, "tileset.json") ?? throw FormatError.Corrupted("tileset.json content url must be a string, not null.");
 
         if (string.IsNullOrEmpty(uri)) return;
 

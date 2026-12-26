@@ -24,6 +24,8 @@ public class JsonValueTypeTests
     [InlineData("asset", "version", "1")]
     [InlineData("root", "transform", "[\"x\",0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]")]
     [InlineData("content", "uri", "5")]
+    [InlineData("content", "uri", "null")]
+    [InlineData("content", "url", "null")]
     public void Tileset_Rejects_A_Value_Of_The_Wrong_Type(string owner, string property, string value)
     {
         using var dir = new TempDirectory();
@@ -39,10 +41,15 @@ public class JsonValueTypeTests
                 "root" => json["root"]!,
                 _ => json["root"]!["content"]!,
             };
+            if (property == "url") target.AsObject().Remove("uri");
             target[property] = JsonNode.Parse(value);
         });
 
-        AssertCorrupt(() => Tiles3dDocument.Open(dir.WriteText("tileset.json", edited)).ReadAllPoints().ToList());
+        AssertCorruptThroughBothOpeners(dir.WriteText("tileset.json", edited), p => Tiles3dDocument.Open(p));
+
+        // A tile with no content at all is still read past
+        string empty = Edit(tileset, json => json["root"]!.AsObject().Remove("content"));
+        Assert.Empty(Tiles3dDocument.Open(dir.WriteText("empty.json", empty)).ReadAllPoints());
     }
 
     // A PNTS tile with its feature table JSON replaced, padded to 8 bytes as the writer pads it
@@ -164,6 +171,25 @@ public class JsonValueTypeTests
     }
 
     [Theory]
+    [InlineData("[0,0,0,1e400,10,10]")]
+    [InlineData("[0,0,0,\"10\",10,10]")]
+    [InlineData("[0,0,0,10,10]")]
+    [InlineData("\"0 0 0 10 10 10\"")]
+    public void Ept_Rejects_Conforming_Bounds_That_Are_Not_Six_Finite_Numbers(string value)
+    {
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{ext}", data);
+        var good = EptDocument.Open(dir.WriteText("ept.json", manifest));
+        Assert.Single(good.ReadAllPoints());
+        Assert.True(double.IsFinite(Assert.Single(good.Scans).Bounds.Max.X));
+
+        string edited = Edit(manifest, json => json["boundsConforming"] = JsonNode.Parse(value));
+        AssertCorruptThroughBothOpeners(dir.WriteText("ept.json", edited), p => EptDocument.Open(p));
+    }
+
+    [Theory]
     [InlineData("{\"0-0-0-0\":\"one\"}")]
     [InlineData("{\"0-0-0-0\":1.5}")]
     [InlineData("{\"0-0-0-0\":")]
@@ -255,6 +281,56 @@ public class JsonValueTypeTests
         AssertCorruptThroughBothOpeners(dir.Write("tile.pnts", edited), p => Tiles3dDocument.Open(p));
     }
 
+    // A PNTS tile with these bytes appended to its feature table binary, and where they start
+    private static (byte[] Tile, int Offset) AppendToPntsFeatureBinary(byte[] pnts, byte[] bytes)
+    {
+        int ftJsonLength = BinaryPrimitives.ReadInt32LittleEndian(pnts.AsSpan(12));
+        int ftBinLength = BinaryPrimitives.ReadInt32LittleEndian(pnts.AsSpan(16));
+        int end = 28 + ftJsonLength + ftBinLength;
+        int added = (bytes.Length + 7) / 8 * 8;
+        var result = new byte[pnts.Length + added];
+        pnts.AsSpan(0, end).CopyTo(result);
+        bytes.CopyTo(result, end);
+        pnts.AsSpan(end).CopyTo(result.AsSpan(end + added));
+        BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(8), result.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(16), ftBinLength + added);
+        return (result, ftBinLength);
+    }
+
+    [Theory]
+    [InlineData(0, "ok")]
+    [InlineData(2, "corrupt")]
+    [InlineData(4096, "corrupt")]
+    [InlineData(-1000, "corrupt")]
+    public void Pnts_Reads_An_Rtc_Centre_Stored_In_The_Feature_Table_Binary(int shift, string outcome)
+    {
+        using var dir = new TempDirectory();
+        byte[] centre = [.. BitConverter.GetBytes(10f), .. BitConverter.GetBytes(0f), .. BitConverter.GetBytes(0f)];
+        var (tile, offset) = AppendToPntsFeatureBinary(SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]), centre);
+        byte[] edited = EditPntsFeatureTable(tile, json => json["RTC_CENTER"] = JsonNode.Parse($"{{\"byteOffset\":{offset + shift}}}"));
+        string path = dir.Write("tile.pnts", edited);
+
+        if (outcome == "ok")
+        {
+            // The same place as the inline [10, 0, 0]
+            Assert.Equal(11, Assert.Single(Tiles3dDocument.Open(path).ReadAllPoints()).X, 6);
+            Assert.Equal(11, Assert.Single(PclFile.Open(path).ReadAllPoints()).X, 6);
+            return;
+        }
+
+        AssertCorruptThroughBothOpeners(path, p => Tiles3dDocument.Open(p));
+    }
+
+    [Fact]
+    public void Pnts_Rejects_A_Binary_Rtc_Centre_That_Is_Not_Finite()
+    {
+        using var dir = new TempDirectory();
+        byte[] centre = [.. BitConverter.GetBytes(float.PositiveInfinity), .. BitConverter.GetBytes(0f), .. BitConverter.GetBytes(0f)];
+        var (tile, offset) = AppendToPntsFeatureBinary(SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]), centre);
+        byte[] edited = EditPntsFeatureTable(tile, json => json["RTC_CENTER"] = JsonNode.Parse($"{{\"byteOffset\":{offset}}}"));
+        AssertCorruptThroughBothOpeners(dir.Write("tile.pnts", edited), p => Tiles3dDocument.Open(p));
+    }
+
     [Theory]
     [InlineData("\\uD800", false)]
     [InlineData("\\u0031.0", true)]
@@ -312,6 +388,28 @@ public class JsonValueTypeTests
         // An unrelated octree.bin beside it does not stand in for the requested cloud
         var (_, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(42, 43, 44)], PclVector3.One, PclVector3.Zero);
         dir.Write("octree.bin", record);
+        Assert.Equal(7, Assert.Single(PclFile.Open(cloud).ReadAllPoints()).X, 6);
+
+        // A CC BIN that is itself named octree.bin keeps its kind, here and from a folder below the manifest, and the
+        // tileset named metadata.json still opens as 3D Tiles
+        string named = dir.Write("octree.bin", SyntheticFixtures.CreateSyntheticCcBin([new(7, 8, 9)]));
+        string nested = dir.Write("a/b/octree.bin", SyntheticFixtures.CreateSyntheticCcBin([new(7, 8, 9)]));
+        Assert.Equal(7, Assert.Single(PclFile.Open(named).ReadAllPoints()).X, 6);
+        Assert.Equal(7, Assert.Single(PclFile.Open(nested).ReadAllPoints()).X, 6);
+        Assert.Equal(PclFileKind.Tiles3d, PclFile.DetectKind(dir.PathOf("metadata.json")));
+    }
+
+    [Fact]
+    public void A_Binary_Beside_A_Potree_Manifest_With_An_Undecodable_Version_Keeps_Its_Own_Kind()
+    {
+        using var dir = new TempDirectory();
+        var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+        string octree = dir.Write("octree.bin", record);
+        dir.WriteText("metadata.json", Edit(metadata, json => json["version"] = "VERSION").Replace("VERSION", "\\uD800", StringComparison.Ordinal));
+        string cloud = dir.Write("cloud.bin", SyntheticFixtures.CreateSyntheticCcBin([new(7, 8, 9)]));
+
+        // The dataset's own data file still leads to the manifest, which reports its version; another .bin does not
+        Assert.IsType<InvalidDataException>(Record.Exception(() => PclFile.Open(octree).ReadAllPoints().ToList()));
         Assert.Equal(7, Assert.Single(PclFile.Open(cloud).ReadAllPoints()).X, 6);
     }
 

@@ -232,12 +232,32 @@ public sealed class PntsScan : PclScan
             // RTC_CENTER
             if (ftRoot.TryGetProperty("RTC_CENTER", out var rtcElem))
             {
-                if (rtcElem.ValueKind != JsonValueKind.Array || rtcElem.GetArrayLength() != 3)
-                    throw FormatError.Corrupted("PNTS RTC_CENTER must be an array of 3 numbers.");
-                double[] rtc = new double[3];
-                int i = 0;
-                foreach (var item in rtcElem.EnumerateArray()) rtc[i++] = JsonValues.Number(item, "PNTS table");
-                rtcCenter = new PclVector3(rtc[0], rtc[1], rtc[2]);
+                if (rtcElem.ValueKind == JsonValueKind.Object)
+                {
+                    // A reference into the feature table binary: three float32 values, four-byte aligned
+                    if (!rtcElem.TryGetProperty("byteOffset", out var rtcOffsetElem) || !JsonValues.TryInt32(rtcOffsetElem, out int rtcOffset) ||
+                        rtcOffset < 0 || rtcOffset % 4 != 0 || rtcOffset + 12L > ftBinLen)
+                        throw FormatError.Corrupted("PNTS RTC_CENTER byteOffset must be a multiple of 4 that leaves 12 bytes in the feature table binary.");
+                    Span<byte> rtcBytes = stackalloc byte[12];
+                    long position = stream.Position;
+                    stream.Position = ftBinOffset + rtcOffset;
+                    stream.ReadExactly(rtcBytes);
+                    stream.Position = position;
+                    float x = BinaryPrimitives.ReadSingleLittleEndian(rtcBytes), y = BinaryPrimitives.ReadSingleLittleEndian(rtcBytes[4..]),
+                        z = BinaryPrimitives.ReadSingleLittleEndian(rtcBytes[8..]);
+                    if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
+                        throw FormatError.Corrupted("PNTS RTC_CENTER holds a value that is not a finite number.");
+                    rtcCenter = new PclVector3(x, y, z);
+                }
+                else
+                {
+                    if (rtcElem.ValueKind != JsonValueKind.Array || rtcElem.GetArrayLength() != 3)
+                        throw FormatError.Corrupted("PNTS RTC_CENTER must be an array of 3 numbers or a reference into the feature table binary.");
+                    double[] rtc = new double[3];
+                    int i = 0;
+                    foreach (var item in rtcElem.EnumerateArray()) rtc[i++] = JsonValues.Number(item, "PNTS table");
+                    rtcCenter = new PclVector3(rtc[0], rtc[1], rtc[2]);
+                }
             }
 
             // Positions: POSITION or POSITION_QUANTIZED

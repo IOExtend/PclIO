@@ -89,9 +89,7 @@ internal static class KindDetector
             string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
             for (int depth = 0; depth < 5 && dir != null; depth++)
             {
-                string metadata = Path.Join(dir, "metadata.json");
-                if (IsPotreeManifest(Path.Join(dir, "cloud.js")) || IsPotreeManifest(metadata) ||
-                    (IsPotree2DataFile(path) && HasPotree2ManifestLayout(metadata)))
+                if (IsPotreeManifest(Path.Join(dir, "cloud.js")) || IsPotreeManifest(Path.Join(dir, "metadata.json")))
                     return PclFileKind.Potree;
                 string? parent = Path.GetDirectoryName(dir);
                 if (parent == dir) break;
@@ -102,10 +100,24 @@ internal static class KindDetector
         using var stream = File.OpenRead(path);
         var kind = Detect(stream, ext);
 
-        // A Potree 2.x manifest whose version is not a string still has the 2.x layout; let its reader report the
-        // version. Every other detector comes first, so a readable manifest of another format keeps its kind.
+        // A Potree 2.x manifest whose version is malformed still has the 2.x layout; let its reader report the version.
+        // Every other detector comes first, so a file with a signature of its own, or a manifest of another format,
+        // keeps its kind, and only the dataset's own data files lead to such a manifest.
         if (kind == PclFileKind.Unknown && filename == "metadata.json" && HasPotree2ManifestLayout(path))
             return PclFileKind.Potree;
+        if (kind == PclFileKind.Unknown && IsPotree2DataFile(path))
+        {
+            string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            for (int depth = 0; depth < 5 && dir != null; depth++)
+            {
+                if (HasPotree2ManifestLayout(Path.Join(dir, "metadata.json")))
+                    return PclFileKind.Potree;
+                string? parent = Path.GetDirectoryName(dir);
+                if (parent == dir) break;
+                dir = parent;
+            }
+        }
+
         return kind;
     }
 
@@ -1220,8 +1232,6 @@ internal static class KindDetector
             IsPotreeJsonHeader(stream, 0, Path.GetExtension(path), MaxPotreeManifestBytes);
     }
 
-    /// <summary>Whether a file is one of the data files of a Potree 2.x dataset, octree.bin or hierarchy.bin. Only these
-    /// lead to a metadata.json whose version is malformed, so another .bin beside such a manifest keeps its own kind.</summary>
     private static string? DecodeOrNull(JsonElement value)
     {
         try
@@ -1234,11 +1244,14 @@ internal static class KindDetector
         }
     }
 
+    /// <summary>Whether a file is one of the data files of a Potree 2.x dataset, octree.bin or hierarchy.bin. Only these
+    /// lead to a metadata.json whose version is malformed, so another .bin beside such a manifest keeps its own kind.</summary>
     internal static bool IsPotree2DataFile(string path) =>
         Path.GetFileName(path).ToLowerInvariant() is "octree.bin" or "hierarchy.bin";
 
     /// <summary>A metadata.json with the Potree 2.x layout whatever its version says: a version, a numeric point count, an
-    /// array of attributes, and no octreeDir. Its reader then reports a version that is not a 2.x string.</summary>
+    /// array of attributes, and no octreeDir, that no detector takes for another format. Its reader then reports a
+    /// version that is not a 2.x string.</summary>
     internal static bool HasPotree2ManifestLayout(string path)
     {
         if (!File.Exists(path)) return false;
@@ -1246,6 +1259,8 @@ internal static class KindDetector
         {
             using var stream = File.OpenRead(path);
             if (stream.Length > MaxPotreeManifestBytes) return false;
+            if (Detect(stream, ".json") is not (PclFileKind.Unknown or PclFileKind.Potree)) return false;
+            stream.Position = 0;
             using var doc = JsonDocument.Parse(stream);
             var root = doc.RootElement;
             return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("version", out _) &&
@@ -1297,9 +1312,10 @@ internal static class KindDetector
                 return true;
             }
 
-            // Potree 2.x (metadata.json). A version that is not valid text is taken for one, so the reader reports it
+            // Potree 2.x (metadata.json). A version that is not valid text is no evidence; such a manifest is found
+            // only from itself or its own data files, through its layout
             if (root.TryGetProperty("version", out var verElem) && verElem.ValueKind == JsonValueKind.String &&
-                (DecodeOrNull(verElem) is not { } v || v.StartsWith("2.")) &&
+                DecodeOrNull(verElem) is { } v && v.StartsWith("2.") &&
                 root.TryGetProperty("points", out _) &&
                 (root.TryGetProperty("hierarchy", out _) || root.TryGetProperty("attributes", out _)))
             {

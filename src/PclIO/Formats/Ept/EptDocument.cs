@@ -201,25 +201,21 @@ public sealed class EptDocument : PclDocument
                 !double.IsFinite(bounds.Max.X) || !double.IsFinite(bounds.Max.Y) || !double.IsFinite(bounds.Max.Z))
                 throw FormatError.Corrupted("EPT bounding box coordinates must be finite.");
 
+            // A present boundsConforming becomes the scan bounds, so it is six finite numbers like bounds
             PclBounds boundsConforming = bounds;
-            if (root.TryGetProperty("boundsConforming", out var bcElem) && bcElem.ValueKind == JsonValueKind.Array && bcElem.GetArrayLength() == 6)
+            if (root.TryGetProperty("boundsConforming", out var bcElem))
             {
+                if (bcElem.ValueKind != JsonValueKind.Array || bcElem.GetArrayLength() != 6)
+                    throw FormatError.Corrupted("EPT 'boundsConforming' must be an array of 6 numbers.");
                 double[] bc = new double[6];
                 int bcIdx = 0;
-                bool valid = true;
                 foreach (var elem in bcElem.EnumerateArray())
                 {
-                    if (elem.ValueKind != JsonValueKind.Number || !elem.TryGetDouble(out bc[bcIdx++]))
-                    {
-                        valid = false;
-                        break;
-                    }
+                    bc[bcIdx++] = JsonValues.Number(elem, "EPT manifest");
                 }
-                if (valid)
-                {
-                    var cBounds = new PclBounds(new PclVector3(bc[0], bc[1], bc[2]), new PclVector3(bc[3], bc[4], bc[5]));
-                    if (!cBounds.IsEmpty) boundsConforming = cBounds;
-                }
+
+                var cBounds = new PclBounds(new PclVector3(bc[0], bc[1], bc[2]), new PclVector3(bc[3], bc[4], bc[5]));
+                if (!cBounds.IsEmpty) boundsConforming = cBounds;
             }
 
             if (!root.TryGetProperty("schema", out var sElem) || sElem.ValueKind != JsonValueKind.Array)
