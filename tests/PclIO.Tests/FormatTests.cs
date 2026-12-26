@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using PclIO.Export;
 using PclIO.Formats.CcBin;
 using PclIO.Formats.Copc;
@@ -5506,6 +5507,113 @@ public sealed class FormatTests
         string path = dir.Write("trunc.pnts", trunc);
 
         Assert.Throws<InvalidDataException>(() => Tiles3dDocument.Open(path));
+    }
+
+    // A GLB from the fixture with its JSON chunk edited; the BIN chunk is kept as it is
+    private static byte[] EditGlbJson(byte[] glb, Action<System.Text.Json.Nodes.JsonNode> edit)
+    {
+        int jsonLength = (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12));
+        var json = System.Text.Json.Nodes.JsonNode.Parse(glb.AsSpan(20, jsonLength))!;
+        edit(json);
+        byte[] text = System.Text.Encoding.UTF8.GetBytes(json.ToJsonString());
+        int padded = (text.Length + 3) & ~3;
+        byte[] rest = glb[(20 + jsonLength)..];
+        var result = new byte[20 + padded + rest.Length];
+        glb.AsSpan(0, 12).CopyTo(result);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(8), (uint)result.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(12), (uint)padded);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(16), 0x4E4F534A);
+        result.AsSpan(20, padded).Fill((byte)' ');
+        text.CopyTo(result, 20);
+        rest.CopyTo(result, 20 + padded);
+        return result;
+    }
+
+    private static Exception? ReadGlb(TempDirectory dir, byte[] glb) =>
+        Record.Exception(() => Tiles3dDocument.Open(dir.Write("edited.glb", glb)).ReadAllPoints().ToList());
+
+    [Fact]
+    public void Glb_Rejects_A_Binary_Chunk_Longer_Than_The_File_At_Open()
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints([new(1, 2, 3), new(4, 5, 6)]);
+        int binHeader = 20 + (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12));
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(binHeader), 0x7FFFFFFF);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.IsType<InvalidDataException>(Record.Exception(() => Tiles3dDocument.Open(dir.Write("long.glb", glb))));
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 16 << 20);
+    }
+
+    [Fact]
+    public void Glb_Rejects_Attributes_With_Fewer_Elements_Than_Positions()
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Color: new PclColor(1, 2, 3, 255)), new PntsSamplePoint(4, 5, 6, Color: new PclColor(4, 5, 6, 255)) };
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasColors: true, hasNormals: true, hasIntensity: true);
+        Assert.Null(ReadGlb(dir, glb));
+
+        foreach (string attribute in new[] { "COLOR_0", "NORMAL", "_INTENSITY" })
+        {
+            byte[] edited = EditGlbJson(glb, json =>
+            {
+                var attributes = json["meshes"]![0]!["primitives"]![0]!["attributes"]!;
+                if (attributes[attribute] is null) return;
+                json["accessors"]![(int)attributes[attribute]!]!["count"] = 1;
+            });
+            Assert.IsType<InvalidDataException>(ReadGlb(dir, edited));
+        }
+    }
+
+    [Fact]
+    public void Glb_Rejects_A_Colour_That_Is_Not_A_Vector()
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Color: new PclColor(1, 2, 3, 255)) };
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasColors: true), json =>
+            json["accessors"]![(int)json["meshes"]![0]!["primitives"]![0]!["attributes"]!["COLOR_0"]!]!["type"] = "SCALAR");
+
+        Assert.IsType<NotSupportedException>(ReadGlb(dir, glb));
+    }
+
+    [Theory]
+    [InlineData("bufferViews", "byteOffset", "-8")]
+    [InlineData("accessors", "byteOffset", "-4")]
+    [InlineData("accessors", "count", "-1")]
+    [InlineData("accessors", "count", "\"2\"")]
+    [InlineData("accessors", "count", "2.5")]
+    [InlineData("accessors", "count", "3000000000")]
+    [InlineData("accessors", "type", "3")]
+    [InlineData("accessors", "normalized", "1")]
+    public void Glb_Rejects_Accessor_Values_Of_The_Wrong_Sign_Or_Type(string array, string property, string value)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints([new(1, 2, 3), new(4, 5, 6)]), json =>
+            json[array]![0]![property] = System.Text.Json.Nodes.JsonNode.Parse(value));
+
+        Assert.IsType<InvalidDataException>(ReadGlb(dir, glb));
+    }
+
+    [Theory]
+    [InlineData("translation", "[\"x\", 0, 0]")]
+    [InlineData("scale", "[1, null, 1]")]
+    [InlineData("rotation", "[0, 0, 0, \"1\"]")]
+    [InlineData("matrix", "[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,true]")]
+    public void Glb_Rejects_A_Node_Transform_That_Is_Not_Numbers(string property, string value)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints([new(1, 2, 3)]), json =>
+        {
+            var node = json["nodes"]?[0];
+            if (node is null)
+            {
+                json["nodes"] = System.Text.Json.Nodes.JsonNode.Parse("[{\"mesh\":0}]");
+                node = json["nodes"]![0]!;
+            }
+            node[property] = System.Text.Json.Nodes.JsonNode.Parse(value);
+        });
+
+        Assert.IsType<InvalidDataException>(ReadGlb(dir, glb));
     }
 
     [Fact]

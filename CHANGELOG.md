@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject a damaged glTF binary point cloud (.glb) with `InvalidDataException` instead of other exceptions: a BIN chunk longer than the file is refused at open instead of allocating up to 2 GiB on read; a negative bufferView or accessor offset or count, a COLOR_0, NORMAL or intensity accessor with fewer elements than POSITION, and JSON values of the wrong type (a string or fraction where an integer goes, a non-number in a node transform or accessor bounds) no longer escape as `OutOfMemoryException`, `IndexOutOfRangeException`, `ArgumentOutOfRangeException`, `InvalidOperationException` or `FormatException`. A COLOR_0 that is not VEC3 or VEC4, or a NORMAL that is not a FLOAT VEC3, is refused with `NotSupportedException`.
 - Apply local glTF point-node quaternion rotations in scale, rotation, translation order, including accumulated tile placements; zero-length quaternions are rejected instead of being ignored.
 - Transform GLB and PNTS normals with the inverse-transpose linear placement, retaining perpendicularity under nonuniform scale, shear and reflection. Singular or numerically singular placements leave the normal unknown.
 - Restore the coordinate origins of Potree 1.4+ child nodes.

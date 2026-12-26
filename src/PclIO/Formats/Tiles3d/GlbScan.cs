@@ -121,7 +121,7 @@ public sealed class GlbScan : PclScan
         if (jsonChunkType != 0x4E4F534A) // "JSON"
             throw FormatError.Corrupted("First glTF chunk must be of type JSON.");
 
-        if (jsonChunkLen == 0 || jsonChunkLen > totalLength)
+        if (jsonChunkLen == 0 || jsonChunkLen > totalLength - GlbHeaderSize - 8)
             throw FormatError.Corrupted($"Invalid JSON chunk length: {jsonChunkLen}");
 
         byte[] jsonBytes = new byte[jsonChunkLen];
@@ -143,6 +143,8 @@ public sealed class GlbScan : PclScan
                 if (binType == 0x004E4942) // "BIN\0"
                 {
                     binChunkOffset += 8;
+                    if (binLen > totalLength - binChunkOffset)
+                        throw FormatError.Corrupted($"glTF binary chunk length {binLen} exceeds the {totalLength - binChunkOffset} bytes left in the file.");
                     binChunkLen = (int)binLen;
                 }
             }
@@ -192,7 +194,7 @@ public sealed class GlbScan : PclScan
 
             foreach (var mesh in meshesElem.EnumerateArray())
             {
-                string meshName = mesh.TryGetProperty("name", out var nameElem) ? (nameElem.GetString() ?? $"mesh_{meshIndex}") : $"mesh_{meshIndex}";
+                string meshName = JsonString(mesh, "name") ?? $"mesh_{meshIndex}";
 
                 if (mesh.TryGetProperty("primitives", out var primsElem) && primsElem.ValueKind == JsonValueKind.Array)
                 {
@@ -200,7 +202,7 @@ public sealed class GlbScan : PclScan
                     foreach (var prim in primsElem.EnumerateArray())
                     {
                         // Primitive mode: 0 = POINTS. Default is 4 (TRIANGLES).
-                        int mode = prim.TryGetProperty("mode", out var modeElem) ? modeElem.GetInt32() : 4;
+                        int mode = JsonInt(prim, "mode", 4);
                         if (mode != 0)
                         {
                             primIndex++;
@@ -229,8 +231,8 @@ public sealed class GlbScan : PclScan
                         if (posAcc.TryGetProperty("min", out var minElem) && minElem.ValueKind == JsonValueKind.Array && minElem.GetArrayLength() == 3 &&
                             posAcc.TryGetProperty("max", out var maxElem) && maxElem.ValueKind == JsonValueKind.Array && maxElem.GetArrayLength() == 3)
                         {
-                            double[] min = minElem.EnumerateArray().Select(e => e.GetDouble()).ToArray();
-                            double[] max = maxElem.EnumerateArray().Select(e => e.GetDouble()).ToArray();
+                            double[] min = JsonNumbers(minElem, "accessor min");
+                            double[] max = JsonNumbers(maxElem, "accessor max");
                             bounds = new PclBounds(new PclVector3(min[0], min[1], min[2]), new PclVector3(max[0], max[1], max[2]));
                         }
 
@@ -239,6 +241,10 @@ public sealed class GlbScan : PclScan
                         if (attrs.TryGetProperty("COLOR_0", out var colElem) && colElem.TryGetInt32(out int colAccIdx) && colAccIdx >= 0 && colAccIdx < accessors.Length)
                         {
                             colDesc = ParseAccessor(accessors[colAccIdx], bufferViews, binChunkLen);
+                            // A colour reads three or four components of its element
+                            if (colDesc.Type is not ("VEC3" or "VEC4"))
+                                throw FormatError.Unsupported("glTF COLOR_0 accessor must have type VEC3 or VEC4.");
+                            RequireCount(colDesc, posDesc, "COLOR_0");
                         }
 
                         // Optional NORMAL
@@ -246,6 +252,9 @@ public sealed class GlbScan : PclScan
                         if (attrs.TryGetProperty("NORMAL", out var normElem) && normElem.TryGetInt32(out int normAccIdx) && normAccIdx >= 0 && normAccIdx < accessors.Length)
                         {
                             normDesc = ParseAccessor(accessors[normAccIdx], bufferViews, binChunkLen);
+                            if (normDesc.Type != "VEC3" || normDesc.ComponentType != 5126)
+                                throw FormatError.Unsupported("glTF NORMAL accessor must have componentType FLOAT (5126) and type VEC3.");
+                            RequireCount(normDesc, posDesc, "NORMAL");
                         }
 
                         // Optional INTENSITY
@@ -254,6 +263,7 @@ public sealed class GlbScan : PclScan
                             intElem.TryGetInt32(out int intAccIdx) && intAccIdx >= 0 && intAccIdx < accessors.Length)
                         {
                             intDesc = ParseAccessor(accessors[intAccIdx], bufferViews, binChunkLen);
+                            RequireCount(intDesc, posDesc, "intensity");
                         }
 
                         // Transform
@@ -298,26 +308,27 @@ public sealed class GlbScan : PclScan
             throw FormatError.Corrupted("Accessor bufferView index out of range.");
 
         var bv = bufferViews[bvIdx];
-        int bvOffset = bv.TryGetProperty("byteOffset", out var bvoElem) ? bvoElem.GetInt32() : 0;
-        int bvLength = bv.TryGetProperty("byteLength", out var bvlElem) ? bvlElem.GetInt32() : 0;
-        int bvStride = bv.TryGetProperty("byteStride", out var bvsElem) ? bvsElem.GetInt32() : 0;
+        int bvOffset = JsonInt(bv, "byteOffset", 0);
+        int bvStride = JsonInt(bv, "byteStride", 0);
 
-        int accOffset = accessorElem.TryGetProperty("byteOffset", out var aoElem) ? aoElem.GetInt32() : 0;
-        int compType = accessorElem.TryGetProperty("componentType", out var ctElem) ? ctElem.GetInt32() : 0;
-        int count = accessorElem.TryGetProperty("count", out var cElem) ? cElem.GetInt32() : 0;
-        string type = accessorElem.TryGetProperty("type", out var tElem) ? (tElem.GetString() ?? "SCALAR") : "SCALAR";
-        bool normalized = accessorElem.TryGetProperty("normalized", out var nElem) && nElem.GetBoolean();
+        int accOffset = JsonInt(accessorElem, "byteOffset", 0);
+        int compType = JsonInt(accessorElem, "componentType", 0);
+        int count = JsonInt(accessorElem, "count", 0);
+        string type = JsonString(accessorElem, "type") ?? "SCALAR";
+        bool normalized = JsonBool(accessorElem, "normalized");
+        if (bvOffset < 0 || bvStride < 0 || accOffset < 0 || count < 0)
+            throw FormatError.Corrupted("glTF accessor or bufferView has a negative offset, stride or count.");
 
         int elementSize = GetTypeComponentCount(type) * GetComponentSize(compType);
         int stride = bvStride > 0 ? bvStride : elementSize;
 
-        int totalOffset = bvOffset + accOffset;
+        long totalOffset = (long)bvOffset + accOffset;
         if (count > 0 && totalOffset + (count - 1) * (long)stride + elementSize > binChunkLen)
             throw FormatError.Corrupted("Accessor data range extends beyond glTF binary chunk.");
 
         return new AccessorDesc
         {
-            Offset = totalOffset,
+            Offset = (int)totalOffset,
             Stride = stride,
             Count = count,
             ComponentType = compType,
@@ -325,6 +336,48 @@ public sealed class GlbScan : PclScan
             Normalized = normalized
         };
     }
+
+    private static void RequireCount(AccessorDesc attribute, AccessorDesc position, string name)
+    {
+        if (attribute.Count < position.Count)
+            throw FormatError.Corrupted($"glTF {name} accessor has {attribute.Count} elements for {position.Count} positions.");
+    }
+
+    // glTF values of the wrong JSON type are corrupt data, not a reason for InvalidOperationException
+    private static int JsonInt(JsonElement obj, string name, int fallback)
+    {
+        if (!obj.TryGetProperty(name, out var value)) return fallback;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int result))
+            throw FormatError.Corrupted($"glTF '{name}' must be a 32-bit integer.");
+        return result;
+    }
+
+    private static string? JsonString(JsonElement obj, string name)
+    {
+        if (!obj.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
+        if (value.ValueKind != JsonValueKind.String)
+            throw FormatError.Corrupted($"glTF '{name}' must be a string.");
+        return value.GetString();
+    }
+
+    private static bool JsonBool(JsonElement obj, string name)
+    {
+        if (!obj.TryGetProperty(name, out var value)) return false;
+        return value.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => throw FormatError.Corrupted($"glTF '{name}' must be true or false."),
+        };
+    }
+
+    private static double JsonNumber(JsonElement value, string what) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double result)
+            ? result
+            : throw FormatError.Corrupted($"glTF {what} must hold numbers.");
+
+    private static double[] JsonNumbers(JsonElement array, string what) =>
+        array.EnumerateArray().Select(e => JsonNumber(e, what)).ToArray();
 
     private static int GetComponentSize(int componentType) => componentType switch
     {
@@ -352,7 +405,7 @@ public sealed class GlbScan : PclScan
         {
             double[] colMajor = new double[16];
             int i = 0;
-            foreach (var item in matElem.EnumerateArray()) colMajor[i++] = item.GetDouble();
+            foreach (var item in matElem.EnumerateArray()) colMajor[i++] = JsonNumber(item, "node matrix");
             double[] rowMajor = Tiles3dDocument.ColumnMajorToRowMajor(colMajor);
             return new PclTransform { Matrix4x4 = rowMajor };
         }
@@ -362,20 +415,20 @@ public sealed class GlbScan : PclScan
 
         if (node.TryGetProperty("translation", out var tElem) && tElem.ValueKind == JsonValueKind.Array && tElem.GetArrayLength() == 3)
         {
-            double[] t = tElem.EnumerateArray().Select(e => e.GetDouble()).ToArray();
+            double[] t = JsonNumbers(tElem, "node translation");
             translation = new PclVector3(t[0], t[1], t[2]);
         }
 
         if (node.TryGetProperty("scale", out var sElem) && sElem.ValueKind == JsonValueKind.Array && sElem.GetArrayLength() == 3)
         {
-            double[] s = sElem.EnumerateArray().Select(e => e.GetDouble()).ToArray();
+            double[] s = JsonNumbers(sElem, "node scale");
             scale = new PclVector3(s[0], s[1], s[2]);
         }
 
         if (node.TryGetProperty("rotation", out var rElem) && rElem.ValueKind == JsonValueKind.Array && rElem.GetArrayLength() == 4)
         {
             // glTF uses a unit quaternion (X,Y,Z,W) and applies scale, rotation, then translation.
-            double[] q = rElem.EnumerateArray().Select(e => e.GetDouble()).ToArray();
+            double[] q = JsonNumbers(rElem, "node rotation");
             double norm = Math.Sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
             if (!(norm > 0) || !double.IsFinite(norm))
                 throw FormatError.Corrupted("glTF node rotation must be a unit quaternion.");
