@@ -170,7 +170,7 @@ public sealed class XyzDocument : PclDocument
                 isData = IsCoordinateLineNumeric(candidate.AsSpan(), ranges, candTokens, layout);
             }
 
-            if (firstCandidateIsCommentHeader || !isData)
+            if (!isData)
             {
                 hasHeader = true;
             }
