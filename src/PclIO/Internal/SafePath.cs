@@ -14,42 +14,50 @@ internal static class SafePath
     /// contains invalid characters, or resolves outside the base directory. The check is lexical; symbolic links are not followed.
     /// </summary>
     public static string Combine(string baseDirectory, string untrustedRelativePath) =>
-        Combine(baseDirectory, baseDirectory, untrustedRelativePath, allowRoot: false, hostNames: false);
+        Combine(baseDirectory, baseDirectory, untrustedRelativePath, allowRoot: false);
 
     /// <summary>
     /// Joins an untrusted relative path that names a directory to <paramref name="baseDirectory"/>, and throws as
     /// <see cref="Combine(string, string)"/> does; the base directory itself, as <c>.</c> names it, is accepted too.
-    /// Names follow the host's rules, as in <see cref="Combine(string, string, string)"/>.
+    /// Names follow the host's rules, as in <see cref="Combine(string, string, string)"/>, and as a local directory name it
+    /// may hold a colon in any part off Windows.
     /// </summary>
     public static string CombineDirectory(string baseDirectory, string untrustedRelativePath) =>
-        Combine(baseDirectory, baseDirectory, untrustedRelativePath, allowRoot: true, hostNames: true);
+        Combine(baseDirectory, baseDirectory, untrustedRelativePath, allowRoot: true, Names.LocalDirectory);
 
     /// <summary>
     /// Joins an untrusted relative path to <paramref name="baseDirectory"/>, which lies inside
     /// <paramref name="rootDirectory"/>, and throws as <see cref="Combine(string, string)"/> does when the result
     /// resolves outside <paramref name="rootDirectory"/>. A file in a subfolder may so refer to a sibling folder of the
     /// same dataset with <c>..</c>. Names follow the host's rules: on Windows <c>*</c>, <c>?</c> and <c>:</c> are refused
-    /// as before, while elsewhere they are legal in a file name and only a colon in the first part of the path, as a URI
-    /// scheme or a drive letter has, is refused.
+    /// as before, while elsewhere they are legal in a file name, as are a backslash and a name of spaces, and only a colon
+    /// in the first part of the path, as a URI scheme or a drive letter has, is refused.
     /// </summary>
     public static string Combine(string rootDirectory, string baseDirectory, string untrustedRelativePath) =>
-        Combine(rootDirectory, baseDirectory, untrustedRelativePath, allowRoot: false, hostNames: true);
+        Combine(rootDirectory, baseDirectory, untrustedRelativePath, allowRoot: false, Names.Reference);
 
-    private static string Combine(string rootDirectory, string baseDirectory, string untrustedRelativePath, bool allowRoot, bool hostNames)
+    // Legacy: the rules of every OS at once. Reference: the host's rules, for a reference that may be a URI. LocalDirectory:
+    // the host's rules, for a name that is only ever a local directory.
+    private enum Names { Legacy, Reference, LocalDirectory }
+
+    private static string Combine(string rootDirectory, string baseDirectory, string untrustedRelativePath, bool allowRoot, Names names = Names.Legacy)
     {
         ArgumentException.ThrowIfNullOrEmpty(rootDirectory);
         ArgumentException.ThrowIfNullOrEmpty(baseDirectory);
 
-        if (string.IsNullOrWhiteSpace(untrustedRelativePath))
+        // Off Windows a host name is spelled as it will be opened: a backslash is a character of a name, and a name of
+        // spaces is a name; on Windows, and for the legacy rules, both separators are alike and blank is empty
+        bool posix = names != Names.Legacy && !OperatingSystem.IsWindows();
+        if (posix ? string.IsNullOrEmpty(untrustedRelativePath) : string.IsNullOrWhiteSpace(untrustedRelativePath))
             throw FormatError.Corrupted("referenced path is empty.");
 
         if (untrustedRelativePath.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
             throw FormatError.Corrupted("referenced path contains invalid characters.");
-        if (hostNames && !OperatingSystem.IsWindows())
+        if (posix)
         {
-            int separator = untrustedRelativePath.IndexOfAny(['/', '\\']);
+            int separator = untrustedRelativePath.IndexOf('/');
             string first = separator < 0 ? untrustedRelativePath : untrustedRelativePath[..separator];
-            if (first.Contains(':'))
+            if (names == Names.Reference && first.Contains(':'))
                 throw FormatError.Corrupted("referenced path must be relative, not a URI or a drive path.");
         }
         else if (untrustedRelativePath.IndexOfAny(ExtraInvalid) >= 0)
@@ -57,10 +65,10 @@ internal static class SafePath
             throw FormatError.Corrupted("referenced path contains invalid characters.");
         }
 
-        // Treat both separators alike on every OS: a leading one means rooted, UNC or device.
-        string relative = untrustedRelativePath
-            .Replace('\\', Path.DirectorySeparatorChar)
-            .Replace('/', Path.DirectorySeparatorChar);
+        // A leading separator means rooted, UNC or device.
+        string relative = posix
+            ? untrustedRelativePath
+            : untrustedRelativePath.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
 
         if (relative[0] == Path.DirectorySeparatorChar || Path.IsPathRooted(relative))
             throw FormatError.Corrupted("referenced path must be relative.");

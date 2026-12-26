@@ -40,8 +40,11 @@ public sealed class DatasetFolderTests
 
         using var doc = Tiles3dDocument.Open(path);
 
+        // Only the inside tile is read. Off Windows a backslash is part of a name, so "..\outside.pnts" names a file
+        // inside the folder, which does not exist here
         Assert.Equal(1, doc.TotalPoints);
-        Assert.Contains(doc.Warnings, w => w.Contains("inside the tileset folder", StringComparison.Ordinal));
+        if (OperatingSystem.IsWindows() || !uri.Contains('\\'))
+            Assert.Contains(doc.Warnings, w => w.Contains("inside the tileset folder", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -170,5 +173,74 @@ public sealed class DatasetFolderTests
 
         using var doc = PotreeDocument.Open(path);
         Assert.Equal(1, doc.TotalPoints);
+    }
+
+    // A Potree 1.x set with one point at (x, 2, 3) under each octree folder named, the manifest naming the first
+    private static string WritePotreeOctrees(TempDirectory dir, string octreeDir, params (string Folder, double X)[] octrees)
+    {
+        string cloudJs = "";
+        foreach (var (folder, x) in octrees)
+        {
+            var (json, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x([new(x, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+            dir.Write($"set/{folder}/r/r.bin", rBin);
+            dir.Write($"set/{folder}/r/r.hrc", rHrc);
+            if (cloudJs.Length == 0) cloudJs = json;
+        }
+
+        return dir.WriteText("set/cloud.js", cloudJs.Replace("\"octreeDir\": \"data\"", $"\"octreeDir\": {JsonSerializer.Serialize(octreeDir)}", StringComparison.Ordinal));
+    }
+
+    private static void AssertReadsX(string path, double x, Func<string, PclDocument> typed)
+    {
+        foreach (PclDocument doc in new[] { typed(path), PclFile.Open(path) })
+        {
+            using (doc)
+            {
+                Assert.Equal(x, Assert.Single(doc.ReadAllPoints()).X, 3);
+                Assert.Empty(doc.Warnings);
+            }
+        }
+    }
+
+    [Fact]
+    public void Potree1x_ReadsAnOctreeFolderWithALiteralBackslashAsSpelled()
+    {
+        // Off Windows a backslash is a character of a folder name, not a separator
+        if (OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        string path = WritePotreeOctrees(dir, "a\\b", ("a\\b", 1), ("a/b", 9));
+        AssertReadsX(path, 1, p => PotreeDocument.Open(p));
+    }
+
+    [Fact]
+    public void Tileset_ReadsATileWithALiteralBackslashAsSpelled()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        dir.Write("set/a\\b.pnts", SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        dir.Write("set/a/b.pnts", SyntheticFixtures.CreateSyntheticPnts([new(9, 2, 3)]));
+        AssertReadsX(dir.WriteText("set/tileset.json", Tileset("a\\b.pnts")), 1, p => Tiles3dDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("octree:v2")]
+    [InlineData("sub/octree:v2")]
+    [InlineData(" ")]
+    [InlineData("sub/ ")]
+    public void Potree1x_ReadsAnOctreeFolderThatIsALegalLocalName(string octreeDir)
+    {
+        // A colon in any part, and a name of spaces, are local folder names off Windows
+        if (OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        string path = WritePotreeOctrees(dir, octreeDir, (octreeDir, 1));
+        AssertReadsX(path, 1, p => PotreeDocument.Open(p));
+    }
+
+    [Fact]
+    public void Potree1x_StillRefusesAnEmptyOctreeFolder()
+    {
+        using var dir = new TempDirectory();
+        string path = WritePotreeOctrees(dir, "", ("data", 1));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => PotreeDocument.Open(path)));
     }
 }
