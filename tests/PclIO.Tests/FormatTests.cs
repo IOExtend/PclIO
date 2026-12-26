@@ -3924,6 +3924,83 @@ public sealed class FormatTests
         Assert.Contains("line 3", Assert.Single(doc.Warnings));
     }
 
+    [Theory]
+    [InlineData("1\n1 2 3\n1\n4 5 6\n", 2)]
+    [InlineData("0\n2\n1 2 3\n4 5 6\n", 2)]
+    [InlineData("1 2 3\n4 5 6\n", 1)]
+    public void PclFile_Opens_Pts_Whose_First_Sections_Are_Short(string text, int scans)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("short_sections.pts", text);
+
+        Assert.Equal(PclFileKind.Pts, PclFile.DetectKind(path));
+        using var doc = PclFile.Open(path);
+        Assert.Equal(scans, doc.Scans.Count);
+        Assert.Equal(2, doc.ReadAllPoints().Count());
+    }
+
+    [Theory]
+    [InlineData("9223372036854775807")]
+    [InlineData("9223372036854775808")]
+    [InlineData("-9223372036854775809")]
+    public void Pts_Rejects_A_Later_Count_Near_The_Integer_Limit(string count)
+    {
+        using var dir = new TempDirectory();
+        Assert.Throws<InvalidDataException>(() =>
+            PtsDocument.Open(dir.WriteText("huge.pts", $"2\n1 2 3\n4 5 6\n{count}\n7 8 9\n")));
+    }
+
+    [Fact]
+    public void Pts_Rejects_A_Section_Whose_Count_Runs_Into_The_Next_Section()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("overstated.pts", "5\n1 2 3\n2 3 4\n2\n4 5 6\n5 6 7\n");
+
+        Assert.Throws<InvalidDataException>(() => PtsDocument.Open(path));
+        // the detector already sees the lone count inside the first section, so the generic open does not get as far
+        var error = Assert.ThrowsAny<Exception>(() => PclFile.Open(path, new PclReadOptions { SubsampleStep = 4 }).ReadAllPoints().ToList());
+        Assert.True(error is InvalidDataException or NotSupportedException, error.GetType().Name);
+    }
+
+    [Fact]
+    public void Pts_Limits_The_Number_Of_Sections()
+    {
+        using var dir = new TempDirectory();
+        string limit = string.Concat(Enumerable.Repeat("0\n", PtsDocument.MaxSections));
+
+        using (var doc = PtsDocument.Open(dir.WriteText("at_limit.pts", limit)))
+            Assert.Equal(PtsDocument.MaxSections, doc.Scans.Count);
+        Assert.Throws<NotSupportedException>(() => PtsDocument.Open(dir.WriteText("over_limit.pts", limit + "0\n")));
+    }
+
+    [Fact]
+    public void Pts_Gives_An_Empty_Section_No_Channels_Of_Its_Neighbour()
+    {
+        using var dir = new TempDirectory();
+        using var doc = PtsDocument.Open(dir.WriteText("empty_after_colour.pts", "1\n1 2 3 10 1 2 3\n0\n"));
+
+        Assert.True(doc.Scans[0].HasColors);
+        Assert.False(doc.Scans[1].HasColors);
+        Assert.False(doc.Scans[1].HasIntensities);
+        Assert.False(doc.Scans[1].HasNormals);
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void Pts_Reads_A_Later_Section_From_Its_Offset(string newline)
+    {
+        using var dir = new TempDirectory();
+        string text = "\uFEFF" + string.Join(newline, "2", "1 2 3", "4 5 6", "", "1", "7 8 9", "2", "1 1 1", "2 2 x") + newline;
+        using var doc = PtsDocument.Open(dir.WriteText("offsets.pts", text));
+
+        Assert.Equal(3, doc.Scans.Count);
+        AssertNear(new PclVector3(7, 8, 9), Assert.Single(doc.Scans[1].ReadPoints(NoTransform)).Position);
+        var error = Assert.Throws<InvalidDataException>(() => doc.Scans[2].ReadPoints(NoTransform).ToList());
+        Assert.Contains("line 9", error.Message);
+    }
+
     [Fact]
     public void Pts_Rejects_A_Later_Section_With_A_Negative_Count()
     {

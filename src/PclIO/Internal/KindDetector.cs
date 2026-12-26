@@ -513,18 +513,20 @@ internal static class KindDetector
             ReadOnlySpan<byte> headSpan = buffer.AsSpan(0, got);
             if (headSpan.Contains((byte)0)) return false;
 
-            int pos = 0;
-            string? firstLine = null;
-            string? secondLine = null;
-            string? thirdLine = null;
+            // The probe reached the end of the stream, so a last line without a newline is complete
+            bool atEnd = got < toRead || (stream.CanSeek && origin + got >= length);
 
-            while (pos < got)
+            var lines = new List<string>(16);
+            int pos = 0;
+            while (pos < got && lines.Count < 16)
             {
                 int end = Array.IndexOf(buffer, (byte)'\n', pos, got - pos);
+                int next = end + 1;
                 if (end < 0)
                 {
-                    if (firstLine == null) return false;
-                    break;
+                    if (!atEnd) break;
+                    end = got;
+                    next = got;
                 }
 
                 int lineLen = end - pos;
@@ -535,28 +537,43 @@ internal static class KindDetector
                 if (lineLen > 0)
                 {
                     string line = System.Text.Encoding.ASCII.GetString(buffer, pos, lineLen).Trim();
-                    if (line.Length > 0)
+                    if (line.Length > 0) lines.Add(line);
+                }
+
+                pos = next;
+            }
+
+            if (lines.Count == 0) return false;
+            string firstLine = lines[0];
+            string? secondLine = lines.Count > 1 ? lines[1] : null;
+
+            // A count line starts one or more sections, each a count and that many point rows, as the reader takes
+            // them; the lines that fit in the probe are checked against those boundaries.
+            if (IsPtsCountLine(firstLine, out long firstCount))
+            {
+                // A count with nothing after it is a valid empty PTS only when it is zero
+                if (lines.Count == 1) return firstCount == 0;
+
+                int i = 0;
+                while (i < lines.Count)
+                {
+                    if (!IsPtsCountLine(lines[i], out long sectionCount))
                     {
-                        if (firstLine == null) firstLine = line;
-                        else if (secondLine == null) secondLine = line;
-                        else { thirdLine = line; break; }
+                        // Rows after the declared points, which the reader reports and skips
+                        return IsNumericPtsLine(lines[i], out _);
+                    }
+
+                    i++;
+                    int sectionColumns = -1;
+                    for (long seen = 0; seen < sectionCount && i < lines.Count; seen++, i++)
+                    {
+                        // A count inside a section that is not finished, or a row that is not a point, is no PTS
+                        if (!IsNumericPtsLine(lines[i], out int cols)) return false;
+                        if (sectionColumns >= 0 && cols != sectionColumns) return false;
+                        sectionColumns = cols;
                     }
                 }
 
-                pos = end + 1;
-            }
-
-            if (firstLine == null) return false;
-
-            // Check if firstLine is a single integer count
-            if (long.TryParse(firstLine, NumberStyles.None, CultureInfo.InvariantCulture, out long count) && count >= 0)
-            {
-                // Count header found. If count is 0 and no more lines, it is a valid empty PTS
-                if (secondLine == null) return count == 0;
-
-                // secondLine must have numeric tokens (3, 4, 6, 7, 8, 9, 10)
-                if (!IsNumericPtsLine(secondLine, out int cols)) return false;
-                if (thirdLine != null && (!IsNumericPtsLine(thirdLine, out int cols3) || cols3 != cols)) return false;
                 return true;
             }
 
@@ -575,6 +592,9 @@ internal static class KindDetector
             stream.Position = origin;
         }
     }
+
+    private static bool IsPtsCountLine(string line, out long count) =>
+        long.TryParse(line, NumberStyles.None, CultureInfo.InvariantCulture, out count);
 
     private static bool IsNumericPtsLine(string line, out int tokenCount)
     {

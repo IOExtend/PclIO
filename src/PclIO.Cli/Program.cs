@@ -385,6 +385,13 @@ public static class Program
         return ExitOk;
     }
 
+    // A command that outputs points says what the reader left out, so that no caller has to run info to learn it
+    private static void WriteInputWarnings(PclDocument doc, TextWriter stderr)
+    {
+        foreach (var w in doc.Warnings)
+            stderr.WriteLine($"warning: {Printable(w.ReplaceLineEndings(" "))}");
+    }
+
     private static int RunPoints(string[] args, TextWriter stdout, TextWriter stderr)
     {
         var parsed = Parse("points", args, ["--scan", "--limit", "--sample", "--seed", "--step", "--format", "--bounds", "--class"],
@@ -407,6 +414,7 @@ public static class Program
         string input = ResolveInput(parsed.Positionals[0]);
 
         using var doc = PclFile.Open(input, options);
+        WriteInputWarnings(doc, stderr);
 
         // The exporters take a document, so a single scan is presented as a one-scan view of it.
         PclDocument source = doc;
@@ -551,6 +559,7 @@ public static class Program
             throw Usage("output path is the same as the input path");
 
         using var doc = PclFile.Open(input, options);
+        WriteInputWarnings(doc, stderr);
 
         long count;
         long skipped = 0;

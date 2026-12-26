@@ -21,7 +21,7 @@ The placement column describes positions returned with `ApplyTransform = true` (
 | `Las` | .las | Yes | Optional | Yes | — | Yes | Header scale + offset | Versions 1.0–1.5, point formats 0–10 (6–10 in 1.5). LAS 1.5 uses WKT for the coordinate system and exposes header GPS time fields. WKT can be read from extended records in 1.4 and 1.5. Per-point GPS time, returns, NIR, waveforms and extra bytes are not decoded. |
 | `Pcd` | .pcd | Yes | Optional | Optional | Optional | — | VIEWPOINT metadata only | PCD 0.7 ASCII, binary and binary compressed (LZF); packed rgba retains alpha. Only supported field shapes converted. |
 | `Ply` | .ply | Yes | Optional | Optional | Optional | — | No scan pose | ASCII and binary in both byte orders; faces and other elements ignored; colour must be 8-bit. |
-| `Pts` | .pts | Yes | Optional | Optional | Optional | — | No scan pose | ASCII layouts with 3, 4, 6, 7, 8, 9 or 10 columns; optional count; one scan per counted section. |
+| `Pts` | .pts | Yes | Optional | Optional | Optional | — | No scan pose | ASCII layouts with 3, 4, 6, 7, 8, 9 or 10 columns; optional count; one scan per counted section, at most 10,000 sections. |
 | `Ptx` | .ptx | Yes | Optional | Optional | — | — | Stored 4x4 matrix | Gridded ASCII; empty cells and non-finite coordinates skipped. |
 | `Xyz` | .xyz, .asc, .txt, .csv | Yes | Optional | Optional | Optional | — | Configured text coordinate scale | Recognized headings, explicit columns or column-count heuristics; no arbitrary field mapping. |
 | `Sbf` | .sbf, .sbf.data | Yes | Optional | Optional | Optional | — | Global shift and scale | Float32 positions and supported scalar fields; companion header needed. |
