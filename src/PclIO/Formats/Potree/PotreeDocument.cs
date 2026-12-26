@@ -148,7 +148,7 @@ public sealed class PotreeDocument : PclDocument
                     return OpenPotree1x(cjs);
 
                 string mjs = Path.Combine(dir, "metadata.json");
-                if (KindDetector.IsPotreeManifest(mjs))
+                if (KindDetector.IsPotreeManifest(mjs) || KindDetector.HasPotree2ManifestLayout(mjs))
                     return OpenPotree2x(mjs);
 
                 string? parent = Path.GetDirectoryName(dir);
@@ -339,19 +339,13 @@ public sealed class PotreeDocument : PclDocument
                     throw FormatError.Unsupported($"Potree 2.x point encoding '{encoding}' is not supported.");
             }
 
-            PclVector3 scale = PclVector3.One;
-            if (root.TryGetProperty("scale", out var scElem) && scElem.ValueKind == JsonValueKind.Array && scElem.GetArrayLength() == 3)
-            {
-                double[] s = scElem.EnumerateArray().Select(e => JsonValues.Number(e, "Potree metadata")).ToArray();
-                scale = new PclVector3(s[0], s[1], s[2]);
-            }
-
-            PclVector3 offset = PclVector3.Zero;
-            if (root.TryGetProperty("offset", out var offElem) && offElem.ValueKind == JsonValueKind.Array && offElem.GetArrayLength() == 3)
-            {
-                double[] o = offElem.EnumerateArray().Select(e => JsonValues.Number(e, "Potree metadata")).ToArray();
-                offset = new PclVector3(o[0], o[1], o[2]);
-            }
+            // An absent scale or offset takes its default; a present one of another shape is corrupt
+            PclVector3 scale = JsonValues.Vector3(root, "scale", "Potree metadata scale") is { } s
+                ? new PclVector3(s[0], s[1], s[2])
+                : PclVector3.One;
+            PclVector3 offset = JsonValues.Vector3(root, "offset", "Potree metadata offset") is { } o
+                ? new PclVector3(o[0], o[1], o[2])
+                : PclVector3.Zero;
 
             PclBounds bounds = PclBounds.Empty;
             if (root.TryGetProperty("boundingBox", out var bbElem) && bbElem.ValueKind == JsonValueKind.Object)

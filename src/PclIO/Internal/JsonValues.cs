@@ -32,6 +32,15 @@ internal static class JsonValues
         return value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out result);
     }
 
+    /// <summary>A present property must be an array of three finite numbers; null when the property is absent.</summary>
+    public static double[]? Vector3(JsonElement obj, string name, string source)
+    {
+        if (!obj.TryGetProperty(name, out var value)) return null;
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != 3)
+            throw Wrong(value, source, "an array of three numbers");
+        return value.EnumerateArray().Select(e => Number(e, source)).ToArray();
+    }
+
     /// <summary>The value itself, which must be a JSON object.</summary>
     public static JsonElement Object(JsonElement value, string source) =>
         value.ValueKind == JsonValueKind.Object ? value : throw Wrong(value, source, "an object");

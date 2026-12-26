@@ -65,7 +65,16 @@ internal static class EptHierarchy
 
                     foreach (var prop in doc.RootElement.EnumerateObject())
                     {
-                        string nodeKeyStr = prop.Name;
+                        string nodeKeyStr;
+                        try
+                        {
+                            nodeKeyStr = prop.Name;
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            // A key escape that is not valid UTF-16, such as a lone surrogate
+                            throw FormatError.Corrupted($"EPT hierarchy page '{pageKey}.json' has a key that is not valid text.");
+                        }
                         long count = JsonValues.Int64(prop.Value, "EPT hierarchy page");
 
                         if (!EptKey.TryParse(nodeKeyStr, out var nodeKey)) continue;

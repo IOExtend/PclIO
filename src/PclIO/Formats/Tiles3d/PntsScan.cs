@@ -406,8 +406,10 @@ public sealed class PntsScan : PclScan
                     return new BatchProperty { Name = name, IsBinary = false, JsonArray = values };
                 }
 
+                // A declared byte offset of the wrong JSON type is corrupt, not a reason to drop the channel unnoticed
                 if (propElem.ValueKind == JsonValueKind.Object &&
-                    propElem.TryGetProperty("byteOffset", out var boElem) && JsonValues.TryInt32(boElem, out int byteOffset) && byteOffset >= 0 &&
+                    propElem.TryGetProperty("byteOffset", out var boElem) && JsonValues.Int32(boElem, "PNTS batch table byteOffset") is int byteOffset &&
+                    byteOffset >= 0 &&
                     propElem.TryGetProperty("componentType", out var ctElem))
                 {
                     string? compType = JsonValues.String(ctElem, "PNTS table");
