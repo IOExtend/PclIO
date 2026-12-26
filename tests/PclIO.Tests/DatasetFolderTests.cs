@@ -236,6 +236,43 @@ public sealed class DatasetFolderTests
         AssertReadsX(path, 1, p => PotreeDocument.Open(p));
     }
 
+    [Theory]
+    [InlineData("\u00A0")]
+    [InlineData("\u2003")]
+    [InlineData("sub/\u00A0")]
+    public void Potree1x_ReadsAnOctreeFolderNamedWithASpaceOtherThanAnAsciiOne(string octreeDir)
+    {
+        // A no-break or em space is a legal folder name on every host, Windows included
+        using var dir = new TempDirectory();
+        string path = WritePotreeOctrees(dir, octreeDir, (octreeDir, 1));
+        AssertReadsX(path, 1, p => PotreeDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("\u00A0")]
+    [InlineData("\u2003")]
+    public void Tileset_ReadsAnExtensionlessTileNamedWithASpaceOtherThanAnAsciiOne(string uri)
+    {
+        using var dir = new TempDirectory();
+        dir.Write("set/" + uri, SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        AssertReadsX(dir.WriteText("set/tileset.json", Tileset(uri)), 1, p => Tiles3dDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("octree ")]
+    [InlineData("octree.")]
+    [InlineData("sub /octree")]
+    public void Potree1x_RefusesOnWindowsAnOctreeFolderNameThatWindowsWouldChange(string octreeDir)
+    {
+        // Windows drops the trailing space or dot, so the name would open the sibling folder without them
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        string sibling = octreeDir.Replace(" ", "", StringComparison.Ordinal).Replace("octree.", "octree", StringComparison.Ordinal);
+        string path = WritePotreeOctrees(dir, octreeDir, (sibling, 9));
+        foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => PotreeDocument.Open(p), p => PclFile.Open(p) })
+            Assert.IsType<InvalidDataException>(Record.Exception(() => open(path).ReadAllPoints().ToList()));
+    }
+
     [Fact]
     public void Potree1x_StillRefusesAnEmptyOctreeFolder()
     {

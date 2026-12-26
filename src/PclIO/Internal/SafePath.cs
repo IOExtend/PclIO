@@ -46,9 +46,10 @@ internal static class SafePath
         ArgumentException.ThrowIfNullOrEmpty(baseDirectory);
 
         // Off Windows a host name is spelled as it will be opened: a backslash is a character of a name, and a name of
-        // spaces is a name; on Windows, and for the legacy rules, both separators are alike and blank is empty
+        // spaces is a name; on Windows both separators are alike. The legacy rules take any blank value for empty, and the
+        // host's only an empty one, so a name of other spaces, such as a no-break space, is a name on Windows too
         bool posix = names != Names.Legacy && !OperatingSystem.IsWindows();
-        if (posix ? string.IsNullOrEmpty(untrustedRelativePath) : string.IsNullOrWhiteSpace(untrustedRelativePath))
+        if (names == Names.Legacy ? string.IsNullOrWhiteSpace(untrustedRelativePath) : string.IsNullOrEmpty(untrustedRelativePath))
             throw FormatError.Corrupted("referenced path is empty.");
 
         if (untrustedRelativePath.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
@@ -72,6 +73,17 @@ internal static class SafePath
 
         if (relative[0] == Path.DirectorySeparatorChar || Path.IsPathRooted(relative))
             throw FormatError.Corrupted("referenced path must be relative.");
+
+        // Windows drops the spaces and dots that end a name, so such a name would open another entry, or none; it is
+        // refused rather than read from the entry it would become
+        if (names != Names.Legacy && OperatingSystem.IsWindows())
+        {
+            foreach (string part in relative.Split(Path.DirectorySeparatorChar))
+            {
+                if (part.Length > 0 && part is not ("." or "..") && (part[^1] == ' ' || part[^1] == '.'))
+                    throw FormatError.Corrupted("referenced path has a name that ends in a space or a dot, which Windows does not keep.");
+            }
+        }
 
         string baseFull;
         string full;
