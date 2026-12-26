@@ -747,7 +747,9 @@ internal static class KindDetector
                 int next;
                 if (end < 0)
                 {
-                    if (!atEnd) break;
+                    // A last line without a line break counts only within the line limit; a longer one is left
+                    // to the reader, as before, and does not veto what the earlier lines show
+                    if (!atEnd || got - pos > 4096) break;
                     end = got;
                     next = got;
                 }

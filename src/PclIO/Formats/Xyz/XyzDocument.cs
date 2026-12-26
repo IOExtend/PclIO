@@ -34,6 +34,9 @@ public sealed class XyzDocument : PclDocument
     /// <summary>True when the file began with a column header line.</summary>
     public bool HasHeader => _header.HasHeader;
 
+    /// <summary>True when there is evidence the file is delimited text: a point, or a header that names X, Y and Z.</summary>
+    internal bool HasXyzEvidence => _header.PointCount > 0 || _header.HeaderNamesColumns;
+
     /// <summary>Description of the resolved column layout (e.g. "x,y,z" or "x,y,z,nx,ny,nz").</summary>
     public string ColumnLayout => _header.Layout.Description;
 
@@ -113,7 +116,7 @@ public sealed class XyzDocument : PclDocument
                 trimmed.StartsWith("//", StringComparison.Ordinal))
             {
                 // Check if this comment line is an explicit header, e.g. "# x,y,z" or "// x y z"
-                string stripped = StripCommentPrefix(trimmed, commentPrefix);
+                string stripped = StripCommentPrefix(trimmed, commentPrefix, options?.TextDelimiter);
                 if (stripped.Length > 0 && options?.TextColumns == null)
                 {
                     char candDelim = options?.TextDelimiter ?? DetectDelimiter(stripped);
@@ -232,6 +235,15 @@ public sealed class XyzDocument : PclDocument
         if (pointCount == 0 && !hasHeader)
             throw FormatError.Truncated("No point data found in delimited text file.");
 
+        // Whether the header names the X, Y and Z columns, and is not just a first line that is not data
+        bool headerNamesColumns = false;
+        if (hasHeader && firstCandidateLine is not null)
+        {
+            int headerTokens = SplitTokens(firstCandidateLine.AsSpan(), delimiter, ranges);
+            headerNamesColumns = firstCandidateIsCommentHeader ||
+                                 IsHeaderTokens(firstCandidateLine.AsSpan(), ranges, headerTokens, out _, out _, out _);
+        }
+
         return new XyzHeader(
             Layout: layout,
             Delimiter: delimiter,
@@ -239,7 +251,8 @@ public sealed class XyzDocument : PclDocument
             HeaderIsComment: firstCandidateIsCommentHeader,
             PointCount: pointCount,
             CoordinateScale: coordinateScale,
-            CommentPrefix: commentPrefix);
+            CommentPrefix: commentPrefix,
+            HeaderNamesColumns: headerNamesColumns);
     }
 
     private static void ValidatePointLine(ReadOnlySpan<char> span, char delimiter, XyzColumnLayout layout, long lineIndex, Span<Range> ranges)
@@ -277,7 +290,14 @@ public sealed class XyzDocument : PclDocument
             if (!double.TryParse(span[ranges[index]], NumberStyles.Float, CultureInfo.InvariantCulture, out _)) return false;
             anyCoordinate = true;
         }
-        return anyCoordinate;
+        if (anyCoordinate) return true;
+
+        // No coordinate field is there at all: a line of numbers only is still a broken data line, not a heading
+        for (int i = 0; i < count; i++)
+        {
+            if (!double.TryParse(span[ranges[i]], NumberStyles.Float, CultureInfo.InvariantCulture, out _)) return false;
+        }
+        return true;
     }
 
     // The last column the reader reads: alpha goes with a full colour and the normal only as a whole
@@ -461,16 +481,19 @@ public sealed class XyzDocument : PclDocument
     }
 
     // Text of a comment line after its marker. The built-in markers keep their trimming ('#', '/' and spaces, so
-    // "///z y x" is "z y x"); a custom TextCommentPrefix is removed first, repeated, so "% x y z" is "x y z".
-    internal static string StripCommentPrefix(string line, string commentPrefix)
+    // "///z y x" is "z y x"); a custom TextCommentPrefix is removed first, repeated, so "% x y z" is "x y z". An
+    // explicit delimiter is never trimmed, so "%\tz\ty\tx" with a tab delimiter keeps its empty first field.
+    internal static string StripCommentPrefix(string line, string commentPrefix, char? delimiter = null)
     {
+        ReadOnlySpan<char> blanks = delimiter switch { ' ' => "\t", '\t' => " ", _ => " \t" };
+        ReadOnlySpan<char> builtIn = delimiter switch { '#' => "/ ", '/' => "# ", ' ' => "#/", _ => "#/ " };
         ReadOnlySpan<char> rest = line.AsSpan();
         if (commentPrefix.Length > 0 && commentPrefix != "#")
         {
             while (rest.StartsWith(commentPrefix, StringComparison.Ordinal))
-                rest = rest[commentPrefix.Length..].TrimStart([' ', '\t']);
+                rest = rest[commentPrefix.Length..].TrimStart(blanks);
         }
-        return rest.TrimStart(['#', '/', ' ']).ToString();
+        return rest.TrimStart(builtIn).ToString();
     }
 
     internal static int SplitTokens(ReadOnlySpan<char> line, char delimiter, Span<Range> ranges)
@@ -571,7 +594,8 @@ public sealed class XyzDocument : PclDocument
         bool HeaderIsComment,
         long PointCount,
         double CoordinateScale,
-        string CommentPrefix);
+        string CommentPrefix,
+        bool HeaderNamesColumns);
 }
 
 /// <summary>Represents a point scan inside a delimited text point cloud file.</summary>

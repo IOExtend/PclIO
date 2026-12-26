@@ -55,11 +55,16 @@ public static class PclFile
         PclFileKind kind = DetectKind(path);
 
         // Options for delimited text say how the reader should take a file that detection alone cannot place, such
-        // as a header after a custom comment prefix or delimiter; the reader then decides whether it is one.
+        // as a header after a custom comment prefix or delimiter. It opens only if the reader finds a point or a
+        // header that names X, Y and Z; the options alone are no evidence.
         if (kind == PclFileKind.Unknown && File.Exists(path) &&
             (options.TextColumns is not null || options.TextCommentPrefix is not null || options.TextDelimiter is not null))
         {
-            kind = PclFileKind.Xyz;
+            // A reader error stands: the caller asked for delimited text and learns what is wrong with it
+            var text = XyzDocument.Open(path, options);
+            if (text.HasXyzEvidence) return text;
+            text.Dispose();
+            throw new NotSupportedException($"Unsupported or unrecognized point cloud file: '{path}'");
         }
 
         return kind switch

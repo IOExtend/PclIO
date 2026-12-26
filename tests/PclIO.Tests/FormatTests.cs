@@ -4804,6 +4804,57 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void PclFile_Does_Not_Take_Text_Options_As_Evidence_Of_Delimited_Text()
+    {
+        using var dir = new TempDirectory();
+        var options = new PclReadOptions { TextColumns = "x,y,z" };
+
+        Assert.Throws<NotSupportedException>(() => PclFile.Open(dir.Write("prose.dat", System.Text.Encoding.UTF8.GetBytes("not a point cloud\n")), options));
+        Assert.ThrowsAny<Exception>(() => PclFile.Open(dir.Write("binary.dat", [0x10, 0x00, 0x20, 0x00, 0x0A, 0x41, 0x00, 0x42]), options));
+
+        // a heading that names the columns is evidence, even with no points
+        using var heading = PclFile.Open(dir.Write("heading.dat", System.Text.Encoding.UTF8.GetBytes("x y z\n")), options);
+        Assert.Empty(heading.ReadAllPoints());
+    }
+
+    [Fact]
+    public void PclFile_Opens_Delimited_Text_Whose_Last_Line_Is_Long_And_Unterminated()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("long_tail.csv", System.Text.Encoding.UTF8.GetBytes("x,y,z,label\n1,2,3,label\n4,5,6," + new string('a', 4100)));
+
+        using var doc = PclFile.Open(path);
+        Assert.Equal(2, doc.ReadAllPoints().Count());
+    }
+
+    [Fact]
+    public void Xyz_Keeps_An_Empty_First_Field_After_A_Custom_Prefix_With_A_Tab_Delimiter()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("tabs.xyz", System.Text.Encoding.UTF8.GetBytes("%\tz\ty\tx\nlabel\t3\t2\t1\nlabel\t6\t5\t4\n"));
+        var options = new PclReadOptions { TextCommentPrefix = "%", TextDelimiter = '\t' };
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path, options), PclFile.Open(path, options) })
+        {
+            using (doc)
+            {
+                Assert.Equal([new PclVector3(1, 2, 3), new PclVector3(4, 5, 6)], doc.ReadAllPoints().Select(p => p.Position));
+            }
+        }
+    }
+
+    [Fact]
+    public void Xyz_Rejects_A_Short_First_Line_Of_Numbers_Without_A_Coordinate_Field()
+    {
+        using var dir = new TempDirectory();
+        var options = new PclReadOptions { TextColumns = "ignored,x,y,z", TextDelimiter = ',' };
+
+        Assert.Throws<InvalidDataException>(() => PclFile.Open(dir.Write("short_number.csv", System.Text.Encoding.UTF8.GetBytes("42\n43,4,5,6\n")), options));
+        using var control = PclFile.Open(dir.Write("short_heading.csv", System.Text.Encoding.UTF8.GetBytes("id\n43,4,5,6\n")), options);
+        AssertNear(new PclVector3(4, 5, 6), Assert.Single(control.ReadAllPoints()).Position);
+    }
+
+    [Fact]
     public void PclFile_Ignores_A_Comment_Header_When_TextColumns_Is_Given()
     {
         using var dir = new TempDirectory();
