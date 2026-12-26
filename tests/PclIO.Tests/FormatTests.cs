@@ -7179,6 +7179,46 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void Glb_Refuses_A_Sparse_Accessor_Instead_Of_Reading_Only_Its_Dense_Values()
+    {
+        using var dir = new TempDirectory();
+        // The replacement baked into the dense view is read
+        byte[] dense = SyntheticFixtures.CreateSyntheticGlbPoints([new(1, 2, 3), new(40, 50, 60)]);
+        Assert.Equal([1.0, 40.0], Tiles3dDocument.Open(dir.Write("dense.glb", dense)).ReadAllPoints().Select(p => Math.Round(p.X, 4)));
+
+        // The same replacement as a sparse substitution of vertex 1 is refused, not dropped
+        byte[] sparse = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+            json["accessors"]![0]!["sparse"] = System.Text.Json.Nodes.JsonNode.Parse(
+                "{\"count\":1,\"indices\":{\"bufferView\":0,\"componentType\":5125},\"values\":{\"bufferView\":0}}"));
+        AssertGlbFails<NotSupportedException>(dir, sparse);
+    }
+
+    [Theory]
+    [InlineData("array")]
+    [InlineData("object")]
+    [InlineData("none")]
+    public void Glb_Rejects_A_Node_Table_That_Is_Not_An_Array(string shape)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var node = System.Text.Json.Nodes.JsonNode.Parse("{\"mesh\":0,\"translation\":[10,0,0]}");
+            if (shape == "array") json["nodes"] = new System.Text.Json.Nodes.JsonArray(node);
+            else if (shape == "object") json["nodes"] = node;
+            else json.AsObject().Remove("nodes");
+        });
+
+        if (shape == "object")
+        {
+            AssertGlbFails<InvalidDataException>(dir, glb);
+            return;
+        }
+
+        double[] expected = shape == "array" ? [11.0, 14.0] : [1.0, 4.0];
+        Assert.Equal(expected, Tiles3dDocument.Open(dir.Write("nodes.glb", glb)).ReadAllPoints().Select(p => Math.Round(p.X, 4)));
+    }
+
+    [Fact]
     public void Tileset_Reads_Point_Tiles_Beside_A_Triangle_Tile_With_An_External_Buffer()
     {
         using var dir = new TempDirectory();

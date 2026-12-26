@@ -201,8 +201,10 @@ public sealed class GlbScan : PclScan
 
             // Build node transform mapping: meshIndex -> PclTransform
             var meshTransforms = new Dictionary<int, PclTransform>();
-            if (root.TryGetProperty("nodes", out var nodesElem) && nodesElem.ValueKind == JsonValueKind.Array)
+            if (root.TryGetProperty("nodes", out var nodesElem))
             {
+                if (nodesElem.ValueKind != JsonValueKind.Array)
+                    throw FormatError.Corrupted("glTF 'nodes' must be an array.");
                 foreach (var node in nodesElem.EnumerateArray())
                 {
                     if (TryIndex(RequireObject(node, "glTF node"), "mesh", meshesElem.GetArrayLength(), "node mesh", out int mIdx))
@@ -329,6 +331,9 @@ public sealed class GlbScan : PclScan
     private static AccessorDesc ParseAccessor(JsonElement accessorEntry, JsonElement[] bufferViews, int bufferCount, int binBufferLength)
     {
         var accessorElem = RequireObject(accessorEntry, "glTF accessor");
+        // Sparse values replace elements of the dense view; reading only the dense view would return wrong points
+        if (accessorElem.TryGetProperty("sparse", out _))
+            throw FormatError.Unsupported("glTF sparse accessors are not supported.");
         if (!TryIndex(accessorElem, "bufferView", bufferViews.Length, "accessor bufferView", out int bvIdx))
             throw FormatError.Corrupted("Accessor bufferView index out of range.");
 
