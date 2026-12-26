@@ -445,7 +445,8 @@ public sealed class GlbScan : PclScan
         if (!buffer.TryGetProperty("byteLength", out _))
             throw FormatError.Corrupted("glTF buffer has no byteLength.");
         int length = JsonInt(buffer, "byteLength", 0);
-        if (length < 0 || length > binChunkLen)
+        // The chunk pads the buffer to a multiple of four bytes, so it holds at most three bytes more
+        if (length < 0 || length > binChunkLen || binChunkLen - length > 3)
             throw FormatError.Corrupted($"glTF buffer 0 declares {length} bytes, but the binary chunk holds {binChunkLen}.");
         return length;
     }

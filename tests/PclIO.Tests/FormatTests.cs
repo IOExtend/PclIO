@@ -6863,25 +6863,100 @@ public sealed class FormatTests
 
     private static readonly PntsSamplePoint[] TwoGlbPoints = [new(1, 2, 3), new(4, 5, 6)];
 
+    // A GLB with its BIN chunk replaced by these bytes, padded with zeros to four bytes, after its JSON is edited
+    private static byte[] GlbWithBin(byte[] glb, byte[] bin, Action<System.Text.Json.Nodes.JsonNode> edit)
+    {
+        byte[] edited = EditGlbJson(glb, edit);
+        int jsonEnd = 20 + (int)BinaryPrimitives.ReadUInt32LittleEndian(edited.AsSpan(12));
+        int padded = (bin.Length + 3) & ~3;
+        var result = new byte[jsonEnd + 8 + padded];
+        edited.AsSpan(0, jsonEnd).CopyTo(result);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(8), (uint)result.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(jsonEnd), (uint)padded);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(jsonEnd + 4), 0x004E4942);
+        bin.CopyTo(result, jsonEnd + 8);
+        return result;
+    }
+
+    // Two FLOAT VEC3 positions, (1, 2, 3) and (4, 5, 6), the second at the stride, in a view that holds exactly both
+    private static byte[] GlbWithStride(int stride)
+    {
+        var bin = new byte[stride + 12];
+        float[] values = [1, 2, 3, 4, 5, 6];
+        for (int i = 0; i < 6; i++)
+            BinaryPrimitives.WriteSingleLittleEndian(bin.AsSpan((i < 3 ? 0 : stride) + 4 * (i % 3)), values[i]);
+        return GlbWithBin(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), bin, json =>
+        {
+            json["bufferViews"]![0]!["byteStride"] = stride;
+            json["bufferViews"]![0]!["byteLength"] = bin.Length;
+            json["buffers"]![0]!["byteLength"] = bin.Length;
+        });
+    }
+
     [Theory]
     [InlineData(4, false)]
     [InlineData(8, false)]
     [InlineData(14, false)]
     [InlineData(256, false)]
     [InlineData(12, true)]
+    [InlineData(16, true)]
+    [InlineData(252, true)]
     public void Glb_Reads_Only_A_Vertex_Stride_That_Holds_A_Whole_Element(int stride, bool reads)
     {
+        // Each view holds both vertices at the stride, so only the stride itself can be wrong
         using var dir = new TempDirectory();
-        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json => json["bufferViews"]![0]!["byteStride"] = stride);
+        byte[] glb = GlbWithStride(stride);
         if (!reads)
         {
             AssertGlbFails<InvalidDataException>(dir, glb);
             return;
         }
 
-        var points = Tiles3dDocument.Open(dir.Write("stride.glb", glb)).ReadAllPoints().ToList();
-        Assert.Equal(4.0, points[1].X, 4);
-        Assert.Equal(6.0, points[1].Z, 4);
+        foreach (PclDocument doc in new PclDocument[] { Tiles3dDocument.Open(dir.Write("stride.glb", glb)), PclFile.Open(dir.Write("stride_generic.glb", glb)) })
+        {
+            var points = doc.ReadAllPoints().ToList();
+            Assert.Equal([1.0, 2.0, 3.0], [points[0].X, points[0].Y, points[0].Z]);
+            Assert.Equal([4.0, 5.0, 6.0], [points[1].X, points[1].Y, points[1].Z]);
+        }
+    }
+
+    [Theory]
+    [InlineData(24, false)]
+    [InlineData(25, true)]
+    public void Glb_Allows_At_Most_Three_Bytes_Of_Padding_After_The_Buffer(int bufferLength, bool reads)
+    {
+        // A 28-byte BIN chunk with the two 12-byte positions first
+        using var dir = new TempDirectory();
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints);
+        int jsonEnd = 20 + (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12));
+        byte[] bin = [.. glb.AsSpan(jsonEnd + 8, 24), 0, 0, 0, 0];
+        byte[] edited = GlbWithBin(glb, bin, json => json["buffers"]![0]!["byteLength"] = bufferLength);
+        if (reads) Assert.Equal(2, PclFile.Open(dir.Write("padded.glb", edited)).ReadAllPoints().Count());
+        else AssertGlbFails<InvalidDataException>(dir, edited);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Glb_Detects_A_Sole_Point_Primitive_Whatever_Side_Of_Its_Mode_A_Name_That_Is_Not_Valid_Text_Is(bool nameFirst)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var prim = json["meshes"]![0]!["primitives"]![0]!.AsObject();
+            var mode = prim["mode"]!.DeepClone();
+            prim.Remove("mode");
+            if (nameFirst) { prim["NAME"] = 1; prim["mode"] = mode; }
+            else { prim["mode"] = mode; prim["NAME"] = 1; }
+        });
+        string text = System.Text.Encoding.UTF8.GetString(glb, 20, (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12)));
+        foreach (bool damaged in new[] { true, false })
+        {
+            byte[] edited = ReplaceGlbJsonText(glb, text.Replace("\"NAME\"", damaged ? "\"\\udc00aaaa\"" : "\"\\u0041aaaa\"", StringComparison.Ordinal));
+            Assert.Equal(PclFileKind.Tiles3d, PclFile.DetectKind(dir.Write("kind.glb", edited)));
+            if (damaged) AssertGlbFails<InvalidDataException>(dir, edited);
+            else Assert.Equal(2, PclFile.Open(dir.Write("valid.glb", edited)).ReadAllPoints().Count());
+        }
     }
 
     [Fact]

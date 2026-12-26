@@ -1150,6 +1150,22 @@ internal static class KindDetector
                 }
                 catch (InvalidOperationException)
                 {
+                    // Another name of the object could not be decoded: look at each name on its own, passing over those
+                    foreach (var property in element.EnumerateObject())
+                    {
+                        try
+                        {
+                            if (!property.NameEquals(name)) continue;
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            continue;
+                        }
+
+                        value = property.Value;
+                        return true;
+                    }
+
                     return false;
                 }
             }
