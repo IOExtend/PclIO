@@ -6257,12 +6257,60 @@ public sealed class FormatTests
         AssertGlbFails<InvalidDataException>(dir, Append(unknownHeader[..4]));
         AssertGlbFails<InvalidDataException>(dir, Append(unknownHeader));
 
+        // A second JSON chunk, or a BIN chunk after the second slot, is no unknown chunk to skip
+        AssertGlbFails<InvalidDataException>(dir, Append([.. BitConverter.GetBytes(4), .. "JSON"u8.ToArray(), .. "{}  "u8.ToArray()]));
+        AssertGlbFails<InvalidDataException>(dir, Append([.. BitConverter.GetBytes(8), .. "BIN\0"u8.ToArray(), .. new byte[8]]));
+
         // Chunks whose lengths add up to a multiple of four still put the second header off its four-byte boundary
         AssertGlbFails<InvalidDataException>(dir, Append([.. BitConverter.GetBytes(1), .. "XTRA"u8.ToArray(), 0, .. BitConverter.GetBytes(3), .. "XTRB"u8.ToArray(), 0, 0, 0]));
 
         // A complete chunk of another type is skipped
         var points = Tiles3dDocument.Open(dir.Write("extra.glb", Append([.. unknownHeader, .. new byte[8]]))).ReadAllPoints().ToList();
         Assert.Equal(2, points.Count);
+    }
+
+    [Theory]
+    [InlineData("0.0", "2.4e1", "0.0")]
+    [InlineData("0e0", "24.0", "0e1")]
+    [InlineData("0", "0.24e2", "-0.0")]
+    public void Glb_Reads_Integers_Spelled_With_A_Fraction_Part_Or_An_Exponent(string buffer, string byteLength, string mode)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            json["bufferViews"]![0]!["buffer"] = System.Text.Json.Nodes.JsonNode.Parse(buffer);
+            json["buffers"]![0]!["byteLength"] = System.Text.Json.Nodes.JsonNode.Parse(byteLength);
+            json["meshes"]![0]!["primitives"]![0]!["mode"] = System.Text.Json.Nodes.JsonNode.Parse(mode);
+        });
+
+        foreach (PclDocument doc in new PclDocument[] { Tiles3dDocument.Open(dir.Write("spelled.glb", glb)), PclFile.Open(dir.Write("spelled_generic.glb", glb)) })
+        {
+            using (doc)
+            {
+                Assert.Equal([1.0, 4.0], doc.ReadAllPoints().Select(p => Math.Round(p.X, 4)));
+            }
+        }
+
+        // A true fraction is still no index
+        AssertGlbFails<InvalidDataException>(dir, EditGlbJson(glb, json => json["bufferViews"]![0]!["buffer"] = 0.5));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    public void Glb_Rejects_A_Position_Accessor_Without_A_Count_Of_At_Least_One(int? count)
+    {
+        using var dir = new TempDirectory();
+        byte[] valid = SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints);
+        Assert.Equal(2, Tiles3dDocument.Open(dir.Write("control.glb", valid)).ReadAllPoints().Count());
+        byte[] glb = EditGlbJson(valid, json =>
+        {
+            var accessor = json["accessors"]![0]!.AsObject();
+            if (count is null) accessor.Remove("count");
+            else accessor["count"] = count;
+        });
+
+        AssertGlbFails<InvalidDataException>(dir, glb);
     }
 
     [Theory]

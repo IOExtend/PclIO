@@ -151,6 +151,9 @@ public sealed class GlbScan : PclScan
             // Every chunk is padded to four bytes, so the next chunk header starts on a four-byte boundary
             if (chunkLen % 4 != 0)
                 throw FormatError.Corrupted($"glTF chunk length {chunkLen} is not a multiple of four.");
+            // A GLB holds one JSON chunk, first, and at most one BIN chunk, right after it
+            if (chunkType == 0x4E4F534A || (!second && chunkType == 0x004E4942))
+                throw FormatError.Corrupted("glTF has a JSON or BIN chunk out of its place.");
             if (second && chunkType == 0x004E4942) // "BIN\0"
             {
                 binChunkOffset = (int)payloadAt;
@@ -336,7 +339,11 @@ public sealed class GlbScan : PclScan
 
         int accOffset = JsonInt(accessorElem, "byteOffset", 0);
         int compType = JsonInt(accessorElem, "componentType", 0);
+        if (!accessorElem.TryGetProperty("count", out _))
+            throw FormatError.Corrupted("glTF accessor has no count.");
         int count = JsonInt(accessorElem, "count", 0);
+        if (count < 1)
+            throw FormatError.Corrupted("glTF accessor count must be at least 1.");
         string type = JsonString(accessorElem, "type") ?? "SCALAR";
         bool normalized = JsonBool(accessorElem, "normalized");
         if (bvOffset < 0 || bvStride < 0 || accOffset < 0 || count < 0)
@@ -394,11 +401,28 @@ public sealed class GlbScan : PclScan
             throw FormatError.Corrupted($"glTF {name} accessor has {attribute.Count} elements for {position.Count} positions.");
     }
 
+    /// <summary>A JSON number that is a whole value in the range of int, however it is spelled (2, 2.0, 2e0, 0.2e1);
+    /// false for a fraction, a value out of range or another JSON type.</summary>
+    internal static bool TryGetIntegral(JsonElement value, out int result)
+    {
+        result = 0;
+        if (value.ValueKind != JsonValueKind.Number) return false;
+        if (value.TryGetInt32(out result)) return true;
+        if (!value.TryGetDecimal(out decimal number) || number != decimal.Truncate(number) ||
+            number < int.MinValue || number > int.MaxValue)
+        {
+            return false;
+        }
+
+        result = (int)number;
+        return true;
+    }
+
     // glTF values of the wrong JSON type are corrupt data, not a reason for InvalidOperationException
     private static int JsonInt(JsonElement obj, string name, int fallback)
     {
         if (!obj.TryGetProperty(name, out var value)) return fallback;
-        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int result))
+        if (!TryGetIntegral(value, out int result))
             throw FormatError.Corrupted($"glTF '{name}' must be a 32-bit integer.");
         return result;
     }
@@ -449,7 +473,7 @@ public sealed class GlbScan : PclScan
     {
         index = -1;
         if (!obj.TryGetProperty(name, out var value)) return false;
-        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out index) || index < 0 || index >= count)
+        if (!TryGetIntegral(value, out index) || index < 0 || index >= count)
             throw FormatError.Corrupted($"glTF {what} index must be an integer from 0 to {count - 1}.");
         return true;
     }

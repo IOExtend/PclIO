@@ -1041,7 +1041,7 @@ internal static class KindDetector
                     {
                         if (prim.ValueKind == JsonValueKind.Object &&
                             prim.TryGetProperty("mode", out var modeElem) &&
-                            modeElem.ValueKind == JsonValueKind.Number && modeElem.TryGetInt32(out int mode) && mode == 0 &&
+                            PclIO.Formats.Tiles3d.GlbScan.TryGetIntegral(modeElem, out int mode) && mode == 0 &&
                             prim.TryGetProperty("attributes", out var attrs) && attrs.ValueKind == JsonValueKind.Object &&
                             attrs.TryGetProperty("POSITION", out _))
                         {
