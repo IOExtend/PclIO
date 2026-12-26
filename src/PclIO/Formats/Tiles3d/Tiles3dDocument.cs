@@ -282,17 +282,17 @@ public sealed class Tiles3dDocument : PclDocument
         PclBounds tileBounds = ParseBoundingVolume(tileElem);
 
         // Check for content
-        if (tileElem.TryGetProperty("content", out var contentElem) && contentElem.ValueKind == JsonValueKind.Object)
+        // A tile may have no content, but a present content, or an entry of contents, must be an object
+        if (JsonValues.TryObject(tileElem, "content", "tileset.json content", out var contentElem))
         {
             ProcessTileContent(contentElem, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
         }
-        else if (tileElem.TryGetProperty("contents", out var contentsElem) && contentsElem.ValueKind == JsonValueKind.Array)
+        else if (tileElem.TryGetProperty("contents", out var contentsElem))
         {
+            if (contentsElem.ValueKind != JsonValueKind.Array)
+                throw FormatError.Corrupted("tileset.json contents must be an array.");
             foreach (var item in contentsElem.EnumerateArray())
-            {
-                if (item.ValueKind == JsonValueKind.Object)
-                    ProcessTileContent(item, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
-            }
+                ProcessTileContent(JsonValues.Object(item, "tileset.json contents entry"), baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
         }
 
         // Process children

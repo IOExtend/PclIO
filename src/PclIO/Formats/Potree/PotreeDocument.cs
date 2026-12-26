@@ -217,8 +217,8 @@ public sealed class PotreeDocument : PclDocument
             if (root.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Potree manifest root must be a JSON object.");
 
-            string version = root.TryGetProperty("version", out var vElem) ? (JsonValues.String(vElem, "Potree metadata") ?? "1.0") : "1.0";
-            string octreeDir = root.TryGetProperty("octreeDir", out var odElem) ? (JsonValues.String(odElem, "Potree metadata") ?? "data") : "data";
+            string version = root.TryGetProperty("version", out var vElem) ? JsonValues.Text(vElem, "Potree metadata version") : "1.0";
+            string octreeDir = root.TryGetProperty("octreeDir", out var odElem) ? JsonValues.Text(odElem, "Potree metadata octreeDir") : "data";
 
             double? spacing = null;
             if (root.TryGetProperty("spacing", out var spElem) && JsonValues.Number(spElem, "cloud.js spacing") is double spVal)
@@ -351,7 +351,7 @@ public sealed class PotreeDocument : PclDocument
                 version = JsonValues.String(vElem, "Potree metadata version") ??
                     throw FormatError.Corrupted("Potree metadata version is null where a string is expected.");
                 if (!version.StartsWith("2.", StringComparison.Ordinal))
-                    throw FormatError.Unsupported($"Potree metadata version '{version}' is not a 2.x version.");
+                    throw FormatError.Unsupported($"Potree metadata version '{JsonValues.Preview(version)}' is not a 2.x version.");
             }
             long declaredPoints = root.TryGetProperty("points", out var pElem) ? JsonValues.Int64(pElem, "Potree metadata") : 0;
             bool useBrotli = false;

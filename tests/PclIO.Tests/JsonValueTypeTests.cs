@@ -26,6 +26,9 @@ public class JsonValueTypeTests
     [InlineData("content", "uri", "5")]
     [InlineData("content", "uri", "null")]
     [InlineData("content", "url", "null")]
+    [InlineData("root", "content", "\"tile.pnts\"")]
+    [InlineData("root", "contents", "{}")]
+    [InlineData("root", "contents", "[\"tile.pnts\"]")]
     public void Tileset_Rejects_A_Value_Of_The_Wrong_Type(string owner, string property, string value)
     {
         using var dir = new TempDirectory();
@@ -42,6 +45,7 @@ public class JsonValueTypeTests
                 _ => json["root"]!["content"]!,
             };
             if (property == "url") target.AsObject().Remove("uri");
+            if (property == "contents") target.AsObject().Remove("content");
             target[property] = JsonNode.Parse(value);
         });
 
@@ -105,6 +109,99 @@ public class JsonValueTypeTests
         byte[] edited = EditPntsBatchTable(pnts, json => json["Intensity"]!["byteOffset"] = JsonNode.Parse(offset));
 
         AssertCorruptThroughBothOpeners(dir.Write("tile.pnts", edited), p => Tiles3dDocument.Open(p));
+    }
+
+    [Fact]
+    public void Pnts_Rejects_A_Null_Component_Type_For_A_Binary_Batch_Property()
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3, Intensity: 0.5f)], hasIntensity: true, intensityBinary: true);
+        Assert.Equal(0.5f, Assert.Single(Tiles3dDocument.Open(dir.Write("plain.pnts", pnts)).ReadAllPoints()).Intensity);
+
+        byte[] edited = EditPntsBatchTable(pnts, json => json["Intensity"]!["componentType"] = null);
+        AssertCorruptThroughBothOpeners(dir.Write("tile.pnts", edited), p => Tiles3dDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("name")]
+    [InlineData("type")]
+    public void Ept_Rejects_A_Null_Dimension_Name_Or_Type(string field)
+    {
+        // A null type was read as unsigned, so a negative coordinate came back as a large positive one
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(-1, 2, 3)], dataType: "binary");
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{ext}", data);
+        Assert.True(Assert.Single(EptDocument.Open(dir.WriteText("ept.json", manifest)).ReadAllPoints()).X < 0);
+
+        string edited = Edit(manifest, json => json["schema"]![0]![field] = null);
+        AssertCorruptThroughBothOpeners(dir.WriteText("ept.json", edited), p => EptDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("version")]
+    [InlineData("octreeDir")]
+    public void Potree1_Rejects_A_Null_Version_Or_Octree_Folder(string property)
+    {
+        // A null version was read as 1.0, whose nodes are placed by another convention
+        using var dir = new TempDirectory();
+        var (cloudJs, record, _) = SyntheticFixtures.CreateSyntheticPotree1x([new(3, 2, 1)], PclVector3.One, PclVector3.Zero);
+        dir.Write("data/r/r.bin", record);
+        Assert.Single(PotreeDocument.Open(dir.WriteText("cloud.js", cloudJs)).ReadAllPoints());
+
+        AssertCorruptThroughBothOpeners(dir.WriteText("cloud.js", Edit(cloudJs, json => json[property] = null)), p => PotreeDocument.Open(p));
+    }
+
+    [Fact]
+    public void Potree2_Keeps_The_Message_For_A_Long_Unsupported_Version_Short()
+    {
+        using var dir = new TempDirectory();
+        var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+        dir.Write("octree.bin", record);
+        string path = dir.WriteText("metadata.json", Edit(metadata, json => json["version"] = "3." + new string('x', 1 << 20)));
+        foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => PotreeDocument.Open(p), p => PclFile.Open(p) })
+        {
+            var error = Assert.IsType<NotSupportedException>(Record.Exception(() => open(path).ReadAllPoints().ToList()));
+            Assert.True(error.Message.Length < 500, $"message of {error.Message.Length} characters");
+        }
+    }
+
+    [Theory]
+    [InlineData("schema")]
+    [InlineData("bounds")]
+    [InlineData("dataType")]
+    public void Ept_Manifest_With_One_Damaged_Member_Is_Recognized_And_Reported(string member)
+    {
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{ext}", data);
+        string edited = Edit(manifest, json => json[member] = member == "dataType" ? 5 : "damaged");
+        AssertCorruptThroughBothOpeners(dir.WriteText("ept.json", edited), p => EptDocument.Open(p));
+
+        // The same with a long description, so detection reads only the start of the file
+        string longer = Edit(edited, json => json["description"] = new string('d', 70_000));
+        AssertCorruptThroughBothOpeners(dir.WriteText("ept.json", longer), p => EptDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_File_Named_Ept_Json_Is_Not_Taken_For_A_Manifest_By_Words_Inside_Its_Values(bool longFile)
+    {
+        using var dir = new TempDirectory();
+        var json = new JsonObject { ["fields"] = new JsonArray("bounds", "schema", "dataType", "binary") };
+        if (longFile) json["description"] = new string('d', 70_000);
+        string path = dir.WriteText("ept.json", json.ToJsonString());
+        Assert.Equal(PclFileKind.Unknown, PclFile.DetectKind(path));
+        Assert.Throws<NotSupportedException>(() => PclFile.Open(path));
+
+        // A real manifest past 64 KiB is still recognized
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{ext}", data);
+        string real = longFile ? Edit(manifest, m => m["description"] = new string('d', 70_000)) : manifest;
+        Assert.Single(PclFile.Open(dir.WriteText("ept.json", real)).ReadAllPoints());
     }
 
     [Theory]
@@ -251,6 +348,8 @@ public class JsonValueTypeTests
     [InlineData("span", "1.5")]
     [InlineData("points", "\"3\"")]
     [InlineData("version", "1")]
+    [InlineData("version", "null")]
+    [InlineData("hierarchyType", "null")]
     public void Ept_Rejects_A_Manifest_Value_Of_The_Wrong_Type(string property, string value)
     {
         using var dir = new TempDirectory();

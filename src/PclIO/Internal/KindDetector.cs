@@ -1395,27 +1395,17 @@ internal static class KindDetector
             if (start >= got || buf[start] != (byte)'{')
                 return false;
 
-            if (length - origin <= toRead)
-            {
-                using var doc = JsonDocument.Parse(buf.AsMemory(start, got - start));
-                var root = doc.RootElement;
-                if (root.ValueKind != JsonValueKind.Object) return false;
+            // The manifest's top-level members, read from the whole file or from its first 64 KiB, so text inside a value is
+            // never taken for a member
+            var members = EptMembers(buf.AsSpan(start, got - start), isFinalBlock: length - origin <= toRead);
+            bool boundsShaped = members.BoundsElements is 6 || (members.BoundsElements is null && members.BoundsIsArray);
+            bool supported = members.DataType is "laszip" or "binary" or "zstandard";
+            if (!canonical) return boundsShaped && members.SchemaIsArray && supported;
 
-                // A file named ept.json is the manifest by its structure, so a malformed or unknown data type is left to the
-                // reader to report; another JSON file must name a data type the reader reads
-                return root.TryGetProperty("bounds", out var bElem) && bElem.ValueKind == JsonValueKind.Array && bElem.GetArrayLength() == 6 &&
-                       root.TryGetProperty("dataType", out var dtElem) &&
-                       (canonical || (dtElem.ValueKind == JsonValueKind.String && dtElem.GetString() is "laszip" or "binary" or "zstandard")) &&
-                       root.TryGetProperty("schema", out var sElem) && sElem.ValueKind == JsonValueKind.Array;
-            }
-            else
-            {
-                string text = Encoding.UTF8.GetString(buf, start, got - start);
-                return text.Contains("\"bounds\"") &&
-                       text.Contains("\"dataType\"") &&
-                       (canonical || text.Contains("\"laszip\"") || text.Contains("\"binary\"") || text.Contains("\"zstandard\"")) &&
-                       text.Contains("\"schema\"");
-            }
+            // A file named ept.json is the manifest when it has all three members and at least two of them have their
+            // shape, so one damaged member, or an unknown data type, is left to the reader to report
+            int shaped = (boundsShaped ? 1 : 0) + (members.SchemaIsArray ? 1 : 0) + (members.DataTypeIsString ? 1 : 0);
+            return members.HasBounds && members.HasSchema && members.HasDataType && shaped >= 2;
         }
         catch
         {
@@ -1425,6 +1415,77 @@ internal static class KindDetector
         {
             stream.Position = origin;
         }
+    }
+
+    private sealed record EptManifestMembers(
+        bool HasBounds, bool BoundsIsArray, int? BoundsElements, bool HasSchema, bool SchemaIsArray, bool HasDataType,
+        bool DataTypeIsString, string? DataType);
+
+    /// <summary>What the top-level members bounds, schema and dataType of a JSON object are, as far as the bytes go: the
+    /// number of bounds elements only once its array has ended.</summary>
+    private static EptManifestMembers EptMembers(ReadOnlySpan<byte> json, bool isFinalBlock)
+    {
+        var reader = new Utf8JsonReader(json, isFinalBlock, default);
+        bool hasBounds = false, boundsArray = false, hasSchema = false, schemaArray = false, hasDataType = false, dataTypeString = false;
+        int? boundsElements = null;
+        string? dataType = null;
+        string? member = null;
+        int counted = -1;
+        while (reader.Read())
+        {
+            if (counted >= 0)
+            {
+                // Inside the bounds array: its elements are the tokens one level down, and it ends one level up
+                if (reader.CurrentDepth == 1 && reader.TokenType == JsonTokenType.EndArray) { boundsElements = counted; counted = -1; }
+                else if (reader.CurrentDepth == 2 && reader.TokenType is not (JsonTokenType.EndArray or JsonTokenType.EndObject)) counted++;
+                continue;
+            }
+
+            if (reader.CurrentDepth == 1 && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                member = reader.ValueTextEquals("bounds") ? "bounds" : reader.ValueTextEquals("schema") ? "schema"
+                    : reader.ValueTextEquals("dataType") ? "dataType" : null;
+                continue;
+            }
+
+            if (reader.CurrentDepth != 1 || member is null)
+            {
+                member = reader.CurrentDepth == 1 ? null : member;
+                continue;
+            }
+
+            switch (member)
+            {
+                case "bounds":
+                    hasBounds = true;
+                    boundsArray = reader.TokenType == JsonTokenType.StartArray;
+                    if (boundsArray) counted = 0;
+                    break;
+                case "schema":
+                    hasSchema = true;
+                    schemaArray = reader.TokenType == JsonTokenType.StartArray;
+                    break;
+                case "dataType":
+                    hasDataType = true;
+                    dataTypeString = reader.TokenType == JsonTokenType.String;
+                    if (dataTypeString)
+                    {
+                        try
+                        {
+                            dataType = reader.GetString();
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            // Not valid text: still a string, which the reader reports
+                        }
+                    }
+                    break;
+            }
+
+            member = null;
+        }
+
+        return new EptManifestMembers(hasBounds, boundsArray, boundsElements, hasSchema, schemaArray, hasDataType, dataTypeString, dataType);
     }
 
     // True when a stream with .ptg extension is an ASCII PTG index file.

@@ -171,7 +171,7 @@ public sealed class EptDocument : PclDocument
             if (root.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("EPT manifest root must be a JSON object.");
 
-            string version = root.TryGetProperty("version", out var vElem) ? (JsonValues.String(vElem, "EPT manifest") ?? "1.0.0") : "1.0.0";
+            string version = root.TryGetProperty("version", out var vElem) ? JsonValues.Text(vElem, "EPT manifest version") : "1.0.0";
 
             if (!root.TryGetProperty("dataType", out var dtElem) || dtElem.ValueKind != JsonValueKind.String)
                 throw FormatError.Corrupted("EPT manifest is missing 'dataType' property.");
@@ -180,7 +180,7 @@ public sealed class EptDocument : PclDocument
             if (dataType is not ("laszip" or "binary" or "zstandard"))
                 throw FormatError.Unsupported($"EPT data type '{dataType}' is not supported; only 'laszip', 'binary', and 'zstandard' are read.");
 
-            string hierarchyType = root.TryGetProperty("hierarchyType", out var htElem) ? (JsonValues.String(htElem, "EPT manifest") ?? "json") : "json";
+            string hierarchyType = root.TryGetProperty("hierarchyType", out var htElem) ? JsonValues.Text(htElem, "EPT manifest hierarchyType") : "json";
             long declaredPoints = root.TryGetProperty("points", out var pElem) ? JsonValues.Int64(pElem, "EPT manifest") : 0;
             int span = root.TryGetProperty("span", out var spElem) ? JsonValues.Int32(spElem, "EPT manifest") : 256;
 
@@ -225,8 +225,8 @@ public sealed class EptDocument : PclDocument
             foreach (var dimElem in sElem.EnumerateArray())
             {
                 if (dimElem.ValueKind != JsonValueKind.Object) continue;
-                string name = dimElem.TryGetProperty("name", out var nElem) ? (JsonValues.String(nElem, "EPT manifest") ?? "") : "";
-                string type = dimElem.TryGetProperty("type", out var tElem) ? (JsonValues.String(tElem, "EPT manifest") ?? "unsigned") : "unsigned";
+                string name = dimElem.TryGetProperty("name", out var nElem) ? JsonValues.Text(nElem, "EPT dimension name") : "";
+                string type = dimElem.TryGetProperty("type", out var tElem) ? JsonValues.Text(tElem, "EPT dimension type") : "unsigned";
                 int size = dimElem.TryGetProperty("size", out var szElem) ? JsonValues.Int32(szElem, "EPT manifest") : 4;
                 double scale = dimElem.TryGetProperty("scale", out var scElem) ? JsonValues.Number(scElem, "EPT manifest") : 1.0;
                 double offset = dimElem.TryGetProperty("offset", out var offElem) ? JsonValues.Number(offElem, "EPT manifest") : 0.0;

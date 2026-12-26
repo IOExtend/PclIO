@@ -70,6 +70,14 @@ internal static class JsonValues
         _ => throw Wrong(value, source, "a string"),
     };
 
+    /// <summary>The string, which must not be null: a present value that says how to read data has no default.</summary>
+    public static string Text(JsonElement value, string source) =>
+        value.ValueKind == JsonValueKind.String ? Decode(value, source) : throw Wrong(value, source, "a string");
+
+    /// <summary>A rejected text value as it may stand in a message: its first characters only, so a message does not grow
+    /// with the value.</summary>
+    public static string Preview(string value) => value.Length <= 32 ? value : value[..32] + "…";
+
     private static string Decode(JsonElement value, string source)
     {
         try

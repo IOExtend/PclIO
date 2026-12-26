@@ -438,7 +438,7 @@ public sealed class PntsScan : PclScan
                     byteOffset >= 0 &&
                     propElem.TryGetProperty("componentType", out var ctElem))
                 {
-                    string? compType = JsonValues.String(ctElem, "PNTS table");
+                    string compType = JsonValues.Text(ctElem, "PNTS batch table componentType");
                     int compBytes = GetComponentTypeSize(compType);
                     if (compBytes > 0 && byteOffset + pointCount * (long)compBytes <= btBinLen)
                     {

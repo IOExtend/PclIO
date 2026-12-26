@@ -358,19 +358,19 @@ internal sealed class PotreeLayout
 
             if (item.ValueKind == JsonValueKind.String)
             {
-                name = JsonValues.String(item, "Potree metadata") ?? "";
+                name = JsonValues.Text(item, "Potree attribute name");
                 size = GetAttributeDefaultSize1x(name);
             }
             else if (item.ValueKind == JsonValueKind.Object)
             {
                 if (item.TryGetProperty("name", out var nElem))
-                    name = JsonValues.String(nElem, "Potree metadata") ?? "";
+                    name = JsonValues.Text(nElem, "Potree attribute name");
                 if (item.TryGetProperty("size", out var sElem))
                     size = JsonValues.Int32(sElem, "Potree metadata");
                 else
                     size = GetAttributeDefaultSize1x(name);
                 if (item.TryGetProperty("type", out var tElem))
-                    type = JsonValues.String(tElem, "Potree metadata") ?? "";
+                    type = JsonValues.Text(tElem, "Potree attribute type");
             }
 
             string upper = name.ToUpperInvariant();
@@ -455,9 +455,9 @@ internal sealed class PotreeLayout
         {
             if (item.ValueKind != JsonValueKind.Object) continue;
 
-            string name = item.TryGetProperty("name", out var nElem) ? (JsonValues.String(nElem, "Potree metadata") ?? "") : "";
+            string name = item.TryGetProperty("name", out var nElem) ? JsonValues.Text(nElem, "Potree attribute name") : "";
             int size = item.TryGetProperty("size", out var sElem) ? JsonValues.Int32(sElem, "Potree metadata") : 0;
-            string type = item.TryGetProperty("type", out var tElem) ? (JsonValues.String(tElem, "Potree metadata") ?? "") : "";
+            string type = item.TryGetProperty("type", out var tElem) ? JsonValues.Text(tElem, "Potree attribute type") : "";
             int numElements = item.TryGetProperty("numElements", out var neElem) ? JsonValues.Int32(neElem, "Potree metadata") : 1;
 
             string upper = name.ToUpperInvariant();
