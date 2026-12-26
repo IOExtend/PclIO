@@ -154,10 +154,10 @@ public sealed class XyzDocument : PclDocument
             if (lastRead >= ranges.Length)
                 throw FormatError.Unsupported($"Delimited text TextColumns reads column {lastRead + 1}; at most {ranges.Length} columns are supported.");
 
-            // Check if firstCandidateLine is a header line matching layout column names or non-numeric
+            // The first line is a header unless the explicit layout's X, Y and Z fields in it are numbers, which makes
+            // it data even when the ignored fields hold column names; a line too short for the layout is data too
             int candTokens = SplitTokens(firstCandidateLine.AsSpan(), delimiter, ranges);
             if (firstCandidateIsCommentHeader ||
-                IsHeaderTokens(firstCandidateLine.AsSpan(), ranges, candTokens, out _, out _, out _) ||
                 (!IsCoordinateLineNumeric(firstCandidateLine.AsSpan(), ranges, candTokens, layout) &&
                  !IsShortNumericLine(firstCandidateLine.AsSpan(), ranges, candTokens, layout)))
             {
@@ -280,9 +280,16 @@ public sealed class XyzDocument : PclDocument
         return anyCoordinate;
     }
 
-    private static int MaxMappedIndex(XyzColumnLayout layout) =>
-        new[] { layout.XIndex, layout.YIndex, layout.ZIndex, layout.IntensityIndex, layout.RedIndex, layout.GreenIndex,
-                layout.BlueIndex, layout.AlphaIndex, layout.NxIndex, layout.NyIndex, layout.NzIndex }.Max();
+    // The last column the reader reads: alpha goes with a full colour and the normal only as a whole
+    private static int MaxMappedIndex(XyzColumnLayout layout)
+    {
+        int last = Math.Max(layout.XIndex, Math.Max(layout.YIndex, Math.Max(layout.ZIndex, layout.IntensityIndex)));
+        if (layout.HasColors)
+            last = Math.Max(last, Math.Max(layout.RedIndex, Math.Max(layout.GreenIndex, Math.Max(layout.BlueIndex, layout.AlphaIndex))));
+        if (layout.HasNormals)
+            last = Math.Max(last, Math.Max(layout.NxIndex, Math.Max(layout.NyIndex, layout.NzIndex)));
+        return last;
+    }
 
     internal static XyzColumnLayout ParseColumnLayoutFromText(string text)
     {

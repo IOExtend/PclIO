@@ -52,7 +52,16 @@ public static class PclFile
     public static PclDocument Open(string path, PclReadOptions? options = null)
     {
         options ??= PclReadOptions.Default;
-        PclFileKind kind = KindDetector.Detect(path, options.TextCommentPrefix, options.TextColumns);
+        PclFileKind kind = DetectKind(path);
+
+        // Options for delimited text say how the reader should take a file that detection alone cannot place, such
+        // as a header after a custom comment prefix or delimiter; the reader then decides whether it is one.
+        if (kind == PclFileKind.Unknown && File.Exists(path) &&
+            (options.TextColumns is not null || options.TextCommentPrefix is not null || options.TextDelimiter is not null))
+        {
+            kind = PclFileKind.Xyz;
+        }
+
         return kind switch
         {
             PclFileKind.E57 => E57Document.Open(path, options),

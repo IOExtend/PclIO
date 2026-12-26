@@ -4729,6 +4729,81 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void Xyz_Reads_A_First_Row_Whose_Mapped_Fields_Are_Numbers_As_Data()
+    {
+        using var dir = new TempDirectory();
+        var options = new PclReadOptions { TextColumns = "ignored,ignored,ignored,x,y,z" };
+        string data = dir.Write("names_in_ignored.csv", System.Text.Encoding.UTF8.GetBytes("x,y,z,1,2,3\nlabel,label,label,4,5,6\n"));
+        string heading = dir.Write("real_heading.csv", System.Text.Encoding.UTF8.GetBytes("a,b,c,x,y,z\nlabel,label,label,4,5,6\n"));
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(data, options), PclFile.Open(data, options) })
+        {
+            using (doc)
+            {
+                var points = doc.ReadAllPoints().ToList();
+                Assert.Equal(2, points.Count);
+                AssertNear(new PclVector3(1, 2, 3), points[0].Position);
+            }
+        }
+
+        using var control = PclFile.Open(heading, options);
+        AssertNear(new PclVector3(4, 5, 6), Assert.Single(control.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void PclFile_Opens_A_Commented_Heading_With_An_Unknown_Extension_And_TextColumns()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("points.dat", System.Text.Encoding.UTF8.GetBytes("# z y x\n1 2 3\n4 5 6\n"));
+
+        using var doc = PclFile.Open(path, new PclReadOptions { TextColumns = "x,y,z" });
+        AssertNear(new PclVector3(1, 2, 3), doc.ReadAllPoints().First().Position);
+    }
+
+    [Theory]
+    [InlineData("\r")]
+    [InlineData("\r\n")]
+    [InlineData("\n")]
+    public void PclFile_Opens_Delimited_Text_With_Any_Line_Break(string newline)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("breaks.xyz", System.Text.Encoding.UTF8.GetBytes(string.Join(newline, "1 2 3", "4 5 6", "7 8 9") + newline));
+
+        using var doc = PclFile.Open(path);
+        Assert.Equal(3, doc.ReadAllPoints().Count());
+    }
+
+    [Fact]
+    public void Xyz_Reads_An_Alpha_Column_Past_The_Limit_Without_Colour()
+    {
+        using var dir = new TempDirectory();
+        string columns = "x,y,z," + string.Join(',', Enumerable.Range(0, 61).Select(i => $"c{i}")) + ",alpha";
+        string row = string.Join(' ', Enumerable.Range(0, 65).Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        string path = dir.Write("alpha.xyz", System.Text.Encoding.UTF8.GetBytes("x y z\n" + row + "\n" + row + "\n"));
+        var options = new PclReadOptions { TextColumns = columns };
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path, options), PclFile.Open(path, options) })
+        {
+            using (doc)
+            {
+                var points = doc.ReadAllPoints().ToList();
+                Assert.Equal(2, points.Count);
+                Assert.Null(points[0].Color);
+            }
+        }
+    }
+
+    [Fact]
+    public void PclFile_Opens_A_Header_With_A_Custom_Prefix_And_Delimiter()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("pipes.xyz", System.Text.Encoding.UTF8.GetBytes("%z|y|x\n1|2|3\n4|5|6\n"));
+
+        using var doc = PclFile.Open(path, new PclReadOptions { TextCommentPrefix = "%", TextDelimiter = '|' });
+        AssertNear(new PclVector3(3, 2, 1), doc.ReadAllPoints().First().Position);
+    }
+
+    [Fact]
     public void PclFile_Ignores_A_Comment_Header_When_TextColumns_Is_Given()
     {
         using var dir = new TempDirectory();

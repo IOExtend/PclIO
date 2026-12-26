@@ -34,11 +34,7 @@ internal static class KindDetector
     // CC BIN entity file signature (CCB2).
     private static readonly byte[] CcBinMagic = "CCB2"u8.ToArray();
 
-    public static PclFileKind Detect(string path) => Detect(path, textCommentPrefix: null, textColumns: null);
-
-    // textCommentPrefix and textColumns are the TextCommentPrefix and TextColumns of the open that asks, so that a
-    // delimited text file is recognised as the reader will read it; null keeps the default rules.
-    public static PclFileKind Detect(string path, string? textCommentPrefix, string? textColumns)
+    public static PclFileKind Detect(string path)
     {
         if (Directory.Exists(path))
         {
@@ -102,12 +98,10 @@ internal static class KindDetector
         }
 
         using var stream = File.OpenRead(path);
-        return Detect(stream, ext, textCommentPrefix, textColumns);
+        return Detect(stream, ext);
     }
 
-    public static PclFileKind Detect(Stream stream, string? extension = null) => Detect(stream, extension, textCommentPrefix: null, textColumns: null);
-
-    public static PclFileKind Detect(Stream stream, string? extension, string? textCommentPrefix, string? textColumns)
+    public static PclFileKind Detect(Stream stream, string? extension = null)
     {
         if (!string.IsNullOrEmpty(extension))
         {
@@ -204,7 +198,7 @@ internal static class KindDetector
             return PclFileKind.Sbf;
 
         // XYZ / delimited text files (.xyz, .asc, .txt, .csv) with numeric coordinates or an XYZ header.
-        if (IsXyzHeader(stream, origin, extension, textCommentPrefix, textColumns))
+        if (IsXyzHeader(stream, origin, extension))
             return PclFileKind.Xyz;
 
         // 3D Tiles point cloud tiles (.pnts).
@@ -713,22 +707,8 @@ internal static class KindDetector
     // At most the first 64 KiB are inspected; the position is restored.
     private const int MaxXyzColumns = 64;
 
-    private static bool HasNumericCoordinates(string[] tokens, Formats.Xyz.XyzDocument.XyzColumnLayout layout) =>
-        Math.Max(layout.XIndex, Math.Max(layout.YIndex, layout.ZIndex)) < tokens.Length &&
-        double.TryParse(tokens[layout.XIndex], NumberStyles.Float, CultureInfo.InvariantCulture, out _) &&
-        double.TryParse(tokens[layout.YIndex], NumberStyles.Float, CultureInfo.InvariantCulture, out _) &&
-        double.TryParse(tokens[layout.ZIndex], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
-
-    private static bool IsXyzHeader(Stream stream, long origin, string? extension, string? textCommentPrefix, string? textColumns)
+    private static bool IsXyzHeader(Stream stream, long origin, string? extension)
     {
-        Formats.Xyz.XyzDocument.XyzColumnLayout? layout = null;
-        if (textColumns is not null)
-        {
-            // An invalid layout is the reader's to report; detection then goes by the default rules
-            try { layout = Formats.Xyz.XyzDocument.ParseColumnLayoutFromText(textColumns); }
-            catch (Exception ex) when (ex is NotSupportedException or InvalidDataException or FormatException or ArgumentException) { }
-        }
-
         const int maxProbeBytes = 64 * 1024;
         long length = stream.CanSeek ? stream.Length : long.MaxValue;
         int toRead = (int)Math.Min(maxProbeBytes, Math.Max(0, length - origin));
@@ -752,7 +732,7 @@ internal static class KindDetector
             ReadOnlySpan<byte> headSpan = buffer.AsSpan(0, got);
             if (headSpan.Contains((byte)0)) return false;
 
-            // The probe reached the end of the stream, so a last line without a newline is complete
+            // The probe reached the end of the stream, so a last line without a line break is complete
             bool atEnd = got < toRead || (stream.CanSeek && origin + got >= length);
 
             var lines = new List<string>(5);
@@ -762,39 +742,38 @@ internal static class KindDetector
 
             while (pos < got && lines.Count < 5)
             {
-                int end = Array.IndexOf(buffer, (byte)'\n', pos, got - pos);
-                int next = end + 1;
+                // Lines end with LF, CRLF or CR, as the reader takes them
+                int end = headSpan[pos..].IndexOfAny((byte)'\n', (byte)'\r');
+                int next;
                 if (end < 0)
                 {
                     if (!atEnd) break;
                     end = got;
                     next = got;
                 }
+                else
+                {
+                    end += pos;
+                    next = buffer[end] == (byte)'\r' && end + 1 < got && buffer[end + 1] == (byte)'\n' ? end + 2 : end + 1;
+                    // A CR at the very end of the probe may be the first half of a CRLF; the rest does not change the line
+                }
 
                 int lineLen = end - pos;
-                if (lineLen > 0 && buffer[end - 1] == (byte)'\r') lineLen--;
-
                 if (lineLen > 0)
                 {
                     string line = System.Text.Encoding.UTF8.GetString(buffer, pos, lineLen).Trim();
-                    bool isComment = line.StartsWith('#') || line.StartsWith("//", StringComparison.Ordinal) ||
-                                     (!string.IsNullOrEmpty(textCommentPrefix) && line.StartsWith(textCommentPrefix, StringComparison.Ordinal));
-                    if (isComment)
+                    if (line.StartsWith('#') || line.StartsWith("//", StringComparison.Ordinal))
                     {
-                        // A comment of any length is skipped, as the reader does. It is a header only when it is the
-                        // first line that counts, no TextColumns layout overrides it, and it has no more than the 64
-                        // columns that the reader takes.
-                        if (lines.Count == 0 && layout is null)
+                        // A comment of any length is skipped, as the reader does. It is the header only when it is
+                        // the first line that counts and has no more than the 64 columns that the reader takes.
+                        string stripped = line.TrimStart('#', '/', ' ');
+                        if (stripped.Length > 0 && lines.Count == 0)
                         {
-                            string stripped = Formats.Xyz.XyzDocument.StripCommentPrefix(line, textCommentPrefix ?? "#");
-                            if (stripped.Length > 0)
+                            char delim = DetectXyzDelimiter(stripped);
+                            string[] candTokens = SplitXyzLine(stripped, delim);
+                            if (candTokens.Length <= MaxXyzColumns && IsXyzHeaderTokens(candTokens, out _, out _, out _))
                             {
-                                char delim = DetectXyzDelimiter(stripped);
-                                string[] candTokens = SplitXyzLine(stripped, delim);
-                                if (candTokens.Length <= MaxXyzColumns && IsXyzHeaderTokens(candTokens, out _, out _, out _))
-                                {
-                                    lines.Add(stripped);
-                                }
+                                lines.Add(stripped);
                             }
                         }
                     }
@@ -815,24 +794,10 @@ internal static class KindDetector
 
             bool isKnownExt = extension is ".xyz" or ".asc" or ".txt" or ".csv";
 
+            // Check if line 0 is a header line containing X, Y, Z columns
             char delim0 = DetectXyzDelimiter(lines[0]);
             string[] tokens0 = SplitXyzLine(lines[0], delim0);
 
-            if (layout is not null)
-            {
-                // An explicit layout: only its X, Y and Z columns must hold numbers. The first line may be a header.
-                bool headerByName = IsXyzHeaderTokens(tokens0, out _, out _, out _);
-                if (!headerByName && !isKnownExt) return false;
-                bool firstIsData = !headerByName && HasNumericCoordinates(tokens0, layout);
-                if (lines.Count == 1) return firstIsData || headerByName;
-                for (int i = 1; i < lines.Count; i++)
-                {
-                    if (!HasNumericCoordinates(SplitXyzLine(lines[i], delim0), layout)) return false;
-                }
-                return true;
-            }
-
-            // Check if line 0 is a header line containing X, Y, Z columns
             if (IsXyzHeaderTokens(tokens0, out int xIdx, out int yIdx, out int zIdx))
             {
                 // Explicit header found! If there is a next line, verify coordinate tokens parse as numbers
