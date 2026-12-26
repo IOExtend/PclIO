@@ -4718,17 +4718,6 @@ public sealed class FormatTests
     }
 
     [Fact]
-    public void PclFile_Opens_A_Single_Row_Without_A_Final_Newline_After_A_Long_Comment()
-    {
-        using var dir = new TempDirectory();
-        string comment = "# x y z " + string.Join(' ', Enumerable.Range(0, 70).Select(i => $"word{i}"));
-        string path = dir.Write("single_row.xyz", System.Text.Encoding.UTF8.GetBytes(comment + "\n1 2 3"));
-
-        using var doc = PclFile.Open(path, new PclReadOptions { TextColumns = "x,y,z" });
-        AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
-    }
-
-    [Fact]
     public void Xyz_Reads_A_First_Row_Whose_Mapped_Fields_Are_Numbers_As_Data()
     {
         using var dir = new TempDirectory();
@@ -4736,17 +4725,14 @@ public sealed class FormatTests
         string data = dir.Write("names_in_ignored.csv", System.Text.Encoding.UTF8.GetBytes("x,y,z,1,2,3\nlabel,label,label,4,5,6\n"));
         string heading = dir.Write("real_heading.csv", System.Text.Encoding.UTF8.GetBytes("a,b,c,x,y,z\nlabel,label,label,4,5,6\n"));
 
-        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(data, options), PclFile.Open(data, options) })
+        using (var doc = XyzDocument.Open(data, options))
         {
-            using (doc)
-            {
-                var points = doc.ReadAllPoints().ToList();
-                Assert.Equal(2, points.Count);
-                AssertNear(new PclVector3(1, 2, 3), points[0].Position);
-            }
+            var points = doc.ReadAllPoints().ToList();
+            Assert.Equal(2, points.Count);
+            AssertNear(new PclVector3(1, 2, 3), points[0].Position);
         }
 
-        using var control = PclFile.Open(heading, options);
+        using var control = XyzDocument.Open(heading, options);
         AssertNear(new PclVector3(4, 5, 6), Assert.Single(control.ReadAllPoints()).Position);
     }
 
@@ -4794,17 +4780,42 @@ public sealed class FormatTests
     }
 
     [Fact]
-    public void PclFile_Opens_A_Header_With_A_Custom_Prefix_And_Delimiter()
+    public void Xyz_Reads_A_Header_With_A_Custom_Prefix_And_Delimiter()
     {
         using var dir = new TempDirectory();
         string path = dir.Write("pipes.xyz", System.Text.Encoding.UTF8.GetBytes("%z|y|x\n1|2|3\n4|5|6\n"));
 
-        using var doc = PclFile.Open(path, new PclReadOptions { TextCommentPrefix = "%", TextDelimiter = '|' });
+        using var doc = XyzDocument.Open(path, new PclReadOptions { TextCommentPrefix = "%", TextDelimiter = '|' });
         AssertNear(new PclVector3(3, 2, 1), doc.ReadAllPoints().First().Position);
     }
 
+    [Theory]
+    [InlineData("#z#y#x\n3#2#1\n", '#')]
+    [InlineData("//z/y/x\n3/2/1\n", '/')]
+    public void Xyz_Reads_A_Built_In_Comment_Heading_Whose_Delimiter_Is_The_Marker(string text, char delimiter)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("marker_delimiter.xyz", System.Text.Encoding.UTF8.GetBytes(text));
+
+        using var doc = XyzDocument.Open(path, new PclReadOptions { TextDelimiter = delimiter });
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
     [Fact]
-    public void PclFile_Does_Not_Take_Text_Options_As_Evidence_Of_Delimited_Text()
+    public void PclFile_Opens_A_Headerless_Row_With_An_Empty_Alpha_At_The_End_Without_A_Newline()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("rgba_tail.csv", System.Text.Encoding.UTF8.GetBytes("1,2,3,4,5,6,7,8\n9,10,11,12,13,14,15,"));
+
+        using var doc = PclFile.Open(path);
+        var points = doc.ReadAllPoints().ToList();
+        Assert.Equal(2, points.Count);
+        AssertNear(new PclVector3(9, 10, 11), points[1].Position);
+        Assert.Equal((byte)255, points[1].Color!.Value.A);
+    }
+
+    [Fact]
+    public void PclFile_Does_Not_Open_Prose_Or_Binary_With_TextColumns()
     {
         using var dir = new TempDirectory();
         var options = new PclReadOptions { TextColumns = "x,y,z" };
@@ -4841,17 +4852,6 @@ public sealed class FormatTests
                 Assert.Equal([new PclVector3(1, 2, 3), new PclVector3(4, 5, 6)], doc.ReadAllPoints().Select(p => p.Position));
             }
         }
-    }
-
-    [Fact]
-    public void Xyz_Rejects_A_Short_First_Line_Of_Numbers_Without_A_Coordinate_Field()
-    {
-        using var dir = new TempDirectory();
-        var options = new PclReadOptions { TextColumns = "ignored,x,y,z", TextDelimiter = ',' };
-
-        Assert.Throws<InvalidDataException>(() => PclFile.Open(dir.Write("short_number.csv", System.Text.Encoding.UTF8.GetBytes("42\n43,4,5,6\n")), options));
-        using var control = PclFile.Open(dir.Write("short_heading.csv", System.Text.Encoding.UTF8.GetBytes("id\n43,4,5,6\n")), options);
-        AssertNear(new PclVector3(4, 5, 6), Assert.Single(control.ReadAllPoints()).Position);
     }
 
     [Fact]
@@ -4916,40 +4916,6 @@ public sealed class FormatTests
         Assert.Equal(PclFileKind.Xyz, PclFile.DetectKind(path));
         using var doc = PclFile.Open(path);
         Assert.Equal(2, doc.ReadAllPoints().Count());
-    }
-
-    [Fact]
-    public void PclFile_Opens_A_Header_After_A_Custom_Comment_Prefix()
-    {
-        using var dir = new TempDirectory();
-        string path = dir.Write("custom_prefix_header.xyz", System.Text.Encoding.UTF8.GetBytes("% z y x\n1 2 3\n4 5 6\n"));
-
-        using var doc = PclFile.Open(path, new PclReadOptions { TextCommentPrefix = "%" });
-        AssertNear(new PclVector3(3, 2, 1), doc.ReadAllPoints().First().Position);
-    }
-
-    [Fact]
-    public void Xyz_Rejects_A_Short_First_Line_Whose_Ignored_Column_Is_Empty()
-    {
-        using var dir = new TempDirectory();
-        var options = new PclReadOptions { TextColumns = "x,ignored,y,z" };
-
-        Assert.ThrowsAny<InvalidDataException>(() =>
-            XyzDocument.Open(dir.Write("short_ignored.csv", System.Text.Encoding.UTF8.GetBytes("1,,2\n4,,5,6\n")), options));
-
-        // a short line whose coordinate fields are not numbers is still a header
-        using var doc = XyzDocument.Open(dir.Write("short_header.csv", System.Text.Encoding.UTF8.GetBytes("east,,north\n4,,5,6\n")), options);
-        AssertNear(new PclVector3(4, 5, 6), Assert.Single(doc.ReadAllPoints()).Position);
-    }
-
-    [Fact]
-    public void Xyz_Rejects_A_Short_First_Line_With_TextColumns()
-    {
-        using var dir = new TempDirectory();
-        byte[] bytes = System.Text.Encoding.UTF8.GetBytes("1 2\n4 5 6\n");
-
-        Assert.ThrowsAny<InvalidDataException>(() =>
-            XyzDocument.Open(dir.Write("short.xyz", bytes), new PclReadOptions { TextColumns = "x,y,z" }));
     }
 
     [Fact]

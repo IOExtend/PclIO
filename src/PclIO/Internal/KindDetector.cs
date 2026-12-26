@@ -732,9 +732,6 @@ internal static class KindDetector
             ReadOnlySpan<byte> headSpan = buffer.AsSpan(0, got);
             if (headSpan.Contains((byte)0)) return false;
 
-            // The probe reached the end of the stream, so a last line without a line break is complete
-            bool atEnd = got < toRead || (stream.CanSeek && origin + got >= length);
-
             var lines = new List<string>(5);
             int pos = 0;
             if (headSpan.StartsWith([(byte)0xEF, (byte)0xBB, (byte)0xBF]))
@@ -744,21 +741,11 @@ internal static class KindDetector
             {
                 // Lines end with LF, CRLF or CR, as the reader takes them
                 int end = headSpan[pos..].IndexOfAny((byte)'\n', (byte)'\r');
-                int next;
-                if (end < 0)
-                {
-                    // A last line without a line break counts only within the line limit; a longer one is left
-                    // to the reader, as before, and does not veto what the earlier lines show
-                    if (!atEnd || got - pos > 4096) break;
-                    end = got;
-                    next = got;
-                }
-                else
-                {
-                    end += pos;
-                    next = buffer[end] == (byte)'\r' && end + 1 < got && buffer[end + 1] == (byte)'\n' ? end + 2 : end + 1;
-                    // A CR at the very end of the probe may be the first half of a CRLF; the rest does not change the line
-                }
+                // A last line without a line break is left to the reader, as before
+                if (end < 0) break;
+                end += pos;
+                // A CR at the very end of the probe may be the first half of a CRLF; the rest does not change the line
+                int next = buffer[end] == (byte)'\r' && end + 1 < got && buffer[end + 1] == (byte)'\n' ? end + 2 : end + 1;
 
                 int lineLen = end - pos;
                 if (lineLen > 0)
