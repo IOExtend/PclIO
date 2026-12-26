@@ -1114,7 +1114,7 @@ internal static class KindDetector
 
             uint totalLength = BinaryPrimitives.ReadUInt32LittleEndian(header[8..12]);
             if (totalLength < 20) return false;
-            if (stream.CanSeek && (ulong)(length - origin) < totalLength) return false;
+            // A file cut short after its JSON chunk is still a point GLB: the reader reports the missing bytes
 
             Span<byte> chunkHeader = stackalloc byte[8];
             got = stream.ReadAtLeast(chunkHeader, 8, throwOnEndOfStream: false);
@@ -1125,6 +1125,7 @@ internal static class KindDetector
             // 0x4E4F534A is "JSON" in ASCII
             if (chunkType != 0x4E4F534A) return false;
             if (chunkLength == 0 || chunkLength > 64 * 1024 * 1024) return false;
+            if (stream.CanSeek && chunkLength > length - origin - 20) return false;
 
             int toRead = (int)chunkLength;
             byte[] jsonBytes = new byte[toRead];

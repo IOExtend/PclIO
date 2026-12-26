@@ -378,6 +378,10 @@ public sealed class GlbScan : PclScan
             throw FormatError.Corrupted("glTF bufferView extends beyond the binary buffer.");
 
         long totalOffset = (long)bvOffset + accOffset;
+        // Each component starts on a multiple of its size, within the view and within the buffer
+        int componentSize = GetComponentSize(compType);
+        if (accOffset % componentSize != 0 || totalOffset % componentSize != 0)
+            throw FormatError.Corrupted($"glTF accessor data starts at byte {totalOffset}, which is not a multiple of its {componentSize}-byte component.");
         if (count > 0 && accOffset + (count - 1) * (long)stride + elementSize > bvLength)
             throw FormatError.Corrupted("Accessor data range extends beyond its bufferView.");
 
@@ -448,8 +452,11 @@ public sealed class GlbScan : PclScan
         digits = digits[..^trailing];
         if (!long.TryParse(e < 0 ? "0" : token[(e + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long exponent))
             return false; // an exponent this large makes a nonzero value a fraction or out of range
+        // Past these bounds a nonzero value is a fraction or out of range, and the arithmetic below cannot overflow
+        const long ExponentBound = 1L << 40;
+        if (exponent < -ExponentBound || exponent > ExponentBound) return false;
         long scale = exponent - fraction.Length + trailing;
-        if (scale < 0 || digits.Length + scale > 10) return false;
+        if (scale < 0 || scale > 10 - digits.Length) return false;
         long magnitude = long.Parse(digits, CultureInfo.InvariantCulture);
         for (long i = 0; i < scale; i++) magnitude *= 10;
         long signed = negative ? -magnitude : magnitude;

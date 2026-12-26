@@ -7178,6 +7178,88 @@ public sealed class FormatTests
             AssertGlbFails<InvalidDataException>(dir, glb);
     }
 
+    [Theory]
+    [InlineData("accessor", 1, false)]
+    [InlineData("accessor", 2, false)]
+    [InlineData("accessor", 4, true)]
+    [InlineData("view", 1, false)]
+    [InlineData("view", 4, true)]
+    public void Glb_Rejects_Position_Data_That_Does_Not_Start_On_A_Component(string where, int offset, bool reads)
+    {
+        using var dir = new TempDirectory();
+        // One point read from the two-point buffer at the given offset, by the accessor or by its view
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var accessor = json["accessors"]![0]!;
+            accessor["count"] = 1;
+            accessor.AsObject().Remove("min");
+            accessor.AsObject().Remove("max");
+            if (where == "accessor")
+            {
+                accessor["byteOffset"] = offset;
+            }
+            else
+            {
+                var view = json["bufferViews"]![0]!;
+                view["byteOffset"] = offset;
+                view["byteLength"] = 24 - offset;
+            }
+        });
+
+        if (reads)
+        {
+            // Four bytes in, the point starts at the first point's Y
+            Assert.Equal([2.0], Tiles3dDocument.Open(dir.Write("aligned.glb", glb)).ReadAllPoints().Select(p => Math.Round(p.X, 4)));
+            Assert.Equal([2.0], PclFile.Open(dir.Write("aligned_generic.glb", glb)).ReadAllPoints().Select(p => Math.Round(p.X, 4)));
+        }
+        else
+        {
+            AssertGlbFails<InvalidDataException>(dir, glb);
+        }
+    }
+
+    [Theory]
+    [InlineData("0.1e-9223372036854775808")]
+    [InlineData("10e9223372036854775807")]
+    [InlineData("2e9223372036854775807")]
+    [InlineData("1e-1099511627777")]
+    public void Glb_Rejects_An_Integer_With_An_Exponent_At_The_Limits_Without_Scaling_It(string value)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+            json["accessors"]![0]!["count"] = System.Text.Json.Nodes.JsonNode.Parse(value));
+        AssertGlbFails<InvalidDataException>(dir, glb);
+
+        // The same integer two spelled with an exponent still reads
+        byte[] exact = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+            json["accessors"]![0]!["count"] = System.Text.Json.Nodes.JsonNode.Parse("0.2e1"));
+        Assert.Equal(2, PclFile.Open(dir.Write("exact.glb", exact)).ReadAllPoints().Count());
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(4, false)]
+    public void Glb_Is_Detected_From_Its_Points_Json_When_Its_Binary_Chunk_Is_Cut_Short(int mode, bool points)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+            json["meshes"]![0]!["primitives"]![0]!["mode"] = mode);
+        byte[] cut = glb[..^1]; // both headers unchanged, the last byte of the binary chunk gone
+        string path = dir.Write("cut.glb", cut);
+
+        if (points)
+        {
+            Assert.Equal(PclFileKind.Tiles3d, PclFile.DetectKind(path));
+            Assert.IsType<InvalidDataException>(Record.Exception(() => PclFile.Open(path).ReadAllPoints().ToList()));
+            Assert.IsType<InvalidDataException>(Record.Exception(() => Tiles3dDocument.Open(path).ReadAllPoints().ToList()));
+        }
+        else
+        {
+            // A damaged GLB of triangles is no point cloud
+            Assert.NotEqual(PclFileKind.Tiles3d, PclFile.DetectKind(path));
+        }
+    }
+
     [Fact]
     public void Glb_Refuses_A_Sparse_Accessor_Instead_Of_Reading_Only_Its_Dense_Values()
     {
