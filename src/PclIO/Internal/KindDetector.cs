@@ -89,8 +89,8 @@ internal static class KindDetector
             string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
             for (int depth = 0; depth < 5 && dir != null; depth++)
             {
-                string metadata = Path.Combine(dir, "metadata.json");
-                if (IsPotreeManifest(Path.Combine(dir, "cloud.js")) || IsPotreeManifest(metadata) || HasPotree2ManifestLayout(metadata))
+                string metadata = Path.Join(dir, "metadata.json");
+                if (IsPotreeManifest(Path.Join(dir, "cloud.js")) || IsPotreeManifest(metadata) || HasPotree2ManifestLayout(metadata))
                     return PclFileKind.Potree;
                 string? parent = Path.GetDirectoryName(dir);
                 if (parent == dir) break;
