@@ -216,7 +216,7 @@ public sealed class Tiles3dDocument : PclDocument
 
             string? version = null;
             if (assetElem.TryGetProperty("version", out var versionElem))
-                version = versionElem.GetString();
+                version = JsonValues.String(versionElem, "tileset.json");
 
             double? geometricError = null;
             if (root.TryGetProperty("geometricError", out var geElem) && geElem.TryGetDouble(out double geVal))
@@ -269,7 +269,7 @@ public sealed class Tiles3dDocument : PclDocument
                 int idx = 0;
                 foreach (var item in transformElem.EnumerateArray())
                 {
-                    localMat[idx++] = item.GetDouble();
+                    localMat[idx++] = JsonValues.Number(item, "tileset.json");
                 }
                 currentTransformColMajor = MultiplyColumnMajor4x4(parentTransformColMajor, localMat);
             }
@@ -314,9 +314,9 @@ public sealed class Tiles3dDocument : PclDocument
     {
         string? uri = null;
         if (contentElem.TryGetProperty("uri", out var uriElem))
-            uri = uriElem.GetString();
+            uri = JsonValues.String(uriElem, "tileset.json");
         else if (contentElem.TryGetProperty("url", out var urlElem))
-            uri = urlElem.GetString();
+            uri = JsonValues.String(urlElem, "tileset.json");
 
         if (string.IsNullOrEmpty(uri)) return;
 
@@ -404,7 +404,7 @@ public sealed class Tiles3dDocument : PclDocument
         {
             double[] b = new double[12];
             int i = 0;
-            foreach (var item in boxElem.EnumerateArray()) b[i++] = item.GetDouble();
+            foreach (var item in boxElem.EnumerateArray()) b[i++] = JsonValues.Number(item, "tileset.json");
 
             double cx = b[0], cy = b[1], cz = b[2];
             double rx = Math.Abs(b[3]) + Math.Abs(b[6]) + Math.Abs(b[9]);
@@ -418,7 +418,7 @@ public sealed class Tiles3dDocument : PclDocument
         {
             double[] s = new double[4];
             int i = 0;
-            foreach (var item in sphereElem.EnumerateArray()) s[i++] = item.GetDouble();
+            foreach (var item in sphereElem.EnumerateArray()) s[i++] = JsonValues.Number(item, "tileset.json");
             double cx = s[0], cy = s[1], cz = s[2], radius = s[3];
             return new PclBounds(new PclVector3(cx - radius, cy - radius, cz - radius), new PclVector3(cx + radius, cy + radius, cz + radius));
         }

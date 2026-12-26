@@ -49,14 +49,24 @@ internal static class EptHierarchy
                         throw FormatError.Corrupted($"EPT hierarchy file '{pageKey}.json' exceeds size limit of {MaxPageBytes} bytes.");
 
                     byte[] pageBytes = File.ReadAllBytes(pagePath);
-                    using var doc = JsonDocument.Parse(pageBytes);
+                    JsonDocument doc;
+                    try
+                    {
+                        doc = JsonDocument.Parse(pageBytes);
+                    }
+                    catch (JsonException ex)
+                    {
+                        throw FormatError.Corrupted($"Invalid JSON in EPT hierarchy page '{pageKey}.json': {ex.Message}");
+                    }
+
+                    using var pageDoc = doc;
                     if (doc.RootElement.ValueKind != JsonValueKind.Object)
                         throw FormatError.Corrupted($"EPT hierarchy page '{pageKey}.json' must be a JSON object.");
 
                     foreach (var prop in doc.RootElement.EnumerateObject())
                     {
                         string nodeKeyStr = prop.Name;
-                        long count = prop.Value.GetInt64();
+                        long count = JsonValues.Int64(prop.Value, "EPT hierarchy page");
 
                         if (!EptKey.TryParse(nodeKeyStr, out var nodeKey)) continue;
 

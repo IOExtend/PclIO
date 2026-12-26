@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject a 3D Tiles tileset, PNTS tile, Potree or EPT manifest whose JSON values have the wrong type with `InvalidDataException`; such files escaped as `InvalidOperationException` or `FormatException` (for example `"span": 1.5` or `"points": "3"` in `ept.json`, a number for `asset.version` or `content.uri`, a string in a PNTS `RTC_CENTER`), and broken JSON in an EPT hierarchy page escaped as a JSON reader exception. A PNTS `CONSTANT_RGBA` component outside 0 to 255 is now rejected instead of wrapping around.
 - Apply local glTF point-node quaternion rotations in scale, rotation, translation order, including accumulated tile placements; zero-length quaternions are rejected instead of being ignored.
 - Transform GLB and PNTS normals with the inverse-transpose linear placement, retaining perpendicularity under nonuniform scale, shear and reflection. Singular or numerically singular placements leave the normal unknown.
 - Restore the coordinate origins of Potree 1.4+ child nodes.

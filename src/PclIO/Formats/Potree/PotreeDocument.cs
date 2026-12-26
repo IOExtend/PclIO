@@ -171,7 +171,7 @@ public sealed class PotreeDocument : PclDocument
             fs.ReadExactly(buf);
             using var doc = JsonDocument.Parse(buf);
             return doc.RootElement.TryGetProperty("version", out var ver) &&
-                   ver.GetString() is { } v && v.StartsWith("2.");
+                   JsonValues.String(ver, "Potree metadata") is { } v && v.StartsWith("2.");
         }
         catch { return false; }
     }
@@ -199,8 +199,8 @@ public sealed class PotreeDocument : PclDocument
             if (root.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Potree manifest root must be a JSON object.");
 
-            string version = root.TryGetProperty("version", out var vElem) ? (vElem.GetString() ?? "1.0") : "1.0";
-            string octreeDir = root.TryGetProperty("octreeDir", out var odElem) ? (odElem.GetString() ?? "data") : "data";
+            string version = root.TryGetProperty("version", out var vElem) ? (JsonValues.String(vElem, "Potree metadata") ?? "1.0") : "1.0";
+            string octreeDir = root.TryGetProperty("octreeDir", out var odElem) ? (JsonValues.String(odElem, "Potree metadata") ?? "data") : "data";
 
             double? spacing = null;
             if (root.TryGetProperty("spacing", out var spElem) && spElem.TryGetDouble(out double spVal))
@@ -211,12 +211,12 @@ public sealed class PotreeDocument : PclDocument
             {
                 if (scElem.ValueKind == JsonValueKind.Number)
                 {
-                    double s = scElem.GetDouble();
+                    double s = JsonValues.Number(scElem, "Potree metadata");
                     scale = new PclVector3(s, s, s);
                 }
                 else if (scElem.ValueKind == JsonValueKind.Array && scElem.GetArrayLength() == 3)
                 {
-                    double[] s = scElem.EnumerateArray().Select(e => e.GetDouble()).ToArray();
+                    double[] s = scElem.EnumerateArray().Select(e => JsonValues.Number(e, "Potree metadata")).ToArray();
                     scale = new PclVector3(s[0], s[1], s[2]);
                 }
             }
@@ -228,12 +228,12 @@ public sealed class PotreeDocument : PclDocument
 
             if (root.TryGetProperty("boundingBox", out var bbElem) && bbElem.ValueKind == JsonValueKind.Object)
             {
-                double lx = bbElem.TryGetProperty("lx", out var lxElem) ? lxElem.GetDouble() : 0;
-                double ly = bbElem.TryGetProperty("ly", out var lyElem) ? lyElem.GetDouble() : 0;
-                double lz = bbElem.TryGetProperty("lz", out var lzElem) ? lzElem.GetDouble() : 0;
-                double ux = bbElem.TryGetProperty("ux", out var uxElem) ? uxElem.GetDouble() : 0;
-                double uy = bbElem.TryGetProperty("uy", out var uyElem) ? uyElem.GetDouble() : 0;
-                double uz = bbElem.TryGetProperty("uz", out var uzElem) ? uzElem.GetDouble() : 0;
+                double lx = bbElem.TryGetProperty("lx", out var lxElem) ? JsonValues.Number(lxElem, "Potree metadata") : 0;
+                double ly = bbElem.TryGetProperty("ly", out var lyElem) ? JsonValues.Number(lyElem, "Potree metadata") : 0;
+                double lz = bbElem.TryGetProperty("lz", out var lzElem) ? JsonValues.Number(lzElem, "Potree metadata") : 0;
+                double ux = bbElem.TryGetProperty("ux", out var uxElem) ? JsonValues.Number(uxElem, "Potree metadata") : 0;
+                double uy = bbElem.TryGetProperty("uy", out var uyElem) ? JsonValues.Number(uyElem, "Potree metadata") : 0;
+                double uz = bbElem.TryGetProperty("uz", out var uzElem) ? JsonValues.Number(uzElem, "Potree metadata") : 0;
                 min = new PclVector3(lx, ly, lz);
                 max = new PclVector3(ux, uy, uz);
                 hasBoundingBox = true;
@@ -245,12 +245,12 @@ public sealed class PotreeDocument : PclDocument
             // Tight bounding box overrides bounds if available
             if (root.TryGetProperty("tightBoundingBox", out var tbbElem) && tbbElem.ValueKind == JsonValueKind.Object)
             {
-                double lx = tbbElem.TryGetProperty("lx", out var lxElem) ? lxElem.GetDouble() : min.X;
-                double ly = tbbElem.TryGetProperty("ly", out var lyElem) ? lyElem.GetDouble() : min.Y;
-                double lz = tbbElem.TryGetProperty("lz", out var lzElem) ? lzElem.GetDouble() : min.Z;
-                double ux = tbbElem.TryGetProperty("ux", out var uxElem) ? uxElem.GetDouble() : max.X;
-                double uy = tbbElem.TryGetProperty("uy", out var uyElem) ? uyElem.GetDouble() : max.Y;
-                double uz = tbbElem.TryGetProperty("uz", out var uzElem) ? uzElem.GetDouble() : max.Z;
+                double lx = tbbElem.TryGetProperty("lx", out var lxElem) ? JsonValues.Number(lxElem, "Potree metadata") : min.X;
+                double ly = tbbElem.TryGetProperty("ly", out var lyElem) ? JsonValues.Number(lyElem, "Potree metadata") : min.Y;
+                double lz = tbbElem.TryGetProperty("lz", out var lzElem) ? JsonValues.Number(lzElem, "Potree metadata") : min.Z;
+                double ux = tbbElem.TryGetProperty("ux", out var uxElem) ? JsonValues.Number(uxElem, "Potree metadata") : max.X;
+                double uy = tbbElem.TryGetProperty("uy", out var uyElem) ? JsonValues.Number(uyElem, "Potree metadata") : max.Y;
+                double uz = tbbElem.TryGetProperty("uz", out var uzElem) ? JsonValues.Number(uzElem, "Potree metadata") : max.Z;
                 bounds = new PclBounds(new PclVector3(lx, ly, lz), new PclVector3(ux, uy, uz));
             }
 
@@ -325,15 +325,15 @@ public sealed class PotreeDocument : PclDocument
             if (root.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Potree metadata root must be a JSON object.");
 
-            string version = root.TryGetProperty("version", out var vElem) ? (vElem.GetString() ?? "2.0") : "2.0";
-            long declaredPoints = root.TryGetProperty("points", out var pElem) ? pElem.GetInt64() : 0;
+            string version = root.TryGetProperty("version", out var vElem) ? (JsonValues.String(vElem, "Potree metadata") ?? "2.0") : "2.0";
+            long declaredPoints = root.TryGetProperty("points", out var pElem) ? JsonValues.Int64(pElem, "Potree metadata") : 0;
             bool useBrotli = false;
             if (root.TryGetProperty("encoding", out var encodingElement))
             {
                 if (encodingElement.ValueKind != JsonValueKind.String)
                     throw FormatError.Corrupted("Potree 2.x 'encoding' must be a string.");
 
-                string? encoding = encodingElement.GetString();
+                string? encoding = JsonValues.String(encodingElement, "Potree metadata");
                 useBrotli = encoding == "BROTLI";
                 if (!useBrotli && encoding is not ("DEFAULT" or "UNCOMPRESSED"))
                     throw FormatError.Unsupported($"Potree 2.x point encoding '{encoding}' is not supported.");
@@ -342,14 +342,14 @@ public sealed class PotreeDocument : PclDocument
             PclVector3 scale = PclVector3.One;
             if (root.TryGetProperty("scale", out var scElem) && scElem.ValueKind == JsonValueKind.Array && scElem.GetArrayLength() == 3)
             {
-                double[] s = scElem.EnumerateArray().Select(e => e.GetDouble()).ToArray();
+                double[] s = scElem.EnumerateArray().Select(e => JsonValues.Number(e, "Potree metadata")).ToArray();
                 scale = new PclVector3(s[0], s[1], s[2]);
             }
 
             PclVector3 offset = PclVector3.Zero;
             if (root.TryGetProperty("offset", out var offElem) && offElem.ValueKind == JsonValueKind.Array && offElem.GetArrayLength() == 3)
             {
-                double[] o = offElem.EnumerateArray().Select(e => e.GetDouble()).ToArray();
+                double[] o = offElem.EnumerateArray().Select(e => JsonValues.Number(e, "Potree metadata")).ToArray();
                 offset = new PclVector3(o[0], o[1], o[2]);
             }
 
@@ -359,8 +359,8 @@ public sealed class PotreeDocument : PclDocument
                 if (bbElem.TryGetProperty("min", out var minElem) && minElem.ValueKind == JsonValueKind.Array && minElem.GetArrayLength() == 3 &&
                     bbElem.TryGetProperty("max", out var maxElem) && maxElem.ValueKind == JsonValueKind.Array && maxElem.GetArrayLength() == 3)
                 {
-                    double[] min = minElem.EnumerateArray().Select(e => e.GetDouble()).ToArray();
-                    double[] max = maxElem.EnumerateArray().Select(e => e.GetDouble()).ToArray();
+                    double[] min = minElem.EnumerateArray().Select(e => JsonValues.Number(e, "Potree metadata")).ToArray();
+                    double[] max = maxElem.EnumerateArray().Select(e => JsonValues.Number(e, "Potree metadata")).ToArray();
                     bounds = new PclBounds(new PclVector3(min[0], min[1], min[2]), new PclVector3(max[0], max[1], max[2]));
                 }
             }
@@ -407,7 +407,7 @@ public sealed class PotreeDocument : PclDocument
                 // coordinate layout and a finite, non-degenerate root voxel.
                 var positions = attrsElem.EnumerateArray().Where(IsPositionAttribute).ToArray();
                 bool spatial = positions.Length == 1
-                    && positions[0].TryGetProperty("type", out var t) && t.GetString() == "int32"
+                    && positions[0].TryGetProperty("type", out var t) && JsonValues.String(t, "Potree metadata") == "int32"
                     && positions[0].TryGetProperty("size", out var size) && size.TryGetInt32(out int bytes) && bytes == 12
                     && layout.PosIsInt32 && scale.X > 0 && scale.Y > 0 && scale.Z > 0
                     && bounds.Size.X > 0 && bounds.Size.Y > 0 && bounds.Size.Z > 0
@@ -432,7 +432,7 @@ public sealed class PotreeDocument : PclDocument
                 nodes = [new PotreeNode(octreeBinPath, 0, binLength, pointCount)];
             }
 
-            string scanName = root.TryGetProperty("name", out var nameElem) ? (nameElem.GetString() ?? "Potree") : "Potree";
+            string scanName = root.TryGetProperty("name", out var nameElem) ? (JsonValues.String(nameElem, "Potree metadata") ?? "Potree") : "Potree";
             var scan = new PotreeScan("0", scanName, pointCount, bounds, layout, nodes, sharedNodeFile: octreeBinPath, brotliLayout: brotliLayout);
 
             return new PotreeDocument(
@@ -451,8 +451,8 @@ public sealed class PotreeDocument : PclDocument
 
     private static bool IsPositionAttribute(JsonElement attribute) =>
         attribute.ValueKind == JsonValueKind.Object && attribute.TryGetProperty("name", out var name)
-        && (string.Equals(name.GetString(), "position", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(name.GetString(), "position_cartesian", StringComparison.OrdinalIgnoreCase));
+        && (string.Equals(JsonValues.String(name, "Potree metadata"), "position", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(JsonValues.String(name, "Potree metadata"), "position_cartesian", StringComparison.OrdinalIgnoreCase));
 
     private static string? ReadProjection(JsonElement manifest, List<string> warnings)
     {
@@ -462,7 +462,7 @@ public sealed class PotreeDocument : PclDocument
         string? projection;
         try
         {
-            projection = value.GetString();
+            projection = JsonValues.String(value, "Potree metadata");
         }
         catch (InvalidOperationException)
         {

@@ -234,7 +234,7 @@ public sealed class PntsScan : PclScan
             {
                 double[] rtc = new double[3];
                 int i = 0;
-                foreach (var item in rtcElem.EnumerateArray()) rtc[i++] = item.GetDouble();
+                foreach (var item in rtcElem.EnumerateArray()) rtc[i++] = JsonValues.Number(item, "PNTS table");
                 rtcCenter = new PclVector3(rtc[0], rtc[1], rtc[2]);
             }
 
@@ -266,12 +266,12 @@ public sealed class PntsScan : PclScan
 
                 double[] qvo = new double[3];
                 int idx = 0;
-                foreach (var item in qvoElem.EnumerateArray()) qvo[idx++] = item.GetDouble();
+                foreach (var item in qvoElem.EnumerateArray()) qvo[idx++] = JsonValues.Number(item, "PNTS table");
                 qOffset = new PclVector3(qvo[0], qvo[1], qvo[2]);
 
                 double[] qvs = new double[3];
                 idx = 0;
-                foreach (var item in qvsElem.EnumerateArray()) qvs[idx++] = item.GetDouble();
+                foreach (var item in qvsElem.EnumerateArray()) qvs[idx++] = JsonValues.Number(item, "PNTS table");
                 qScale = new PclVector3(qvs[0], qvs[1], qvs[2]);
             }
             else if (pointCount > 0)
@@ -309,7 +309,7 @@ public sealed class PntsScan : PclScan
                 colorFormat = ColorFormat.ConstantRgba;
                 byte[] rgba = new byte[4];
                 int idx = 0;
-                foreach (var item in crgbaElem.EnumerateArray()) rgba[idx++] = (byte)item.GetInt32();
+                foreach (var item in crgbaElem.EnumerateArray()) rgba[idx++] = JsonValues.Byte(item, "PNTS table");
                 constantColor = new PclColor(rgba[0], rgba[1], rgba[2], rgba[3]);
             }
 
@@ -399,7 +399,7 @@ public sealed class PntsScan : PclScan
                     int i = 0;
                     foreach (var item in propElem.EnumerateArray())
                     {
-                        values[i++] = (float)item.GetDouble();
+                        values[i++] = (float)JsonValues.Number(item, "PNTS table");
                     }
                     return new BatchProperty { Name = name, IsBinary = false, JsonArray = values };
                 }
@@ -408,7 +408,7 @@ public sealed class PntsScan : PclScan
                     propElem.TryGetProperty("byteOffset", out var boElem) && boElem.TryGetInt32(out int byteOffset) && byteOffset >= 0 &&
                     propElem.TryGetProperty("componentType", out var ctElem))
                 {
-                    string? compType = ctElem.GetString();
+                    string? compType = JsonValues.String(ctElem, "PNTS table");
                     int compBytes = GetComponentTypeSize(compType);
                     if (compBytes > 0 && byteOffset + pointCount * (long)compBytes <= btBinLen)
                     {
