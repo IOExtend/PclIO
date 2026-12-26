@@ -523,23 +523,27 @@ internal static class KindDetector
             // The probe reached the end of the stream, so a last line without a newline is complete
             bool atEnd = got < toRead || (stream.CanSeek && origin + got >= length);
 
-            // Nonblank lines in order; null stands for a line longer than the probe looks at, which ends the list
+            // Nonblank lines in order, ended at LF, CRLF or CR as the reader ends them; null stands for a line longer
+            // than the probe looks at, which ends the list
             var lines = new List<string?>(16);
             int pos = 0;
             while (pos < got && lines.Count < 16)
             {
-                int end = Array.IndexOf(buffer, (byte)'\n', pos, got - pos);
-                int next = end + 1;
+                int end = headSpan[pos..].IndexOfAny((byte)'\n', (byte)'\r');
+                int next;
                 if (end < 0)
                 {
                     if (!atEnd) break;
                     end = got;
                     next = got;
                 }
+                else
+                {
+                    end += pos;
+                    next = buffer[end] == (byte)'\r' && end + 1 < got && buffer[end + 1] == (byte)'\n' ? end + 2 : end + 1;
+                }
 
                 int lineLen = end - pos;
-                if (lineLen > 0 && buffer[end - 1] == (byte)'\r') lineLen--;
-
                 if (lineLen > 4096)
                 {
                     lines.Add(null);
@@ -559,39 +563,27 @@ internal static class KindDetector
             string firstLine = lines[0]!;
             string? secondLine = lines.Count > 1 ? lines[1] : null;
 
-            // A count line starts one or more sections, each a count and that many point rows, as the reader takes
-            // them. The lines are weighed in order, and once a point row inside a section has shown that the file is
-            // PTS, what comes later (a wide row past the probe, a text tail, a count the reader rejects) is left to
-            // the reader. Without a point row, only a .pts file, or a lone zero count, is PTS.
+            // A count line starts one or more sections. Empty sections ("0") may come first; the first point row
+            // after them decides, and the rows after it are left to the reader. Without a point row, only a .pts
+            // file, or a lone zero count, is PTS.
             if (IsPtsCountToken(firstLine))
             {
-                bool sawPoint = false;
-                bool expectCount = true;
-                long remaining = 0;
-                int sectionColumns = -1;
+                long open = 0;
                 foreach (string? line in lines)
                 {
-                    if (line is null) return sawPoint;
-                    if (expectCount)
+                    if (line is null) return false;
+                    if (IsPtsCountToken(line))
                     {
-                        if (!IsPtsCountToken(line))
-                            return sawPoint || extension == ".pts"; // the tail the reader warns about
-                        if (!long.TryParse(line, NumberStyles.Integer, CultureInfo.InvariantCulture, out remaining) || remaining < 0)
-                            return sawPoint || extension == ".pts"; // a count the reader reports
-                        expectCount = remaining == 0;
-                        sectionColumns = -1;
+                        // A count while the section before it still expects points is no PTS
+                        if (open != 0) return false;
+                        if (!long.TryParse(line, NumberStyles.Integer, CultureInfo.InvariantCulture, out open) || open < 0)
+                            return extension == ".pts"; // a count the reader reports
                         continue;
                     }
 
-                    // A count inside a section that is not finished, or a row that is not a point, is no PTS
-                    if (!IsNumericPtsLine(line, out int cols)) return false;
-                    if (sectionColumns >= 0 && cols != sectionColumns) return false;
-                    sectionColumns = cols;
-                    sawPoint = true;
-                    expectCount = --remaining == 0;
+                    return open > 0 && IsNumericPtsLine(line, out _);
                 }
 
-                if (sawPoint) return true;
                 if (lines.Count == 1)
                     return long.TryParse(firstLine, NumberStyles.Integer, CultureInfo.InvariantCulture, out long only) && only == 0;
                 return extension == ".pts";

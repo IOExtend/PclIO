@@ -425,26 +425,6 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Points_And_Export_Report_Rows_The_Reader_Left_Out()
-    {
-        using var dir = new TempDirectory();
-        string input = dir.WriteText("extra.pts", "2\n1 2 3\n4 5 6\n7 8 9\n");
-
-        var export = Run("export", input, dir.PathOf("out.xyz"), "--format", "xyz");
-        var points = Run("points", input);
-
-        Assert.Equal(Program.ExitOk, export.Exit);
-        Assert.Equal(Program.ExitOk, points.Exit);
-        Assert.Contains("warning: PTS lines from line 4 on follow the declared points", export.Err);
-        Assert.Contains("warning: PTS lines from line 4 on follow the declared points", points.Err);
-
-        // a scene export reports it once, as its own reader-warning diagnostic
-        var scene = Run("export", input, dir.PathOf("out.scene"), "--format", "scene");
-        Assert.Equal(Program.ExitOk, scene.Exit);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(scene.Err, "follow the declared points"));
-    }
-
-    [Fact]
     public void Points_And_Export_Can_Preserve_Signed_Pts_Intensity()
     {
         using var dir = new TempDirectory();

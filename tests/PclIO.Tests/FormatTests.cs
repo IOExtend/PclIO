@@ -4289,6 +4289,86 @@ public sealed class FormatTests
             PtsDocument.Open(dir.WriteText("long.pts", "1\n" + longLine)));
     }
 
+    [Fact]
+    public void PclFile_Opens_A_Pts_Section_Whose_Later_Row_Has_An_Empty_Alpha()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("alpha.pts", "3\n1 2 3 10 20 30 40 50\n4 5 6 10 20 30 40 51\n7 8 9 10 20 30 40 missing\n");
+
+        Assert.Equal(PclFileKind.Pts, PclFile.DetectKind(path));
+        using var doc = PclFile.Open(path);
+        var points = doc.ReadAllPoints().ToList();
+        Assert.Equal(3, points.Count);
+        Assert.Equal((byte)255, points[2].Color!.Value.A);
+    }
+
+    [Fact]
+    public void PclFile_Opens_Pts_With_Lines_Ended_By_LF_And_CR()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("mixed.pts", "4\n1 2 3\n4 5 6\n7 8 9\r10 11 12\r");
+
+        using var doc = PclFile.Open(path);
+        Assert.Equal(4, doc.ReadAllPoints().Count());
+    }
+
+    [Theory]
+    [InlineData("utf-16le")]
+    [InlineData("utf-32be")]
+    public void Pts_Does_Not_Read_A_Partial_Character_At_The_End_As_The_End(string kind)
+    {
+        using var dir = new TempDirectory();
+        System.Text.Encoding encoding = kind == "utf-16le" ? new System.Text.UnicodeEncoding(false, true) : new System.Text.UTF32Encoding(true, true);
+        byte[] intact = [.. encoding.GetPreamble(), .. encoding.GetBytes("2\n1 2 3\n4 5 6")];
+        using (var doc = PtsDocument.Open(dir.Write("intact.pts", intact)))
+        {
+            Assert.Equal(2, doc.ReadAllPoints().Count());
+        }
+
+        byte[] damaged = [.. intact, .. kind == "utf-16le" ? new byte[] { 0x37 } : [0, 0, 0]];
+        Assert.ThrowsAny<InvalidDataException>(() =>
+        {
+            using var doc = PtsDocument.Open(dir.Write("damaged.pts", damaged));
+            doc.ReadAllPoints().ToList();
+        });
+    }
+
+    [Fact]
+    public void Pts_Line_Source_Reads_No_Further_Than_The_Section_End()
+    {
+        byte[] bytes = System.Text.Encoding.ASCII.GetBytes("1\n1 2 3\n" + "2\n" + string.Concat(Enumerable.Repeat("4 5 6\n", 20000)));
+        using var stream = new ReadCountingStream(bytes);
+        long start;
+        long end;
+        using (var discovery = PtsLineSource.Open(stream, 0))
+        {
+            discovery.ReadLine();
+            start = discovery.Offset;
+            discovery.ReadLine();
+            end = discovery.Offset;
+        }
+
+        stream.BytesRead = 0;
+        using var section = PtsLineSource.Open(stream, start, end);
+        Assert.Equal("1 2 3", section.ReadLine());
+        Assert.Null(section.ReadLine());
+        Assert.True(stream.BytesRead <= 4 + (end - start), $"read {stream.BytesRead} bytes");
+    }
+
+    private sealed class ReadCountingStream(byte[] data) : MemoryStream(data, writable: false)
+    {
+        public long BytesRead { get; set; }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int read = base.Read(buffer, offset, count);
+            BytesRead += read;
+            return read;
+        }
+
+        // A span read of a derived MemoryStream goes through the array overload above, so it is counted once
+    }
+
     // ---- Leica Cyclone PTX ------------------------------------------------------------------------------------
 
     [Fact]
