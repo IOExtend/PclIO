@@ -5617,6 +5617,93 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void Glb_Rejects_A_Declared_Length_Shorter_Than_Its_Headers()
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints([new(1, 2, 3)]);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(8), 12);
+        Assert.IsType<InvalidDataException>(Record.Exception(() => Tiles3dDocument.Open(dir.Write("short.glb", glb))));
+    }
+
+    [Theory]
+    [InlineData("COLOR_0", "\"1\"")]
+    [InlineData("COLOR_0", "99")]
+    [InlineData("POSITION", "-1")]
+    public void Glb_Rejects_An_Attribute_Index_Of_The_Wrong_Type_Or_Out_Of_Range(string attribute, string value)
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Color: new PclColor(1, 2, 3, 255)) };
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasColors: true), json =>
+            json["meshes"]![0]!["primitives"]![0]!["attributes"]![attribute] = System.Text.Json.Nodes.JsonNode.Parse(value));
+
+        Assert.IsType<InvalidDataException>(ReadGlb(dir, glb));
+    }
+
+    [Theory]
+    [InlineData("mesh", "\"0\"")]
+    [InlineData("translation", "[10, 0]")]
+    [InlineData("translation", "\"10 0 0\"")]
+    [InlineData("translation", "[1e400, 0, 0]")]
+    [InlineData("scale", "2")]
+    [InlineData("rotation", "[0, 0, 1]")]
+    [InlineData("matrix", "[1, 0, 0, 1]")]
+    public void Glb_Rejects_A_Present_Node_Value_Of_The_Wrong_Shape(string property, string value)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints([new(1, 2, 3)]), json =>
+        {
+            json["nodes"] = System.Text.Json.Nodes.JsonNode.Parse("[{\"mesh\":0}]");
+            json["nodes"]![0]![property] = System.Text.Json.Nodes.JsonNode.Parse(value);
+        });
+
+        Assert.IsType<InvalidDataException>(ReadGlb(dir, glb));
+    }
+
+    [Fact]
+    public void Glb_Keeps_The_Identity_Placement_Without_A_Node_Transform()
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints([new(1, 2, 3)]), json =>
+            json["nodes"] = System.Text.Json.Nodes.JsonNode.Parse("[{\"mesh\":0}]"));
+
+        var point = Assert.Single(Tiles3dDocument.Open(dir.Write("plain.glb", glb)).ReadAllPoints());
+        Assert.Equal(1.0, point.X, 4);
+        Assert.Equal(3.0, point.Z, 4);
+    }
+
+    [Fact]
+    public void Glb_Rejects_An_Accessor_That_Runs_Past_Its_Buffer_View()
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Color: new PclColor(1, 2, 3, 255)), new PntsSamplePoint(4, 5, 6, Color: new PclColor(4, 5, 6, 255)) };
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasColors: true);
+        // the positions start 8 bytes into their 24-byte view: the second point would read colour bytes
+        byte[] shifted = EditGlbJson(glb, json =>
+            json["accessors"]![(int)json["meshes"]![0]!["primitives"]![0]!["attributes"]!["POSITION"]!]!["byteOffset"] = 8);
+        Assert.IsType<InvalidDataException>(ReadGlb(dir, shifted));
+
+        foreach (string length in new[] { "\"24\"", "0" })
+        {
+            byte[] edited = EditGlbJson(glb, json => json["bufferViews"]![0]!["byteLength"] = System.Text.Json.Nodes.JsonNode.Parse(length));
+            Assert.IsType<InvalidDataException>(ReadGlb(dir, edited));
+        }
+
+        byte[] noLength = EditGlbJson(glb, json => json["bufferViews"]![0]!.AsObject().Remove("byteLength"));
+        Assert.IsType<InvalidDataException>(ReadGlb(dir, noLength));
+    }
+
+    [Fact]
+    public void Glb_Rejects_Attributes_With_More_Elements_Than_Positions()
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Color: new PclColor(1, 2, 3, 255)), new PntsSamplePoint(4, 5, 6, Color: new PclColor(4, 5, 6, 255)) };
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasColors: true), json =>
+            json["accessors"]![(int)json["meshes"]![0]!["primitives"]![0]!["attributes"]!["POSITION"]!]!["count"] = 1);
+
+        Assert.IsType<InvalidDataException>(ReadGlb(dir, glb));
+    }
+
+    [Fact]
     public void Glb_Reads_Points_Mode0()
     {
         using var dir = new TempDirectory();
