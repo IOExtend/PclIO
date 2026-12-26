@@ -143,8 +143,8 @@ public sealed class PtsDocument : PclDocument
             {
                 string? firstPointLine = NextNonEmptyLine(reader, ref lineIndex)
                     ?? throw FormatError.Truncated("PTS points");
-                sections.Add(ReadLayout(firstPointLine, ranges, (int)lineIndex, hasCount: true, declaredCount: count, countLine)
-                    with { PointsOffset = pointsOffset });
+                var layout = ReadLayout(firstPointLine, ranges, (int)lineIndex, hasCount: true, declaredCount: count, countLine);
+                sections.Add(layout with { PointsOffset = pointsOffset });
 
                 long seen = 1;
                 string? pointLine;
