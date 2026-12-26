@@ -99,11 +99,15 @@ public sealed class XyzDocument : PclDocument
 
         Span<Range> ranges = stackalloc Range[64];
 
-        // Find the first relevant line (header candidate or first data line). A commented header holds only if the
-        // first data line fits it; otherwise it is just a comment, as format detection takes it too.
+        // Find the first relevant line (header candidate or first data line). The first comment that names X, Y and Z
+        // after the built-in trimming is the header, as before. A heading after a custom TextCommentPrefix, such as
+        // "% x y z", takes its place only when the first data line has exactly its fields, with numbers under X, Y
+        // and Z; otherwise the file reads as it did.
         string? firstDataLine = null;
         long firstDataLineIndex = 0;
         string? firstCandidateRaw = null;
+        string? customHeader = null;
+        long customHeaderIndex = 0;
         while ((line = reader.ReadLine()) != null)
         {
             lineIndex++;
@@ -116,38 +120,54 @@ public sealed class XyzDocument : PclDocument
             if (trimmed.StartsWith(commentPrefix, StringComparison.Ordinal) ||
                 trimmed.StartsWith("//", StringComparison.Ordinal))
             {
+                // Once the header is found, the lines up to the first data line are only looked through
+                if (firstCandidateIsCommentHeader || options?.TextColumns != null) continue;
+
                 // Check if this comment line is an explicit header, e.g. "# x,y,z" or "// x y z"
-                string stripped = StripCommentPrefix(trimmed, commentPrefix, options?.TextDelimiter);
-                if (firstCandidateLine == null && stripped.Length > 0 && options?.TextColumns == null)
+                string? custom = StripCustomCommentPrefix(trimmed, commentPrefix, options?.TextDelimiter);
+                if (customHeader == null && custom is { Length: > 0 } && IsHeaderLine(custom, options?.TextDelimiter, ranges))
                 {
-                    char candDelim = options?.TextDelimiter ?? DetectDelimiter(stripped);
-                    int candCount = SplitTokens(stripped.AsSpan(), candDelim, ranges);
-                    if (IsHeaderTokens(stripped.AsSpan(), ranges, candCount, out _, out _, out _))
-                    {
-                        firstCandidateLine = stripped;
-                        firstCandidateLineIndex = lineIndex;
-                        firstCandidateIsCommentHeader = true;
-                    }
+                    customHeader = custom;
+                    customHeaderIndex = lineIndex;
+                }
+
+                string stripped = trimmed.TrimStart('#', '/', ' ');
+                if (stripped.Length > 0 && IsHeaderLine(stripped, options?.TextDelimiter, ranges))
+                {
+                    firstCandidateLine = stripped;
+                    firstCandidateLineIndex = lineIndex;
+                    firstCandidateIsCommentHeader = true;
                 }
                 continue;
             }
 
+            if (customHeader != null &&
+                CommentHeaderFits(customHeader, line, options?.TextDelimiter ?? DetectDelimiter(customHeader), ranges))
+            {
+                firstCandidateLine = customHeader;
+                firstCandidateLineIndex = customHeaderIndex;
+                firstCandidateIsCommentHeader = true;
+            }
+
             if (firstCandidateIsCommentHeader)
             {
-                char candDelim = options?.TextDelimiter ?? DetectDelimiter(firstCandidateLine!);
-                if (CommentHeaderFits(firstCandidateLine!, line, candDelim, ranges))
-                {
-                    firstDataLine = line;
-                    firstDataLineIndex = lineIndex;
-                    break;
-                }
-                firstCandidateIsCommentHeader = false;
+                firstDataLine = line;
+                firstDataLineIndex = lineIndex;
+                break;
             }
 
             firstCandidateLine = trimmed;
             firstCandidateRaw = line;
             firstCandidateLineIndex = lineIndex;
             break;
+        }
+
+        // A file of comments that ends before any data line keeps its heading
+        if (firstCandidateLine == null && customHeader != null)
+        {
+            firstCandidateLine = customHeader;
+            firstCandidateLineIndex = customHeaderIndex;
+            firstCandidateIsCommentHeader = true;
         }
 
         if (firstCandidateLine == null)
@@ -460,41 +480,49 @@ public sealed class XyzDocument : PclDocument
         return ' ';
     }
 
-    // Text of a comment line after its marker, trimmed of '#', '/' and spaces as the built-in markers are. A custom
-    // TextCommentPrefix is removed first, and again after spaces ("% % x y z"), unless the explicit delimiter is
-    // part of it ("%%z%y%x" with a '%' delimiter keeps its empty first field). A line that starts with a built-in
-    // marker is trimmed as before whatever the prefix, so "//z y x" keeps its z under a "//z" prefix.
-    internal static string StripCommentPrefix(string line, string commentPrefix, char? delimiter = null)
+    // Text of a comment line after a custom TextCommentPrefix, or null for a line that does not start with it or
+    // that starts with a built-in marker. The prefix is removed again after spaces ("% % x y z"), unless the explicit
+    // delimiter is part of it ("%%z%y%x" with a '%' delimiter keeps its empty first field); the built-in trimming of
+    // '#', '/' and spaces follows.
+    internal static string? StripCustomCommentPrefix(string line, string commentPrefix, char? delimiter = null)
     {
         ReadOnlySpan<char> rest = line.AsSpan();
-        bool builtIn = rest.StartsWith("#", StringComparison.Ordinal) || rest.StartsWith("//", StringComparison.Ordinal);
-        if (!builtIn && commentPrefix.Length > 0 && rest.StartsWith(commentPrefix, StringComparison.Ordinal))
+        if (commentPrefix.Length == 0 || commentPrefix == "#" || !rest.StartsWith(commentPrefix, StringComparison.Ordinal) ||
+            rest.StartsWith("#", StringComparison.Ordinal) || rest.StartsWith("//", StringComparison.Ordinal))
         {
-            bool repeat = delimiter is not char d || !commentPrefix.Contains(d);
-            while (true)
-            {
-                rest = rest[commentPrefix.Length..];
-                if (!repeat) break;
-                var next = rest.TrimStart(' ');
-                if (!next.StartsWith(commentPrefix, StringComparison.Ordinal)) break;
-                rest = next;
-            }
+            return null;
+        }
+
+        bool repeat = delimiter is not char d || !commentPrefix.Contains(d);
+        while (true)
+        {
+            rest = rest[commentPrefix.Length..];
+            if (!repeat) break;
+            var next = rest.TrimStart(' ');
+            if (!next.StartsWith(commentPrefix, StringComparison.Ordinal)) break;
+            rest = next;
         }
         return rest.TrimStart(['#', '/', ' ']).ToString();
     }
 
-    // Whether a commented header describes the first data line: it has at least the header's fields, and those under
-    // X, Y and Z are numbers, as format detection requires
+    private static bool IsHeaderLine(string text, char? delimiter, Span<Range> ranges)
+    {
+        char candDelim = delimiter ?? DetectDelimiter(text);
+        int candCount = SplitTokens(text.AsSpan(), candDelim, ranges);
+        return IsHeaderTokens(text.AsSpan(), ranges, candCount, out _, out _, out _);
+    }
+
+    // Whether a commented header describes the first data line: the line, split as point lines are, has exactly the
+    // header's fields, and those under X, Y and Z are numbers
     private static bool CommentHeaderFits(string header, string dataLine, char delimiter, Span<Range> ranges)
     {
         int headerCount = SplitTokens(header.AsSpan(), delimiter, ranges);
         if (!IsHeaderTokens(header.AsSpan(), ranges, headerCount, out int x, out int y, out int z)) return false;
-        string data = dataLine.Trim();
-        int dataCount = SplitTokens(data.AsSpan(), delimiter, ranges);
-        if (dataCount < headerCount) return false;
-        return double.TryParse(data.AsSpan()[ranges[x]], NumberStyles.Float, CultureInfo.InvariantCulture, out _) &&
-               double.TryParse(data.AsSpan()[ranges[y]], NumberStyles.Float, CultureInfo.InvariantCulture, out _) &&
-               double.TryParse(data.AsSpan()[ranges[z]], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+        int dataCount = SplitTokens(dataLine.AsSpan(), delimiter, ranges);
+        if (dataCount != headerCount) return false;
+        return double.TryParse(dataLine.AsSpan()[ranges[x]], NumberStyles.Float, CultureInfo.InvariantCulture, out _) &&
+               double.TryParse(dataLine.AsSpan()[ranges[y]], NumberStyles.Float, CultureInfo.InvariantCulture, out _) &&
+               double.TryParse(dataLine.AsSpan()[ranges[z]], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
     }
 
     internal static int SplitTokens(ReadOnlySpan<char> line, char delimiter, Span<Range> ranges)

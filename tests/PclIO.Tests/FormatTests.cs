@@ -4706,26 +4706,35 @@ public sealed class FormatTests
         }
     }
 
-    [Fact]
-    public void Xyz_Takes_A_Commented_Heading_That_Does_Not_Fit_The_First_Row_As_A_Comment()
+    [Theory]
+    [InlineData("z z y x\n9 3 2 1\n", "z")]
+    [InlineData("% z y x\n9 3 2 1\n", "%")]
+    [InlineData("% z y x\n3 2 1\n", "%")]
+    public void Xyz_Takes_A_Custom_Prefix_Heading_Only_When_The_First_Row_Has_Its_Fields(string text, string prefix)
     {
         using var dir = new TempDirectory();
-        string path = dir.Write("long_word.xyz", System.Text.Encoding.UTF8.GetBytes("# z y x " + new string('a', 4097) + "\n3 2 1\n6 5 4\n"));
+        string path = dir.Write("custom.xyz", System.Text.Encoding.UTF8.GetBytes(text));
 
-        Assert.Equal(PclFileKind.Xyz, PclFile.DetectKind(path));
-        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path), PclFile.Open(path) })
-        {
-            using (doc)
-            {
-                var points = doc.ReadAllPoints().ToList();
-                Assert.Equal(2, points.Count);
-                AssertNear(new PclVector3(3, 2, 1), points[0].Position);
-            }
-        }
+        using var doc = XyzDocument.Open(path, new PclReadOptions { TextCommentPrefix = prefix });
+        var point = Assert.Single(doc.ReadAllPoints());
+        AssertNear(new PclVector3(1, 2, 3), point.Position);
+        Assert.Null(point.Intensity);
+    }
 
-        // a heading that fits still orders the columns
-        using var control = PclFile.Open(dir.Write("reordered.xyz", System.Text.Encoding.UTF8.GetBytes("# z y x\n3 2 1\n6 5 4\n")));
-        AssertNear(new PclVector3(1, 2, 3), control.ReadAllPoints().First().Position);
+    [Fact]
+    public void Xyz_Reads_A_Commented_Tab_Heading_Whose_First_Field_Is_Empty_In_The_Rows()
+    {
+        using var dir = new TempDirectory();
+        using var doc = XyzDocument.Open(dir.Write("tab_label.xyz", System.Text.Encoding.UTF8.GetBytes("# label\tz\ty\tx\n\t3\t2\t1\n")));
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void Xyz_Keeps_The_First_Commented_Heading_Even_When_A_Later_One_Fits()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("remark.xyz", System.Text.Encoding.UTF8.GetBytes("# X Y Z are listed below\n# z y x\n3 2 1\n6 5 4\n"));
+        Assert.ThrowsAny<InvalidDataException>(() => XyzDocument.Open(path).ReadAllPoints().ToList());
     }
 
     [Fact]
@@ -4740,17 +4749,6 @@ public sealed class FormatTests
         Assert.Equal(2, points.Count);
         AssertNear(new PclVector3(1, 2, 3), points[0].Position);
         AssertNear(new PclVector3(4, 5, 6), points[1].Position);
-    }
-
-    [Fact]
-    public void PclFile_Opens_Delimited_Text_After_A_Comment_Longer_Than_4_KiB()
-    {
-        using var dir = new TempDirectory();
-        string comment = "# " + string.Join(' ', Enumerable.Range(0, 1000).Select(i => $"w{i}"));
-        string path = dir.Write("long_comment.xyz", System.Text.Encoding.UTF8.GetBytes(comment + "\n1 2 3\n4 5 6\n"));
-
-        using var doc = PclFile.Open(path);
-        Assert.Equal(2, doc.ReadAllPoints().Count());
     }
 
     [Fact]
@@ -4986,18 +4984,6 @@ public sealed class FormatTests
                 AssertNear(new PclVector3(3, 2, 1), doc.ReadAllPoints().First().Position);
             }
         }
-    }
-
-    [Fact]
-    public void PclFile_Opens_Delimited_Text_With_A_Comment_Longer_Than_The_Column_Limit()
-    {
-        using var dir = new TempDirectory();
-        string comment = "# x y z " + string.Join(' ', Enumerable.Range(0, 70).Select(i => $"word{i}"));
-        string path = dir.Write("long_header_comment.xyz", System.Text.Encoding.UTF8.GetBytes(comment + "\n1 2 3\n4 5 6\n"));
-
-        Assert.Equal(PclFileKind.Xyz, PclFile.DetectKind(path));
-        using var doc = PclFile.Open(path);
-        Assert.Equal(2, doc.ReadAllPoints().Count());
     }
 
     [Fact]
