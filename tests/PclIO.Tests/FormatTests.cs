@@ -4657,6 +4657,28 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void Xyz_Refuses_An_Overwide_Heading_That_Reorders_The_Axes_And_Skips_One_In_The_Default_Order()
+    {
+        using var dir = new TempDirectory();
+        string extra = string.Join(',', Enumerable.Range(0, 62).Select(i => $"c{i}"));
+        string reordered = dir.Write("reordered.csv", System.Text.Encoding.UTF8.GetBytes($"# z,y,x,{extra}\n3,2,1\n6,5,4\n"));
+        string ordered = dir.Write("ordered.csv", System.Text.Encoding.UTF8.GetBytes($"# x,y,z,{extra}\n1,2,3\n4,5,6\n"));
+        string narrow = dir.Write("narrow.csv", System.Text.Encoding.UTF8.GetBytes("# z,y,x\n3,2,1\n6,5,4\n"));
+
+        Assert.IsType<NotSupportedException>(Record.Exception(() => XyzDocument.Open(reordered).ReadAllPoints().ToList()));
+        using (var doc = XyzDocument.Open(ordered))
+        {
+            var points = doc.ReadAllPoints().ToList();
+            AssertNear(new PclVector3(1, 2, 3), points[0].Position);
+            AssertNear(new PclVector3(4, 5, 6), points[1].Position);
+        }
+
+        // The same reordering within the column limit is honoured
+        using var control = XyzDocument.Open(narrow);
+        AssertNear(new PclVector3(1, 2, 3), control.ReadAllPoints().First().Position);
+    }
+
+    [Fact]
     public void Xyz_Reads_TextColumns_Wider_Than_The_Column_Limit_When_The_Read_Columns_Fit()
     {
         using var dir = new TempDirectory();
@@ -4753,6 +4775,28 @@ public sealed class FormatTests
 
         using var control = XyzDocument.Open(heading, options);
         AssertNear(new PclVector3(4, 5, 6), Assert.Single(control.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void Xyz_Keeps_A_Heading_That_Does_Not_Fit_The_TextColumns_Width_As_A_Heading()
+    {
+        using var dir = new TempDirectory();
+        var options = new PclReadOptions { TextColumns = "ignored,ignored,ignored,z,y,x,intensity" };
+        string path = dir.Write("own_heading.csv", System.Text.Encoding.UTF8.GetBytes("x,y,z,100,200,300\n0,0,0,3,2,1,42\n"));
+        string unnamed = dir.Write("short_row.csv", System.Text.Encoding.UTF8.GetBytes("a,b,c,100,200,300\n0,0,0,3,2,1,42\n"));
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path, options), PclFile.Open(path, options) })
+        {
+            using (doc)
+            {
+                var point = Assert.Single(doc.ReadAllPoints());
+                AssertNear(new PclVector3(1, 2, 3), point.Position);
+                Assert.Equal(42f, point.Intensity);
+            }
+        }
+
+        // A first row of the wrong width with no names is still an error
+        Assert.IsType<InvalidDataException>(Record.Exception(() => XyzDocument.Open(unnamed, options).ReadAllPoints().ToList()));
     }
 
     [Theory]

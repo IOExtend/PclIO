@@ -170,6 +170,14 @@ public sealed class XyzDocument : PclDocument
                 isData = IsCoordinateLineNumeric(candidate.AsSpan(), ranges, candTokens, layout);
             }
 
+            // A line that names x, y and z but has another width than the layout is the file's own heading, even when
+            // the fields the layout reads happen to be numbers.
+            if (isData && candTokens != layout.TotalColumns &&
+                IsHeaderTokens(candidate.AsSpan(), ranges, candTokens, out _, out _, out _))
+            {
+                isData = false;
+            }
+
             if (!isData)
             {
                 hasHeader = true;
@@ -506,10 +514,13 @@ public sealed class XyzDocument : PclDocument
         xIdx = -1;
         yIdx = -1;
         zIdx = -1;
-        // SplitTokens stores at most ranges.Length tokens; a longer line (a long comment) is no header
-        if (count < 3 || count > ranges.Length) return false;
+        if (count < 3) return false;
 
-        for (int i = 0; i < count; i++)
+        // SplitTokens stores at most ranges.Length tokens. A longer line is a long comment, unless the fields that were
+        // stored name x, y and z: that is a heading too wide to read, and if it orders the axes otherwise, reading the
+        // points in the default order would swap them, so it is refused.
+        bool overwide = count > ranges.Length;
+        for (int i = 0; i < Math.Min(count, ranges.Length); i++)
         {
             string t = span[ranges[i]].Trim([' ', '\t', '\"', '\'']).ToString().ToLowerInvariant();
             if (t is "x" or "coord_x" or "coordx" or "pos_x" or "posx" or "easting" or "x_coord") xIdx = i;
@@ -517,7 +528,15 @@ public sealed class XyzDocument : PclDocument
             else if (t is "z" or "coord_z" or "coordz" or "pos_z" or "posz" or "elevation" or "height" or "altitude" or "depth" or "z_coord") zIdx = i;
         }
 
-        return xIdx >= 0 && yIdx >= 0 && zIdx >= 0;
+        bool named = xIdx >= 0 && yIdx >= 0 && zIdx >= 0;
+        if (overwide)
+        {
+            if (named && (xIdx, yIdx, zIdx) != (0, 1, 2))
+                throw FormatError.Unsupported($"Delimited text heading names x, y and z in {count} columns; at most {ranges.Length} columns are supported.");
+            return false;
+        }
+
+        return named;
     }
 
     internal static byte ClampByte(double value)
