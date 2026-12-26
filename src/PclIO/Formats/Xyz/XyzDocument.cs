@@ -121,7 +121,7 @@ public sealed class XyzDocument : PclDocument
                 {
                     char candDelim = options?.TextDelimiter ?? DetectDelimiter(stripped);
                     int candCount = SplitTokens(stripped.AsSpan(), candDelim, ranges);
-                    if (IsHeaderTokens(stripped.AsSpan(), ranges, candCount, out _, out _, out _))
+                    if (IsHeaderTokens(stripped.AsSpan(), candDelim, ranges, candCount, out _, out _, out _))
                     {
                         firstCandidateLine = stripped;
                         firstCandidateLineIndex = lineIndex;
@@ -170,12 +170,12 @@ public sealed class XyzDocument : PclDocument
                 isData = IsCoordinateLineNumeric(candidate.AsSpan(), ranges, candTokens, layout);
             }
 
-            // A line that names x, y and z but has another width than the layout is the file's own heading, even when
-            // the fields the layout reads happen to be numbers.
-            if (isData && candTokens != layout.TotalColumns &&
-                IsHeaderTokens(candidate.AsSpan(), ranges, candTokens, out _, out _, out _))
+            // A line that names x, y and z anywhere, however wide, is the file's own heading unless it is a whole
+            // point of the layout: its width and every field the points are read from must fit, not only X, Y and Z.
+            // The explicit layout governs the width, so a heading is only recognised here, never checked as a layout.
+            if (isData && NamesAxes(candidate.AsSpan(), delimiter))
             {
-                isData = false;
+                isData = candTokens == layout.TotalColumns && ReadFieldsParse(candidate.AsSpan(), ranges, layout);
             }
 
             if (!isData)
@@ -198,7 +198,7 @@ public sealed class XyzDocument : PclDocument
         else
         {
             int candTokens = SplitTokens(firstCandidateLine.AsSpan(), delimiter, ranges);
-            if (IsHeaderTokens(firstCandidateLine.AsSpan(), ranges, candTokens, out _, out _, out _))
+            if (IsHeaderTokens(firstCandidateLine.AsSpan(), delimiter, ranges, candTokens, out _, out _, out _))
             {
                 hasHeader = true;
                 layout = ParseHeaderLayout(firstCandidateLine.AsSpan(), ranges, candTokens);
@@ -509,34 +509,96 @@ public sealed class XyzDocument : PclDocument
         }
     }
 
-    private static bool IsHeaderTokens(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, int count, out int xIdx, out int yIdx, out int zIdx)
+    private static bool IsHeaderTokens(ReadOnlySpan<char> span, char delimiter, ReadOnlySpan<Range> ranges, int count, out int xIdx, out int yIdx, out int zIdx)
     {
         xIdx = -1;
         yIdx = -1;
         zIdx = -1;
         if (count < 3) return false;
 
-        // SplitTokens stores at most ranges.Length tokens. A longer line is a long comment, unless the fields that were
-        // stored name x, y and z: that is a heading too wide to read, and if it orders the axes otherwise, reading the
-        // points in the default order would swap them, so it is refused.
-        bool overwide = count > ranges.Length;
-        for (int i = 0; i < Math.Min(count, ranges.Length); i++)
+        // SplitTokens stores at most ranges.Length tokens. A longer line is a long comment, unless it names x, y and z
+        // anywhere in it: that is a heading too wide to read, whose layout cannot be honoured, so it is refused rather
+        // than read with a guessed one.
+        if (count > ranges.Length)
         {
-            string t = span[ranges[i]].Trim([' ', '\t', '\"', '\'']).ToString().ToLowerInvariant();
-            if (t is "x" or "coord_x" or "coordx" or "pos_x" or "posx" or "easting" or "x_coord") xIdx = i;
-            else if (t is "y" or "coord_y" or "coordy" or "pos_y" or "posy" or "northing" or "y_coord") yIdx = i;
-            else if (t is "z" or "coord_z" or "coordz" or "pos_z" or "posz" or "elevation" or "height" or "altitude" or "depth" or "z_coord") zIdx = i;
-        }
-
-        bool named = xIdx >= 0 && yIdx >= 0 && zIdx >= 0;
-        if (overwide)
-        {
-            if (named && (xIdx, yIdx, zIdx) != (0, 1, 2))
+            if (NamesAxes(span, delimiter))
                 throw FormatError.Unsupported($"Delimited text heading names x, y and z in {count} columns; at most {ranges.Length} columns are supported.");
             return false;
         }
 
-        return named;
+        for (int i = 0; i < count; i++)
+        {
+            switch (AxisOf(span[ranges[i]]))
+            {
+                case 'x': xIdx = i; break;
+                case 'y': yIdx = i; break;
+                case 'z': zIdx = i; break;
+            }
+        }
+
+        return xIdx >= 0 && yIdx >= 0 && zIdx >= 0;
+    }
+
+    // The axis a heading field names, or 0
+    private static char AxisOf(ReadOnlySpan<char> field)
+    {
+        var t = field.Trim([' ', '\t', '\"', '\'']);
+        static bool Any(ReadOnlySpan<char> t, string[] names)
+        {
+            foreach (string name in names)
+            {
+                if (t.Equals(name, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        if (Any(t, XNames)) return 'x';
+        if (Any(t, YNames)) return 'y';
+        if (Any(t, ZNames)) return 'z';
+        return '\0';
+    }
+
+    private static readonly string[] XNames = ["x", "coord_x", "coordx", "pos_x", "posx", "easting", "x_coord"];
+    private static readonly string[] YNames = ["y", "coord_y", "coordy", "pos_y", "posy", "northing", "y_coord"];
+    private static readonly string[] ZNames = ["z", "coord_z", "coordz", "pos_z", "posz", "elevation", "height", "altitude", "depth", "z_coord"];
+
+    /// <summary>Whether the fields of the whole line, however many, name x, y and z; split as <see cref="SplitTokens"/>
+    /// splits, without storing the fields.</summary>
+    private static bool NamesAxes(ReadOnlySpan<char> line, char delimiter)
+    {
+        bool x = false, y = false, z = false;
+        int start = 0;
+        for (int i = 0; i <= line.Length; i++)
+        {
+            bool split = i == line.Length || (delimiter == ' ' ? line[i] is ' ' or '\t' : line[i] == delimiter);
+            if (!split) continue;
+            switch (AxisOf(line[start..i]))
+            {
+                case 'x': x = true; break;
+                case 'y': y = true; break;
+                case 'z': z = true; break;
+            }
+            if (x && y && z) return true;
+            start = i + 1;
+        }
+
+        return false;
+    }
+
+    // Whether every field the points are read from parses as the point reader parses it
+    private static bool ReadFieldsParse(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, XyzColumnLayout layout)
+    {
+        static bool Number(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, int index) =>
+            double.TryParse(span[ranges[index]], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+
+        if (!Number(span, ranges, layout.XIndex) || !Number(span, ranges, layout.YIndex) || !Number(span, ranges, layout.ZIndex))
+            return false;
+        if (layout.HasIntensities && !float.TryParse(span[ranges[layout.IntensityIndex]], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+            return false;
+        if (layout.HasColors && (!Number(span, ranges, layout.RedIndex) || !Number(span, ranges, layout.GreenIndex) || !Number(span, ranges, layout.BlueIndex)))
+            return false;
+        return !layout.HasNormals ||
+            (Number(span, ranges, layout.NxIndex) && Number(span, ranges, layout.NyIndex) && Number(span, ranges, layout.NzIndex));
     }
 
     internal static byte ClampByte(double value)
