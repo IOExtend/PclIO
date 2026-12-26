@@ -444,29 +444,26 @@ public sealed class XyzDocument : PclDocument
         return ' ';
     }
 
-    // Text of a comment line after its marker. The marker itself is removed first: a custom TextCommentPrefix,
-    // repeated ("% % x y z" is "x y z"), or one built-in '#' or "//". Then the built-in trimming of '#', '/' and
-    // spaces applies ("///z y x" is "z y x"), except that an explicit delimiter is never trimmed: "%\tz\ty\tx" with
-    // a tab delimiter keeps its empty first field and "#z#y#x" with a '#' delimiter is "z#y#x".
+    // Text of a comment line after its marker. A custom TextCommentPrefix is removed first, and again after spaces
+    // ("% % x y z" and "%% x y z" are "x y z"), unless the explicit delimiter is part of the prefix, so "%%z%y%x"
+    // with a '%' delimiter keeps its empty first field. Then '#', '/' and spaces are trimmed as for the built-in
+    // markers; a tab is kept, so delimiter detection still sees it.
     internal static string StripCommentPrefix(string line, string commentPrefix, char? delimiter = null)
     {
-        ReadOnlySpan<char> blanks = delimiter switch { ' ' => "\t", '\t' => " ", _ => " \t" };
-        ReadOnlySpan<char> builtIn = delimiter switch { '#' => "/ ", '/' => "# ", ' ' => "#/", _ => "#/ " };
         ReadOnlySpan<char> rest = line.AsSpan();
         if (commentPrefix.Length > 0 && commentPrefix != "#" && rest.StartsWith(commentPrefix, StringComparison.Ordinal))
         {
-            while (rest.StartsWith(commentPrefix, StringComparison.Ordinal))
-                rest = rest[commentPrefix.Length..].TrimStart(blanks);
+            bool repeat = delimiter is not char d || !commentPrefix.Contains(d);
+            while (true)
+            {
+                rest = rest[commentPrefix.Length..];
+                if (!repeat) break;
+                var next = rest.TrimStart(' ');
+                if (!next.StartsWith(commentPrefix, StringComparison.Ordinal)) break;
+                rest = next;
+            }
         }
-        else if (rest.StartsWith("//", StringComparison.Ordinal))
-        {
-            rest = rest[2..];
-        }
-        else if (rest.StartsWith("#", StringComparison.Ordinal))
-        {
-            rest = rest[1..];
-        }
-        return rest.TrimStart(builtIn).ToString();
+        return rest.TrimStart(['#', '/', ' ']).ToString();
     }
 
     internal static int SplitTokens(ReadOnlySpan<char> line, char delimiter, Span<Range> ranges)

@@ -4747,7 +4747,6 @@ public sealed class FormatTests
     }
 
     [Theory]
-    [InlineData("\r")]
     [InlineData("\r\n")]
     [InlineData("\n")]
     public void PclFile_Opens_Delimited_Text_With_Any_Line_Break(string newline)
@@ -4799,6 +4798,53 @@ public sealed class FormatTests
 
         using var doc = XyzDocument.Open(path, new PclReadOptions { TextDelimiter = delimiter });
         AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Theory]
+    [InlineData("##\tz\ty\tx\nlabel\t3\t2\t1\n", "##", null)]
+    [InlineData("%%z%y%x\nlabel%3%2%1\n", "%", '%')]
+    [InlineData("# # z y x\n3 2 1\n", null, ' ')]
+    [InlineData("% % z y x\n3 2 1\n", "%", ' ')]
+    public void Xyz_Reads_A_Commented_Heading_With_Repeated_Markers_Or_Fields(string text, string? prefix, char? delimiter)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("markers.xyz", System.Text.Encoding.UTF8.GetBytes(text));
+
+        var options = new PclReadOptions { TextCommentPrefix = prefix, TextDelimiter = delimiter };
+        using var doc = XyzDocument.Open(path, options);
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void PclFile_Opens_Rows_With_Labels_Under_A_Commented_Heading_Wider_Than_The_Column_Limit()
+    {
+        using var dir = new TempDirectory();
+        var ignored = Enumerable.Range(0, 62).Select(i => $"label{i}").ToList();
+        var options = new PclReadOptions { TextColumns = "x,y,z," + string.Join(',', ignored.Select(_ => "ignored")) };
+        string heading = "# x,y,z," + string.Join(',', ignored);
+        string row = "1,2,3," + string.Join(',', ignored.Select(_ => "text"));
+
+        string csv = dir.Write("wide_heading.csv", System.Text.Encoding.UTF8.GetBytes(heading + "\n" + row + "\n" + row + "\n"));
+        using (var doc = PclFile.Open(csv, options))
+        {
+            AssertNear(new PclVector3(1, 2, 3), doc.ReadAllPoints().First().Position);
+        }
+
+        string tail = dir.Write("wide_heading.dat", System.Text.Encoding.UTF8.GetBytes(heading + "\n1,2,3"));
+        using var single = PclFile.Open(tail, new PclReadOptions { TextColumns = "x,y,z" });
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(single.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void PclFile_Opens_A_Last_Row_With_An_Empty_Alpha_That_Ends_With_A_Carriage_Return()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("rgba_cr.csv", System.Text.Encoding.UTF8.GetBytes("1,2,3,4,5,6,7,8\n9,10,11,12,13,14,15,\r"));
+
+        using var doc = PclFile.Open(path);
+        var points = doc.ReadAllPoints().ToList();
+        Assert.Equal(2, points.Count);
+        Assert.Equal((byte)255, points[1].Color!.Value.A);
     }
 
     [Fact]

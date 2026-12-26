@@ -705,8 +705,6 @@ internal static class KindDetector
     // Files with extension .xyz, .asc, .txt, .csv holding numeric coordinate lines or a header containing XYZ columns,
     // or an explicit XYZ column header in any extension.
     // At most the first 64 KiB are inspected; the position is restored.
-    private const int MaxXyzColumns = 64;
-
     private static bool IsXyzHeader(Stream stream, long origin, string? extension)
     {
         const int maxProbeBytes = 64 * 1024;
@@ -733,107 +731,114 @@ internal static class KindDetector
             if (headSpan.Contains((byte)0)) return false;
 
             var lines = new List<string>(5);
+            bool firstIsComment = false;
             int pos = 0;
             if (headSpan.StartsWith([(byte)0xEF, (byte)0xBB, (byte)0xBF]))
                 pos = 3;
 
             while (pos < got && lines.Count < 5)
             {
-                // Lines end with LF, CRLF or CR, as the reader takes them
-                int end = headSpan[pos..].IndexOfAny((byte)'\n', (byte)'\r');
-                // A last line without a line break is left to the reader, as before
+                int end = Array.IndexOf(buffer, (byte)'\n', pos, got - pos);
                 if (end < 0) break;
-                end += pos;
-                // A CR at the very end of the probe may be the first half of a CRLF; the rest does not change the line
-                int next = buffer[end] == (byte)'\r' && end + 1 < got && buffer[end + 1] == (byte)'\n' ? end + 2 : end + 1;
 
                 int lineLen = end - pos;
+                if (lineLen > 0 && buffer[end - 1] == (byte)'\r') lineLen--;
+
                 if (lineLen > 0)
                 {
                     string line = System.Text.Encoding.UTF8.GetString(buffer, pos, lineLen).Trim();
-                    if (line.StartsWith('#') || line.StartsWith("//", StringComparison.Ordinal))
+                    // A comment of any length is skipped, as the reader does; only a longer line of data ends the probe
+                    bool comment = line.StartsWith('#') || line.StartsWith("//", StringComparison.Ordinal);
+                    if (!comment && lineLen > 4096) return false;
+                    if (line.Length > 0)
                     {
-                        // A comment of any length is skipped, as the reader does. It is the header only when it is
-                        // the first line that counts and has no more than the 64 columns that the reader takes.
-                        string stripped = line.TrimStart('#', '/', ' ');
-                        if (stripped.Length > 0 && lines.Count == 0)
+                        if (comment)
                         {
-                            char delim = DetectXyzDelimiter(stripped);
-                            string[] candTokens = SplitXyzLine(stripped, delim);
-                            if (candTokens.Length <= MaxXyzColumns && IsXyzHeaderTokens(candTokens, out _, out _, out _))
+                            string stripped = line.TrimStart('#', '/', ' ');
+                            if (stripped.Length > 0 && lines.Count == 0)
                             {
-                                lines.Add(stripped);
+                                char delim = DetectXyzDelimiter(stripped);
+                                string[] candTokens = SplitXyzLine(stripped, delim);
+                                if (IsXyzHeaderTokens(candTokens, out _, out _, out _))
+                                {
+                                    lines.Add(stripped);
+                                    firstIsComment = true;
+                                }
                             }
                         }
-                    }
-                    else if (lineLen > 4096)
-                    {
-                        return false;
-                    }
-                    else if (line.Length > 0)
-                    {
-                        lines.Add(line);
+                        else
+                        {
+                            lines.Add(line);
+                        }
                     }
                 }
 
-                pos = next;
+                pos = end + 1;
             }
 
             if (lines.Count == 0) return false;
 
-            bool isKnownExt = extension is ".xyz" or ".asc" or ".txt" or ".csv";
-
-            // Check if line 0 is a header line containing X, Y, Z columns
-            char delim0 = DetectXyzDelimiter(lines[0]);
-            string[] tokens0 = SplitXyzLine(lines[0], delim0);
-
-            if (IsXyzHeaderTokens(tokens0, out int xIdx, out int yIdx, out int zIdx))
-            {
-                // Explicit header found! If there is a next line, verify coordinate tokens parse as numbers
-                if (lines.Count > 1)
-                {
-                    char delim1 = delim0;
-                    string[] tokens1 = SplitXyzLine(lines[1], delim1);
-                    if (tokens1.Length < tokens0.Length) return false;
-                    if (!double.TryParse(tokens1[xIdx], NumberStyles.Float, CultureInfo.InvariantCulture, out _) ||
-                        !double.TryParse(tokens1[yIdx], NumberStyles.Float, CultureInfo.InvariantCulture, out _) ||
-                        !double.TryParse(tokens1[zIdx], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
-                    {
-                        return false;
-                    }
-                }
-                return true;
-            }
-
-            // No header line: requires a recognised extension (.xyz, .asc, .txt, .csv)
-            if (!isKnownExt) return false;
-
-            // Line 0 must be purely numeric coordinates with at least 3 values
-            if (tokens0.Length < 3) return false;
-            foreach (var tok in tokens0)
-            {
-                if (!double.TryParse(tok, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
-                    return false;
-            }
-
-            // If there are subsequent lines in the probe buffer, verify they also parse as numbers with matching column count
-            for (int i = 1; i < lines.Count; i++)
-            {
-                string[] tokensI = SplitXyzLine(lines[i], delim0);
-                if (tokensI.Length != tokens0.Length) return false;
-                foreach (var tok in tokensI)
-                {
-                    if (!double.TryParse(tok, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
-                        return false;
-                }
-            }
-
-            return true;
+            // A comment that names X, Y and Z but does not fit the lines after it, such as a long remark, is only a
+            // comment: the reader skips it too, so the lines after it decide
+            if (IsXyzLines(lines, extension)) return true;
+            return firstIsComment && lines.Count > 1 && IsXyzLines(lines.GetRange(1, lines.Count - 1), extension);
         }
         finally
         {
             stream.Position = origin;
         }
+    }
+
+    private static bool IsXyzLines(List<string> lines, string? extension)
+    {
+        bool isKnownExt = extension is ".xyz" or ".asc" or ".txt" or ".csv";
+
+        // Check if line 0 is a header line containing X, Y, Z columns
+        char delim0 = DetectXyzDelimiter(lines[0]);
+        string[] tokens0 = SplitXyzLine(lines[0], delim0);
+
+        if (IsXyzHeaderTokens(tokens0, out int xIdx, out int yIdx, out int zIdx))
+        {
+            // Explicit header found! If there is a next line, verify coordinate tokens parse as numbers
+            if (lines.Count > 1)
+            {
+                char delim1 = delim0;
+                string[] tokens1 = SplitXyzLine(lines[1], delim1);
+                if (tokens1.Length < tokens0.Length) return false;
+                if (!double.TryParse(tokens1[xIdx], NumberStyles.Float, CultureInfo.InvariantCulture, out _) ||
+                    !double.TryParse(tokens1[yIdx], NumberStyles.Float, CultureInfo.InvariantCulture, out _) ||
+                    !double.TryParse(tokens1[zIdx], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // No header line: requires a recognised extension (.xyz, .asc, .txt, .csv)
+        if (!isKnownExt) return false;
+
+        // Line 0 must be purely numeric coordinates with at least 3 values
+        if (tokens0.Length < 3) return false;
+        foreach (var tok in tokens0)
+        {
+            if (!double.TryParse(tok, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+                return false;
+        }
+
+        // If there are subsequent lines in the probe buffer, verify they also parse as numbers with matching column count
+        for (int i = 1; i < lines.Count; i++)
+        {
+            string[] tokensI = SplitXyzLine(lines[i], delim0);
+            if (tokensI.Length != tokens0.Length) return false;
+            foreach (var tok in tokensI)
+            {
+                if (!double.TryParse(tok, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+                    return false;
+            }
+        }
+
+        return true;
     }
 
     private static char DetectXyzDelimiter(string line)
