@@ -34,7 +34,11 @@ internal static class KindDetector
     // CC BIN entity file signature (CCB2).
     private static readonly byte[] CcBinMagic = "CCB2"u8.ToArray();
 
-    public static PclFileKind Detect(string path)
+    public static PclFileKind Detect(string path) => Detect(path, textCommentPrefix: null);
+
+    // textCommentPrefix is the TextCommentPrefix of the open that asks, so that a delimited text file whose header
+    // follows that prefix is recognised; null keeps the default rules.
+    public static PclFileKind Detect(string path, string? textCommentPrefix)
     {
         if (Directory.Exists(path))
         {
@@ -98,10 +102,12 @@ internal static class KindDetector
         }
 
         using var stream = File.OpenRead(path);
-        return Detect(stream, ext);
+        return Detect(stream, ext, textCommentPrefix);
     }
 
-    public static PclFileKind Detect(Stream stream, string? extension = null)
+    public static PclFileKind Detect(Stream stream, string? extension = null) => Detect(stream, extension, textCommentPrefix: null);
+
+    public static PclFileKind Detect(Stream stream, string? extension, string? textCommentPrefix)
     {
         if (!string.IsNullOrEmpty(extension))
         {
@@ -198,7 +204,7 @@ internal static class KindDetector
             return PclFileKind.Sbf;
 
         // XYZ / delimited text files (.xyz, .asc, .txt, .csv) with numeric coordinates or an XYZ header.
-        if (IsXyzHeader(stream, origin, extension))
+        if (IsXyzHeader(stream, origin, extension, textCommentPrefix))
             return PclFileKind.Xyz;
 
         // 3D Tiles point cloud tiles (.pnts).
@@ -705,7 +711,9 @@ internal static class KindDetector
     // Files with extension .xyz, .asc, .txt, .csv holding numeric coordinate lines or a header containing XYZ columns,
     // or an explicit XYZ column header in any extension.
     // At most the first 64 KiB are inspected; the position is restored.
-    private static bool IsXyzHeader(Stream stream, long origin, string? extension)
+    private const int MaxXyzColumns = 64;
+
+    private static bool IsXyzHeader(Stream stream, long origin, string? extension, string? textCommentPrefix)
     {
         const int maxProbeBytes = 64 * 1024;
         long length = stream.CanSeek ? stream.Length : long.MaxValue;
@@ -749,14 +757,16 @@ internal static class KindDetector
                     string line = System.Text.Encoding.UTF8.GetString(buffer, pos, lineLen).Trim();
                     if (line.Length > 0)
                     {
-                        if (line.StartsWith('#') || line.StartsWith("//", StringComparison.Ordinal))
+                        if (line.StartsWith('#') || line.StartsWith("//", StringComparison.Ordinal) ||
+                            (!string.IsNullOrEmpty(textCommentPrefix) && line.StartsWith(textCommentPrefix, StringComparison.Ordinal)))
                         {
-                            string stripped = line.TrimStart('#', '/', ' ');
+                            string stripped = Formats.Xyz.XyzDocument.StripCommentPrefix(line, textCommentPrefix ?? "#");
                             if (stripped.Length > 0 && lines.Count == 0)
                             {
                                 char delim = DetectXyzDelimiter(stripped);
                                 string[] candTokens = SplitXyzLine(stripped, delim);
-                                if (IsXyzHeaderTokens(candTokens, out _, out _, out _))
+                                // the reader takes no header of more than 64 columns, so a long comment is no header
+                                if (candTokens.Length <= MaxXyzColumns && IsXyzHeaderTokens(candTokens, out _, out _, out _))
                                 {
                                     lines.Add(stripped);
                                 }

@@ -263,15 +263,19 @@ public sealed class XyzDocument : PclDocument
                double.TryParse(span[ranges[layout.ZIndex]], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
     }
 
-    // A first line of numbers that is too short for the layout is a broken data line, not a header to drop.
+    // A first line that is too short for the layout, and whose coordinate fields that are there are numbers, is a
+    // broken data line, not a header to drop. Columns the layout ignores may hold anything, an empty field included.
     private static bool IsShortNumericLine(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, int count, XyzColumnLayout layout)
     {
         if (count == 0 || count >= layout.TotalColumns || count > ranges.Length) return false;
-        for (int i = 0; i < count; i++)
+        bool anyCoordinate = false;
+        foreach (int index in (ReadOnlySpan<int>)[layout.XIndex, layout.YIndex, layout.ZIndex])
         {
-            if (!double.TryParse(span[ranges[i]], NumberStyles.Float, CultureInfo.InvariantCulture, out _)) return false;
+            if (index >= count) continue;
+            if (!double.TryParse(span[ranges[index]], NumberStyles.Float, CultureInfo.InvariantCulture, out _)) return false;
+            anyCoordinate = true;
         }
-        return true;
+        return anyCoordinate;
     }
 
     internal static XyzColumnLayout ParseColumnLayoutFromText(string text)
@@ -443,14 +447,17 @@ public sealed class XyzDocument : PclDocument
         return ' ';
     }
 
-    // Removes the comment marker that matched (the TextCommentPrefix, repeated, or "//") and the blanks after it.
-    private static string StripCommentPrefix(string line, string commentPrefix)
+    // Text of a comment line after its marker. The built-in markers keep their trimming ('#', '/' and spaces, so
+    // "///z y x" is "z y x"); a custom TextCommentPrefix is removed first, repeated, so "% x y z" is "x y z".
+    internal static string StripCommentPrefix(string line, string commentPrefix)
     {
         ReadOnlySpan<char> rest = line.AsSpan();
-        string marker = commentPrefix.Length > 0 && rest.StartsWith(commentPrefix, StringComparison.Ordinal) ? commentPrefix : "//";
-        while (rest.StartsWith(marker, StringComparison.Ordinal))
-            rest = rest[marker.Length..].TrimStart([' ', '\t']);
-        return rest.ToString();
+        if (commentPrefix.Length > 0 && commentPrefix != "#" && !rest.StartsWith("//", StringComparison.Ordinal))
+        {
+            while (rest.StartsWith(commentPrefix, StringComparison.Ordinal))
+                rest = rest[commentPrefix.Length..].TrimStart([' ', '\t']);
+        }
+        return rest.TrimStart(['#', '/', ' ']).ToString();
     }
 
     internal static int SplitTokens(ReadOnlySpan<char> line, char delimiter, Span<Range> ranges)

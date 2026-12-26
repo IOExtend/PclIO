@@ -52,7 +52,7 @@ public static class PclFile
     public static PclDocument Open(string path, PclReadOptions? options = null)
     {
         options ??= PclReadOptions.Default;
-        PclFileKind kind = DetectKind(path);
+        PclFileKind kind = KindDetector.Detect(path, options.TextCommentPrefix);
         return kind switch
         {
             PclFileKind.E57 => E57Document.Open(path, options),
