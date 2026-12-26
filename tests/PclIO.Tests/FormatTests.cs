@@ -4038,6 +4038,58 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void Pts_Weighs_Rows_Of_Unicode_White_Space_Without_A_String_Each()
+    {
+        using var dir = new TempDirectory();
+        var text = new System.Text.StringBuilder("200000\n");
+        for (int i = 0; i < 200_000; i++) text.Append("1 2 3\n\u00A0\n");
+        string path = dir.WriteText("nbsp.pts", text.ToString());
+
+        PtsDocument.Open(path).Dispose();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        using var doc = PtsDocument.Open(path);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        // The no-break-space rows are blank, as the point reader takes them
+        Assert.Equal(200_000, doc.Scans[0].PointCount);
+        Assert.Equal(200_000, doc.ReadAllPoints().Count());
+        Assert.True(allocated < 1 << 20, $"opening allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void Pts_Leaves_A_Row_Longer_Than_The_Reader_Takes_To_The_Point_Reader()
+    {
+        using var dir = new TempDirectory();
+        string wide = "10" + new string(' ', PtsDocument.MaxLineLength) + "11 12";
+        string path = dir.WriteText("long_row.pts", $"4\n1 2 3\n4 5 6\n7 8 9\n{wide}\n");
+
+        using var doc = PtsDocument.Open(path);
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints(new PclReadOptions { MaxPoints = 1, ApplyTransform = false })).Position);
+        Assert.Throws<InvalidDataException>(() => doc.ReadAllPoints().ToList());
+
+        // A long padded integer there is still the next section's count
+        string counted = dir.WriteText("long_count.pts", $"4\n1 2 3\n4 5 6\n7 8 9\n{new string(' ', PtsDocument.MaxLineLength)}12\n");
+        Assert.Throws<InvalidDataException>(() => PtsDocument.Open(counted));
+    }
+
+    [Fact]
+    public void PclFile_Opens_A_Headerless_Pts_Whose_Last_Row_Has_An_Alpha_The_Reader_Defaults()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("alpha.pts", "1 2 3 10 20 30 40 50\n4 5 6 10 20 30 40 missing");
+
+        foreach (PclDocument doc in new PclDocument[] { PtsDocument.Open(path), PclFile.Open(path) })
+        {
+            using (doc)
+            {
+                var points = doc.ReadAllPoints(NoTransform).ToList();
+                Assert.Equal(2, points.Count);
+                Assert.Equal(255, points[1].Color!.Value.A);
+            }
+        }
+    }
+
+    [Fact]
     public void Pts_Indexes_Its_Sections_Without_Decoding_Each_Row()
     {
         using var dir = new TempDirectory();

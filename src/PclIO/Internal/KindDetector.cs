@@ -597,7 +597,8 @@ internal static class KindDetector
         // No count header: can only be detected as PTS if extension is .pts
         if (extension != ".pts" || !IsNumericPtsLine(first, out int cols1)) return false;
         if (!lines.Next(out var second, out tooLong)) return true;
-        return !tooLong && IsNumericPtsLine(second, out int cols2) && cols2 == cols1;
+        // The reader takes an alpha that does not parse as opaque, so only the other fields of a later row must be numbers
+        return !tooLong && IsNumericPtsLine(second, out int cols2, optionalAt: cols1 == 8 ? 7 : -1) && cols2 == cols1;
     }
 
     /// <summary>The nonblank lines of the probe's text, trimmed, ended at LF, CRLF or CR as the PTS reader ends them.
@@ -656,7 +657,7 @@ internal static class KindDetector
         return digits.Length > 0 && !digits.ContainsAnyExceptInRange('0', '9');
     }
 
-    private static bool IsNumericPtsLine(ReadOnlySpan<char> line, out int tokenCount)
+    private static bool IsNumericPtsLine(ReadOnlySpan<char> line, out int tokenCount, int optionalAt = -1)
     {
         tokenCount = 0;
         bool numeric = true;
@@ -668,8 +669,8 @@ internal static class KindDetector
             rest = rest[start..];
             int end = rest.IndexOfAny(' ', '\t');
             var part = end < 0 ? rest : rest[..end];
+            numeric &= tokenCount == optionalAt || double.TryParse(part, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
             tokenCount++;
-            numeric &= double.TryParse(part, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
             if (end < 0) break;
             rest = rest[end..];
         }

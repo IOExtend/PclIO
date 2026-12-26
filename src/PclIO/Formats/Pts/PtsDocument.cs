@@ -198,14 +198,6 @@ public sealed class PtsDocument : PclDocument
         return null;
     }
 
-    /// <summary>Whether a line holds one integer and nothing else, as a count line does.</summary>
-    internal static bool IsCountShaped(ReadOnlySpan<char> line)
-    {
-        ReadOnlySpan<char> digits = line.Trim();
-        if (digits.Length > 0 && digits[0] is '+' or '-') digits = digits[1..];
-        return digits.Length > 0 && !digits.ContainsAnyExceptInRange('0', '9');
-    }
-
     // A count line holds one integer. An integer too large for a count is an error, not a line of some other kind.
     private static bool TryParseCountLine(string line, Span<Range> ranges, long lineIndex, out long count)
     {
@@ -577,10 +569,11 @@ internal sealed class PtsLineSource : IDisposable
     }
 
     /// <summary>
-    /// Skips up to <paramref name="count"/> lines that are not blank, checking their length as
-    /// <see cref="PtsDocument.NextNonEmptyLine"/> does, and returns how many it skipped. A line inside the buffer is
-    /// weighed there without being decoded. It stops early at a line that holds one integer, with
-    /// <paramref name="countShaped"/> set and <paramref name="lineIndex"/> at that line.
+    /// Skips up to <paramref name="count"/> lines that are not blank and returns how many it skipped. Each line is
+    /// weighed as it passes through the buffer, a long one piece by piece, without being kept or decoded into a
+    /// string, so a line longer than the point reader takes is left for that reader to report if it reaches it. It
+    /// stops early at a line that holds one integer, with <paramref name="countShaped"/> set and
+    /// <paramref name="lineIndex"/> at that line.
     /// </summary>
     public long SkipPointLines(long count, ref long lineIndex, out bool countShaped)
     {
@@ -588,35 +581,51 @@ internal sealed class PtsLineSource : IDisposable
         long seen = 0;
         while (seen < count)
         {
-            int stop = _length - _position < _unit && !Fill() ? -1 : FindTerminator(_position, out _);
-            if (stop < 0 || (stop - _position) / _unit > PtsDocument.MaxLineLength / 2)
-            {
-                // A line across the buffer's end, a long one or what is left at the end is read as a whole
-                string? line = PtsDocument.NextNonEmptyLine(this, ref lineIndex);
-                if (line == null) return seen;
-                if (PtsDocument.IsCountShaped(line))
-                {
-                    countShaped = true;
-                    return seen;
-                }
-                seen++;
-                continue;
-            }
+            if (_length - _position < _unit) Fill();
+            int left = _length - _position;
+            if (left == 0) return seen;
 
-            // Weighed before moving on, since filling the buffer moves its bytes
             lineIndex++;
-            bool blank = IsBlank(_position, stop);
-            bool lone = !blank && IsCountShaped(_position, stop);
-            int terminator = CodeUnit(stop);
-            _position = stop + _unit;
-            if (terminator == '\r' && (_length - _position >= _unit || Fill()) && _length - _position >= _unit &&
-                CodeUnit(_position) == '\n')
+            var shape = new LineShape();
+            if (left < _unit)
             {
-                _position += _unit;
+                // Bytes at the end that do not make a whole code unit decode as a replacement character
+                shape.Add('\uFFFD');
+                _position = _length;
+            }
+            else
+            {
+                ResetDecoder();
+                while (true)
+                {
+                    int stop = FindTerminator(_position, out int terminator);
+                    int end = stop >= 0 ? stop : _position + (_length - _position) / _unit * _unit;
+                    Weigh(ref shape, _position, end, flush: stop >= 0);
+                    _position = end;
+                    if (stop >= 0)
+                    {
+                        _position = stop + _unit;
+                        if (terminator == '\r' && (_length - _position >= _unit || Fill()) && _length - _position >= _unit &&
+                            CodeUnit(_position) == '\n')
+                        {
+                            _position += _unit;
+                        }
+                        break;
+                    }
+
+                    // No terminator in what is buffered: read on, keeping nothing of the line
+                    if (!Fill())
+                    {
+                        if (_length - _position > 0) shape.Add('\uFFFD');
+                        _position = _length;
+                        Weigh(ref shape, _position, _position, flush: true);
+                        break;
+                    }
+                }
             }
 
-            if (blank) continue;
-            if (lone)
+            if (shape.Blank) continue;
+            if (shape.CountShaped)
             {
                 countShaped = true;
                 return seen;
@@ -626,49 +635,90 @@ internal sealed class PtsLineSource : IDisposable
         return seen;
     }
 
-    // Whether the code units from start to stop hold one integer, as PtsDocument.IsCountShaped takes a line
-    private bool IsCountShaped(int start, int stop)
+    /// <summary>What a line looks like so far: blank, one integer with white space around it, or anything else.</summary>
+    private struct LineShape
     {
-        // Skip white space at both ends; a line with any other character is decoded and judged as a string
-        int first = start;
-        while (first < stop && CodeUnit(first) is ' ' or '\t' or '\v' or '\f') first += _unit;
-        int last = stop;
-        while (last > first && CodeUnit(last - _unit) is ' ' or '\t' or '\v' or '\f') last -= _unit;
-        if (first == last) return false;
+        // 0 leading white space, 1 sign, 2 digits, 3 trailing white space, 4 anything else
+        private int _state;
 
-        int at = first;
-        if (CodeUnit(at) is '+' or '-') at += _unit;
-        if (at == last) return false;
-        for (; at < last; at += _unit)
+        public readonly bool Blank => _state == 0;
+        public readonly bool CountShaped => _state is 2 or 3;
+        public readonly bool Settled => _state == 4;
+
+        public void Add(char c)
         {
-            int c = CodeUnit(at);
-            if (c is >= '0' and <= '9') continue;
-            // A row of numbers has white space or a decimal point inside; other text may hold Unicode white space
-            if (c is ' ' or '\t' or '.' or 'e' or 'E' || c < 0x80) return false;
-            return PtsDocument.IsCountShaped(_encoding.GetString(_buffer, start, stop - start));
+            bool space = char.IsWhiteSpace(c);
+            bool digit = c is >= '0' and <= '9';
+            _state = _state switch
+            {
+                0 => space ? 0 : digit ? 2 : c is '+' or '-' ? 1 : 4,
+                1 => digit ? 2 : 4,
+                2 => digit ? 2 : space ? 3 : 4,
+                3 => space ? 3 : 4,
+                _ => 4,
+            };
         }
-        return true;
     }
+
+    private System.Text.Decoder? _decoder;
+
+    private void ResetDecoder()
+    {
+        _decoder?.Reset();
+        _pending = false;
+    }
+
+    // Adds the code units from start to end to the line's shape: ASCII bytes as they are, anything else through a
+    // decoder kept for the line, so a character split between two reads is still read whole
+    private void Weigh(ref LineShape shape, int start, int end, bool flush)
+    {
+        if (shape.Settled) return;
+        if (_unit == 1 && (_decoder is null || !_pending))
+        {
+            ReadOnlySpan<byte> bytes = _buffer.AsSpan(start, end - start);
+            int other = System.Text.Ascii.IsValid(bytes) ? -1 : bytes.IndexOfAnyInRange((byte)0x80, (byte)0xFF);
+            if (other < 0)
+            {
+                foreach (byte b in bytes)
+                {
+                    shape.Add((char)b);
+                    if (shape.Settled) return;
+                }
+                return;
+            }
+
+            foreach (byte b in bytes[..other]) shape.Add((char)b);
+            if (shape.Settled) return;
+            start += other;
+        }
+
+        _decoder ??= _encoding.GetDecoder();
+        Span<char> chars = stackalloc char[256];
+        ReadOnlySpan<byte> rest = _buffer.AsSpan(start, end - start);
+        bool completed = false;
+        while (!completed)
+        {
+            _decoder.Convert(rest, chars, flush, out int used, out int produced, out completed);
+            foreach (char c in chars[..produced])
+            {
+                shape.Add(c);
+                if (shape.Settled) break;
+            }
+            rest = rest[used..];
+            if (shape.Settled) break;
+        }
+        _pending = !flush && !shape.Settled;
+    }
+
+    private bool _pending;
 
     // Whether the code units from start to stop are all white space, as string.IsNullOrWhiteSpace takes them
     private bool IsBlank(int start, int stop)
     {
-        if (_unit == 1)
-        {
-            ReadOnlySpan<byte> line = _buffer.AsSpan(start, stop - start);
-            int other = line.IndexOfAnyExcept(" \t\v\f"u8);
-            if (other < 0) return true;
-            if (line[other] < 0x80) return false;
-            return string.IsNullOrWhiteSpace(_encoding.GetString(line));
-        }
-
-        for (int at = start; at < stop; at += _unit)
-        {
-            int c = CodeUnit(at);
-            // A surrogate or a code point past the BMP is never white space
-            if (c > char.MaxValue || !char.IsWhiteSpace((char)c)) return false;
-        }
-        return true;
+        var shape = new LineShape();
+        ResetDecoder();
+        Weigh(ref shape, start, stop, flush: true);
+        return shape.Blank;
     }
 
     // The byte index of the next LF or CR code unit from start in the buffer, or -1
