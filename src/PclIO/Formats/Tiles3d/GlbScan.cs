@@ -164,6 +164,10 @@ public sealed class GlbScan : PclScan
             second = false;
         }
 
+        // The JSON chunk must be UTF-8 throughout, also in strings the reader never decodes
+        if (!System.Text.Unicode.Utf8.IsValid(jsonBytes))
+            throw FormatError.Corrupted($"The JSON chunk of glTF '{filePath}' is not valid UTF-8.");
+
         JsonDocument doc;
         try
         {
@@ -351,7 +355,10 @@ public sealed class GlbScan : PclScan
         int count = JsonInt(accessorElem, "count", 0);
         if (count < 1)
             throw FormatError.Corrupted("glTF accessor count must be at least 1.");
-        string type = JsonString(accessorElem, "type") ?? "SCALAR";
+        // type is required; a missing, null or unknown one is corrupt rather than taken for a scalar
+        string type = JsonString(accessorElem, "type") ?? throw FormatError.Corrupted("glTF accessor has no type.");
+        if (type is not ("SCALAR" or "VEC2" or "VEC3" or "VEC4" or "MAT2" or "MAT3" or "MAT4"))
+            throw FormatError.Corrupted($"glTF accessor type '{type}' is not a glTF accessor type.");
         bool normalized = JsonBool(accessorElem, "normalized");
         if (bvOffset < 0 || bvStride < 0 || accOffset < 0 || count < 0)
             throw FormatError.Corrupted("glTF accessor or bufferView has a negative offset, stride or count.");
@@ -530,6 +537,9 @@ public sealed class GlbScan : PclScan
     {
         if (JsonVector(node, "matrix", 16, "node matrix") is { } colMajor)
         {
+            // A node holds a matrix or local translation, rotation and scale, not both
+            if (node.TryGetProperty("translation", out _) || node.TryGetProperty("rotation", out _) || node.TryGetProperty("scale", out _))
+                throw FormatError.Corrupted("glTF node has both a matrix and a translation, rotation or scale.");
             double[] rowMajor = Tiles3dDocument.ColumnMajorToRowMajor(colMajor);
             return new PclTransform { Matrix4x4 = rowMajor };
         }

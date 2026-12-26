@@ -7116,6 +7116,69 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void Glb_Rejects_A_Json_Chunk_That_Is_Not_Utf8_In_A_Field_It_Does_Not_Read()
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+            json["extras"] = new System.Text.Json.Nodes.JsonObject { ["note"] = "QQQQQQ" });
+        int at = glb.AsSpan().IndexOf("QQQQQQ"u8);
+
+        // A correctly encoded replacement character is text; the same position holding malformed bytes is not
+        byte[] replacement = (byte[])glb.Clone();
+        new byte[] { 0x41, 0xEF, 0xBF, 0xBD, 0x41, 0x41 }.CopyTo(replacement, at);
+        Assert.Equal(2, Tiles3dDocument.Open(dir.Write("replacement.glb", replacement)).ReadAllPoints().Count());
+
+        new byte[] { 0x41, 0xC3, 0x28, 0x41, 0x41, 0x41 }.CopyTo(glb, at);
+        AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("null")]
+    [InlineData("\"VEC5\"")]
+    [InlineData("\"scalar\"")]
+    [InlineData("\"SCALAR\"")]
+    public void Glb_Requires_A_Known_Accessor_Type(string? type)
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(1, 2, 3, Intensity: 0.25f), new PntsSamplePoint(4, 5, 6, Intensity: 0.75f) };
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(pts, hasIntensity: true), json =>
+        {
+            var accessor = json["accessors"]![(int)json["meshes"]![0]!["primitives"]![0]!["attributes"]!["_INTENSITY"]!]!.AsObject();
+            if (type is null) accessor.Remove("type");
+            else accessor["type"] = System.Text.Json.Nodes.JsonNode.Parse(type);
+        });
+
+        if (type == "\"SCALAR\"")
+            Assert.Equal(0.25f, Tiles3dDocument.Open(dir.Write("scalar.glb", glb)).ReadAllPoints().First().Intensity);
+        else
+            AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("translation", false)]
+    [InlineData("rotation", false)]
+    [InlineData("scale", false)]
+    public void Glb_Rejects_A_Node_With_A_Matrix_And_Local_Transform(string? extra, bool reads)
+    {
+        using var dir = new TempDirectory();
+        double[] translate = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 0, 0, 1];
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints, nodeMatrixColMajor: translate), json =>
+        {
+            var node = json["nodes"]![0]!.AsObject();
+            if (extra == "translation") node[extra] = "10 0 0";
+            else if (extra == "rotation") node[extra] = System.Text.Json.Nodes.JsonNode.Parse("[0,0,0,1]");
+            else if (extra == "scale") node[extra] = System.Text.Json.Nodes.JsonNode.Parse("[1,1,1]");
+        });
+
+        if (reads)
+            Assert.Equal([11.0, 14.0], Tiles3dDocument.Open(dir.Write("matrix.glb", glb)).ReadAllPoints().Select(p => Math.Round(p.X, 4)));
+        else
+            AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Fact]
     public void Tileset_Reads_Point_Tiles_Beside_A_Triangle_Tile_With_An_External_Buffer()
     {
         using var dir = new TempDirectory();
