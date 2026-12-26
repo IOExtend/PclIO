@@ -4334,6 +4334,71 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void PclFile_Opens_Pts_Whose_Empty_Sections_Fill_More_Than_Sixteen_Lines()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("many_empty.txt", string.Concat(Enumerable.Repeat("0\n", 16)) + "1\n7 8 9\n");
+
+        using var doc = PclFile.Open(path);
+        Assert.Equal(17, doc.Scans.Count);
+        AssertNear(new PclVector3(7, 8, 9), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void PclFile_Leaves_A_Long_First_Point_Row_Of_A_Counted_Pts_File_To_The_Reader()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("wide_first.pts", "0\n1\n1" + new string(' ', 4096) + "2 3\n");
+
+        using var doc = PclFile.Open(path);
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void PclFile_Opens_An_Empty_Pts_Section_With_A_Tail()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("empty_tail.pts", "0\n7 8 9\n");
+
+        using (var doc = PclFile.Open(path))
+        {
+            Assert.Empty(doc.ReadAllPoints());
+            Assert.Contains(doc.Warnings, w => w.Contains("line 2", StringComparison.Ordinal));
+        }
+
+        Assert.Throws<InvalidDataException>(() => PclFile.Open(path, new PclReadOptions { Strict = true }));
+    }
+
+    [Theory]
+    [InlineData("\u001c", 3, false)]
+    [InlineData("\v", 2, true)]
+    public void Pts_Counts_Headerless_Lines_As_The_Reader_Reads_Them(string line, long count, bool readable)
+    {
+        using var dir = new TempDirectory();
+        using var doc = PtsDocument.Open(dir.WriteText("headerless.pts", "1 2 3\n4 5 6\n" + line + "\n"));
+
+        Assert.Equal(count, doc.Scans[0].PointCount);
+        if (readable)
+            Assert.Equal(2, doc.ReadAllPoints().Count());
+        else
+            Assert.Throws<InvalidDataException>(() => doc.ReadAllPoints().ToList());
+    }
+
+    [Theory]
+    [InlineData("utf-16le")]
+    [InlineData("utf-32be")]
+    public void Pts_Counts_Headerless_Lines_In_Every_Encoding(string kind)
+    {
+        using var dir = new TempDirectory();
+        System.Text.Encoding encoding = kind == "utf-16le" ? new System.Text.UnicodeEncoding(false, true) : new System.Text.UTF32Encoding(true, true);
+        byte[] bytes = [.. encoding.GetPreamble(), .. encoding.GetBytes("1 2 3  \n   \n4 5 6\r\n\t\n7 8 9")];
+
+        using var doc = PtsDocument.Open(dir.Write("headerless.pts", bytes));
+        Assert.Equal(3, doc.Scans[0].PointCount);
+        Assert.Equal(3, doc.ReadAllPoints().Count());
+    }
+
+    [Fact]
     public void Pts_Line_Source_Reads_No_Further_Than_The_Section_End()
     {
         byte[] bytes = System.Text.Encoding.ASCII.GetBytes("1\n1 2 3\n" + "2\n" + string.Concat(Enumerable.Repeat("4 5 6\n", 20000)));

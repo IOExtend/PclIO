@@ -29,7 +29,10 @@ public sealed class PtsDocument : PclDocument
     /// <inheritdoc />
     public override PclFileKind Kind => PclFileKind.Pts;
 
-    /// <summary>Number of columns per point line in this file.</summary>
+    /// <summary>
+    /// Number of columns per point line of the first section (the <c>Columns</c> metadata entry says the same). In a
+    /// file of several sections, each scan's <c>Columns</c> property gives the layout of its own section.
+    /// </summary>
     public int Columns => _header.Columns;
 
     /// <summary>True when the file begins with an explicit point count line.</summary>
@@ -76,7 +79,8 @@ public sealed class PtsDocument : PclDocument
         var fi = new FileInfo(path);
         if (!fi.Exists) throw new FileNotFoundException("PTS file not found.", path);
 
-        using var fs = File.OpenRead(path);
+        // The line source buffers, so the file stream does not; it would read ahead past the section
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
         var warnings = new List<string>();
         using var lines = PtsLineSource.Open(fs, 0);
         var sections = ReadSections(lines, fi.Length, options?.Strict ?? false, warnings);
@@ -530,22 +534,22 @@ internal sealed class PtsLineSource : IDisposable
 
     /// <summary>
     /// Counts the lines left that are not blank, checking their length as <see cref="PtsDocument.NextNonEmptyLine"/>
-    /// does. UTF-8 lines of ASCII are weighed in the buffer without being decoded.
+    /// does. A line inside the buffer is weighed there, code unit by code unit, without being decoded.
     /// </summary>
     public long CountNonEmptyLines(ref long lineIndex)
     {
         long count = 0;
-        if (_unit != 1)
-        {
-            while (PtsDocument.NextNonEmptyLine(this, ref lineIndex) != null) count++;
-            return count;
-        }
-
         while (true)
         {
-            if (_length - _position < 1 && !Fill()) return count;
+            if (_length - _position < _unit && !Fill())
+            {
+                // What is left is less than a code unit, read as a line of its own
+                if (PtsDocument.NextNonEmptyLine(this, ref lineIndex) != null) count++;
+                return count;
+            }
+
             int stop = FindTerminator(_position, out int terminator);
-            if (stop < 0 || stop - _position > PtsDocument.MaxLineLength)
+            if (stop < 0 || (stop - _position) / _unit > PtsDocument.MaxLineLength / 2)
             {
                 // A line across the buffer's end, or a long one, is read as a whole
                 if (PtsDocument.NextNonEmptyLine(this, ref lineIndex) == null) return count;
@@ -553,23 +557,37 @@ internal sealed class PtsLineSource : IDisposable
                 continue;
             }
 
-            ReadOnlySpan<byte> line = _buffer.AsSpan(_position, stop - _position);
             lineIndex++;
-            bool blank;
-            if (System.Text.Ascii.IsValid(line))
-            {
-                blank = line.IndexOfAnyExcept(" \t\v\f\x1c\x1d\x1e\x1f"u8) < 0;
-            }
-            else
-            {
-                blank = string.IsNullOrWhiteSpace(_encoding.GetString(line));
-            }
-            if (!blank) count++;
+            if (!IsBlank(_position, stop)) count++;
 
-            _position = stop + 1;
-            if (terminator == '\r' && (_length - _position >= 1 || Fill()) && _length - _position >= 1 && _buffer[_position] == '\n')
-                _position++;
+            _position = stop + _unit;
+            if (terminator == '\r' && (_length - _position >= _unit || Fill()) && _length - _position >= _unit &&
+                CodeUnit(_position) == '\n')
+            {
+                _position += _unit;
+            }
         }
+    }
+
+    // Whether the code units from start to stop are all white space, as string.IsNullOrWhiteSpace takes them
+    private bool IsBlank(int start, int stop)
+    {
+        if (_unit == 1)
+        {
+            ReadOnlySpan<byte> line = _buffer.AsSpan(start, stop - start);
+            int other = line.IndexOfAnyExcept(" \t\v\f"u8);
+            if (other < 0) return true;
+            if (line[other] < 0x80) return false;
+            return string.IsNullOrWhiteSpace(_encoding.GetString(line));
+        }
+
+        for (int at = start; at < stop; at += _unit)
+        {
+            int c = CodeUnit(at);
+            // A surrogate or a code point past the BMP is never white space
+            if (c > char.MaxValue || !char.IsWhiteSpace((char)c)) return false;
+        }
+        return true;
     }
 
     // The byte index of the next LF or CR code unit from start in the buffer, or -1
@@ -707,7 +725,8 @@ public sealed class PtsScan : PclScan
         if (targetCount <= 0) yield break;
         int step = Math.Max(1, options.SubsampleStep);
 
-        using var fs = File.OpenRead(_filePath);
+        // The line source buffers and stops at the section's end, so the file stream must not read ahead past it
+        using var fs = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
         string? line;
         long lineIndex = 0;
         // Start at this scan's section, found when the file was opened, without rereading the sections before it

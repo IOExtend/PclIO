@@ -523,11 +523,11 @@ internal static class KindDetector
             // The probe reached the end of the stream, so a last line without a newline is complete
             bool atEnd = got < toRead || (stream.CanSeek && origin + got >= length);
 
-            // Nonblank lines in order, ended at LF, CRLF or CR as the reader ends them; null stands for a line longer
-            // than the probe looks at, which ends the list
+            // Nonblank lines in order within the probe's bytes, ended at LF, CRLF or CR as the reader ends them; null
+            // stands for a line longer than the probe looks at, which ends the list
             var lines = new List<string?>(16);
             int pos = 0;
-            while (pos < got && lines.Count < 16)
+            while (pos < got)
             {
                 int end = headSpan[pos..].IndexOfAny((byte)'\n', (byte)'\r');
                 int next;
@@ -565,13 +565,14 @@ internal static class KindDetector
 
             // A count line starts one or more sections. Empty sections ("0") may come first; the first point row
             // after them decides, and the rows after it are left to the reader. Without a point row, only a .pts
-            // file, or a lone zero count, is PTS.
+            // file, or a lone zero count, is PTS; a .pts count prefix also leaves a first point row too long for
+            // the probe, or a tail after empty sections, to the reader.
             if (IsPtsCountToken(firstLine))
             {
                 long open = 0;
                 foreach (string? line in lines)
                 {
-                    if (line is null) return false;
+                    if (line is null) return open > 0 && extension == ".pts";
                     if (IsPtsCountToken(line))
                     {
                         // A count while the section before it still expects points is no PTS
@@ -581,7 +582,8 @@ internal static class KindDetector
                         continue;
                     }
 
-                    return open > 0 && IsNumericPtsLine(line, out _);
+                    if (open == 0) return extension == ".pts"; // the tail the reader warns about
+                    return IsNumericPtsLine(line, out _);
                 }
 
                 if (lines.Count == 1)

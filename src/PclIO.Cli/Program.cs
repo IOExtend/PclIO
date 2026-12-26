@@ -447,6 +447,7 @@ public static class Program
             ReportSkipped(stderr, skipped);
         }
 
+        WriteDocumentWarnings(stderr, doc);
         return ExitOk;
     }
 
@@ -647,6 +648,8 @@ public static class Program
         }
 
         ReportSkipped(stderr, skipped);
+        // The scene adapter reports the document's warnings among its diagnostics
+        if (format != "scene") WriteDocumentWarnings(stderr, doc);
         stdout.WriteLine($"Exported {count:N0} points to {label} file '{outputArg}'");
         return ExitOk;
     }
@@ -658,6 +661,13 @@ public static class Program
             return RunInfo("info", args, stdout);
 
         return RunExport("export", args, stdout, stderr);
+    }
+
+    // After the output is written, so that warnings a read adds are there and a command error stays one line
+    private static void WriteDocumentWarnings(TextWriter stderr, PclDocument doc)
+    {
+        foreach (string warning in doc.Warnings)
+            stderr.WriteLine($"warning: {warning}");
     }
 
     private static void ReportSkipped(TextWriter stderr, long skipped)
