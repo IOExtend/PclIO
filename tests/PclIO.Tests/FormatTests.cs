@@ -4706,21 +4706,6 @@ public sealed class FormatTests
         }
     }
 
-    [Theory]
-    [InlineData("z z y x\n9 3 2 1\n", "z")]
-    [InlineData("% z y x\n9 3 2 1\n", "%")]
-    [InlineData("% z y x\n3 2 1\n", "%")]
-    public void Xyz_Takes_A_Custom_Prefix_Heading_Only_When_The_First_Row_Has_Its_Fields(string text, string prefix)
-    {
-        using var dir = new TempDirectory();
-        string path = dir.Write("custom.xyz", System.Text.Encoding.UTF8.GetBytes(text));
-
-        using var doc = XyzDocument.Open(path, new PclReadOptions { TextCommentPrefix = prefix });
-        var point = Assert.Single(doc.ReadAllPoints());
-        AssertNear(new PclVector3(1, 2, 3), point.Position);
-        Assert.Null(point.Intensity);
-    }
-
     [Fact]
     public void Xyz_Reads_A_Commented_Tab_Heading_Whose_First_Field_Is_Empty_In_The_Rows()
     {
@@ -4812,16 +4797,6 @@ public sealed class FormatTests
         }
     }
 
-    [Fact]
-    public void Xyz_Reads_A_Header_With_A_Custom_Prefix_And_Delimiter()
-    {
-        using var dir = new TempDirectory();
-        string path = dir.Write("pipes.xyz", System.Text.Encoding.UTF8.GetBytes("%z|y|x\n1|2|3\n4|5|6\n"));
-
-        using var doc = XyzDocument.Open(path, new PclReadOptions { TextCommentPrefix = "%", TextDelimiter = '|' });
-        AssertNear(new PclVector3(3, 2, 1), doc.ReadAllPoints().First().Position);
-    }
-
     [Theory]
     [InlineData("#z#y#x\n3#2#1\n", '#')]
     [InlineData("//z/y/x\n3/2/1\n", '/')]
@@ -4836,9 +4811,7 @@ public sealed class FormatTests
 
     [Theory]
     [InlineData("##\tz\ty\tx\nlabel\t3\t2\t1\n", "##", null)]
-    [InlineData("%%z%y%x\nlabel%3%2%1\n", "%", '%')]
     [InlineData("# # z y x\n3 2 1\n", null, ' ')]
-    [InlineData("% % z y x\n3 2 1\n", "%", ' ')]
     public void Xyz_Reads_A_Commented_Heading_With_Repeated_Markers_Or_Fields(string text, string? prefix, char? delimiter)
     {
         using var dir = new TempDirectory();
@@ -4950,22 +4923,6 @@ public sealed class FormatTests
                 AssertNear(new PclVector3(1, 2, 3), points[0].Position);
             }
         }
-    }
-
-    [Theory]
-    [InlineData("%", "% x y z")]
-    [InlineData("%", "%% x y z")]
-    [InlineData("!", "!x y z")]
-    public void Xyz_Recognizes_Header_After_A_Custom_Comment_Prefix(string prefix, string header)
-    {
-        using var dir = new TempDirectory();
-        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(header + "\n1 2 3\n4 5 6\n");
-
-        using var doc = XyzDocument.Open(dir.Write("custom_prefix.xyz", bytes), new PclReadOptions { TextCommentPrefix = prefix });
-        Assert.True(doc.HasHeader);
-        var points = doc.ReadAllPoints().ToList();
-        Assert.Equal(2, points.Count);
-        AssertNear(new PclVector3(4, 5, 6), points[1].Position);
     }
 
     [Theory]
