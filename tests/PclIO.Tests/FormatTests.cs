@@ -4432,6 +4432,32 @@ public sealed class FormatTests
         Assert.True(stream.BytesRead <= 4 + (end - start), $"read {stream.BytesRead} bytes");
     }
 
+    [SkippableFact]
+    public void Pts_File_Stream_Reads_No_Further_Than_The_Section_End()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new SkipException("the position of a file handle is read with a Windows call");
+
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("section.pts", "1\n1 2 3\n" + string.Concat(Enumerable.Repeat("4 5 6\n", 20000)));
+        using var stream = PtsDocument.OpenUnbuffered(path);
+        // Taken before the read: asking a buffered stream for its handle later would first move the handle back
+        var handle = stream.SafeFileHandle;
+        using (var section = PtsLineSource.Open(stream, 2, 8))
+        {
+            Assert.Equal("1 2 3", section.ReadLine());
+            Assert.Null(section.ReadLine());
+        }
+
+        const uint fromCurrent = 1;
+        Assert.True(SetFilePointerEx(handle, 0, out long position, fromCurrent));
+        Assert.Equal(8, position);
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    private static extern bool SetFilePointerEx(Microsoft.Win32.SafeHandles.SafeFileHandle file, long distance, out long position, uint method);
+
     private sealed class ReadCountingStream(byte[] data) : MemoryStream(data, writable: false)
     {
         public long BytesRead { get; set; }

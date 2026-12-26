@@ -79,13 +79,16 @@ public sealed class PtsDocument : PclDocument
         var fi = new FileInfo(path);
         if (!fi.Exists) throw new FileNotFoundException("PTS file not found.", path);
 
-        // The line source buffers, so the file stream does not; it would read ahead past the section
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+        using var fs = OpenUnbuffered(path);
         var warnings = new List<string>();
         using var lines = PtsLineSource.Open(fs, 0);
         var sections = ReadSections(lines, fi.Length, options?.Strict ?? false, warnings);
         return new PtsDocument(path, fi.Length, sections, warnings);
     }
+
+    // PtsLineSource buffers and stops at a section's end; a buffer in the file stream would read ahead past it
+    internal static FileStream OpenUnbuffered(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
 
     private static List<PtsHeader> ReadSections(PtsLineSource reader, long fileLength, bool strict, List<string> warnings)
     {
@@ -725,8 +728,7 @@ public sealed class PtsScan : PclScan
         if (targetCount <= 0) yield break;
         int step = Math.Max(1, options.SubsampleStep);
 
-        // The line source buffers and stops at the section's end, so the file stream must not read ahead past it
-        using var fs = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+        using var fs = PtsDocument.OpenUnbuffered(_filePath);
         string? line;
         long lineIndex = 0;
         // Start at this scan's section, found when the file was opened, without rereading the sections before it
