@@ -124,7 +124,7 @@ public sealed class GlbScan : PclScan
         if (jsonChunkType != 0x4E4F534A) // "JSON"
             throw FormatError.Corrupted("First glTF chunk must be of type JSON.");
 
-        if (jsonChunkLen == 0 || jsonChunkLen > totalLength - GlbHeaderSize - 8)
+        if (jsonChunkLen == 0 || jsonChunkLen > totalLength - GlbHeaderSize - 8 || jsonChunkLen % 4 != 0)
             throw FormatError.Corrupted($"Invalid JSON chunk length: {jsonChunkLen}");
 
         byte[] jsonBytes = new byte[jsonChunkLen];
@@ -148,6 +148,9 @@ public sealed class GlbScan : PclScan
             long payloadAt = chunkAt + 8;
             if (chunkLen > totalLength - payloadAt)
                 throw FormatError.Corrupted($"glTF chunk length {chunkLen} exceeds the {totalLength - payloadAt} bytes left in the file.");
+            // Every chunk is padded to four bytes, so the next chunk header starts on a four-byte boundary
+            if (chunkLen % 4 != 0)
+                throw FormatError.Corrupted($"glTF chunk length {chunkLen} is not a multiple of four.");
             if (second && chunkType == 0x004E4942) // "BIN\0"
             {
                 binChunkOffset = (int)payloadAt;
@@ -182,7 +185,10 @@ public sealed class GlbScan : PclScan
 
             var accessors = accessorsElem.EnumerateArray().ToArray();
             var bufferViews = bufferViewsElem.EnumerateArray().ToArray();
-            int binBufferLength = BinBufferLength(root, binChunkLen);
+            // Buffer 0 is checked only when a point attribute reads it, so a mesh of another kind with an external
+            // buffer is skipped as before
+            int? binBufferLength = null;
+            int BinLength(JsonElement gltf) => binBufferLength ??= BinBufferLength(gltf, binChunkLen);
 
             // Build node transform mapping: meshIndex -> PclTransform
             var meshTransforms = new Dictionary<int, PclTransform>();
@@ -221,15 +227,12 @@ public sealed class GlbScan : PclScan
                         }
 
                         if (!prim.TryGetProperty("attributes", out var attrs) || attrs.ValueKind != JsonValueKind.Object)
-                        {
-                            primIndex++;
-                            continue;
-                        }
+                            throw FormatError.Corrupted("Point primitive has no attributes object.");
 
                         if (!TryIndex(attrs, "POSITION", accessors.Length, "POSITION accessor", out int posAccIdx))
                             throw FormatError.Corrupted("Point primitive is missing valid POSITION accessor.");
 
-                        AccessorDesc posDesc = ParseAccessor(accessors[posAccIdx], bufferViews, binBufferLength);
+                        AccessorDesc posDesc = ParseAccessor(accessors[posAccIdx], bufferViews, BinLength(root));
                         if (posDesc.ComponentType != 5126 || posDesc.Type != "VEC3")
                             throw FormatError.Unsupported("glTF POSITION accessor must have componentType FLOAT (5126) and type VEC3.");
 
@@ -250,7 +253,7 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? colDesc = null;
                         if (TryIndex(attrs, "COLOR_0", accessors.Length, "COLOR_0 accessor", out int colAccIdx))
                         {
-                            colDesc = ParseAccessor(accessors[colAccIdx], bufferViews, binBufferLength);
+                            colDesc = ParseAccessor(accessors[colAccIdx], bufferViews, BinLength(root));
                             // A colour reads three or four components of its element
                             if (colDesc.Type is not ("VEC3" or "VEC4"))
                                 throw FormatError.Unsupported("glTF COLOR_0 accessor must have type VEC3 or VEC4.");
@@ -261,7 +264,7 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? normDesc = null;
                         if (TryIndex(attrs, "NORMAL", accessors.Length, "NORMAL accessor", out int normAccIdx))
                         {
-                            normDesc = ParseAccessor(accessors[normAccIdx], bufferViews, binBufferLength);
+                            normDesc = ParseAccessor(accessors[normAccIdx], bufferViews, BinLength(root));
                             if (normDesc.Type != "VEC3" || normDesc.ComponentType != 5126)
                                 throw FormatError.Unsupported("glTF NORMAL accessor must have componentType FLOAT (5126) and type VEC3.");
                             RequireCount(normDesc, posDesc, "NORMAL");
@@ -271,7 +274,7 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? intDesc = null;
                         if (TryIndex(attrs, attrs.TryGetProperty("_INTENSITY", out _) ? "_INTENSITY" : "INTENSITY", accessors.Length, "intensity accessor", out int intAccIdx))
                         {
-                            intDesc = ParseAccessor(accessors[intAccIdx], bufferViews, binBufferLength);
+                            intDesc = ParseAccessor(accessors[intAccIdx], bufferViews, BinLength(root));
                             RequireCount(intDesc, posDesc, "intensity");
                         }
 
@@ -405,7 +408,15 @@ public sealed class GlbScan : PclScan
         if (!obj.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
         if (value.ValueKind != JsonValueKind.String)
             throw FormatError.Corrupted($"glTF '{name}' must be a string.");
-        return value.GetString();
+        try
+        {
+            return value.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // Invalid UTF-8 or a lone surrogate in an escape is still a string token until it is decoded
+            throw FormatError.Corrupted($"glTF '{name}' is not valid UTF-8 text.");
+        }
     }
 
     private static bool JsonBool(JsonElement obj, string name)
