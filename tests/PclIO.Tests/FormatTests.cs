@@ -7036,6 +7036,41 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData("control")]
+    [InlineData("mode 7")]
+    [InlineData("mode -1")]
+    [InlineData("no primitives")]
+    [InlineData("empty primitives")]
+    public void Glb_Rejects_A_Second_Mesh_Without_Primitives_Or_With_An_Unknown_Mode(string change)
+    {
+        // Two point meshes over the same accessor; the second one is changed
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var meshes = json["meshes"]!.AsArray();
+            var second = meshes[0]!.DeepClone().AsObject();
+            meshes.Add(second);
+            switch (change)
+            {
+                case "mode 7": second["primitives"]![0]!["mode"] = 7; break;
+                case "mode -1": second["primitives"]![0]!["mode"] = -1; break;
+                case "no primitives": second.Remove("primitives"); break;
+                case "empty primitives": second["primitives"] = new System.Text.Json.Nodes.JsonArray(); break;
+            }
+        });
+
+        if (change == "control")
+        {
+            using var document = Tiles3dDocument.Open(dir.Write("control.glb", glb));
+            Assert.Equal(4, document.ReadAllPoints().Count());
+            Assert.Equal(4, PclFile.Open(dir.Write("control_generic.glb", glb)).ReadAllPoints().Count());
+            return;
+        }
+
+        AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData(0)]
     public void Glb_Rejects_A_Position_Accessor_Without_A_Count_Of_At_Least_One(int? count)

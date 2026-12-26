@@ -242,16 +242,20 @@ public sealed class GlbScan : PclScan
                 var mesh = RequireObject(meshEntry, "glTF mesh");
                 string meshName = JsonString(mesh, "name") ?? $"mesh_{meshIndex}";
 
-                if (mesh.TryGetProperty("primitives", out var primsElem))
+                // A mesh's primitives are required and not empty, so a mesh without them is no mesh rather than one to skip
+                if (!mesh.TryGetProperty("primitives", out var primsElem))
+                    throw FormatError.Corrupted("glTF mesh has no 'primitives' array.");
                 {
-                    if (primsElem.ValueKind != JsonValueKind.Array)
-                        throw FormatError.Corrupted("glTF mesh 'primitives' must be an array.");
+                    if (primsElem.ValueKind != JsonValueKind.Array || primsElem.GetArrayLength() == 0)
+                        throw FormatError.Corrupted("glTF mesh 'primitives' must be a non-empty array.");
                     int primIndex = 0;
                     foreach (var primEntry in primsElem.EnumerateArray())
                     {
                         var prim = RequireObject(primEntry, "glTF primitive");
                         // Primitive mode: 0 = POINTS. Default is 4 (TRIANGLES).
                         int mode = JsonInt(prim, "mode", 4);
+                        if (mode is < 0 or > 6)
+                            throw FormatError.Corrupted($"glTF primitive mode {mode} is not one of 0 to 6.");
                         if (mode != 0)
                         {
                             primIndex++;
