@@ -4657,10 +4657,30 @@ public sealed class FormatTests
     }
 
     [Fact]
-    public void Xyz_Rejects_TextColumns_Wider_Than_The_Column_Limit()
+    public void Xyz_Reads_TextColumns_Wider_Than_The_Column_Limit_When_The_Read_Columns_Fit()
     {
         using var dir = new TempDirectory();
         string columns = "x,y,z," + string.Join(',', Enumerable.Range(0, 70).Select(i => $"c{i}"));
+        string row = string.Join(' ', Enumerable.Range(0, 73).Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        string path = dir.Write("wide.xyz", System.Text.Encoding.UTF8.GetBytes("x y z\n" + row + "\n" + row + "\n"));
+        var options = new PclReadOptions { TextColumns = columns };
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path, options), PclFile.Open(path, options) })
+        {
+            using (doc)
+            {
+                var points = doc.ReadAllPoints().ToList();
+                Assert.Equal(2, points.Count);
+                AssertNear(new PclVector3(0, 1, 2), points[0].Position);
+            }
+        }
+    }
+
+    [Fact]
+    public void Xyz_Rejects_TextColumns_That_Read_A_Column_Past_The_Limit()
+    {
+        using var dir = new TempDirectory();
+        string columns = "x,y,z," + string.Join(',', Enumerable.Range(0, 69).Select(i => $"c{i}")) + ",intensity";
         string row = string.Join(' ', Enumerable.Range(0, 73).Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         byte[] bytes = System.Text.Encoding.UTF8.GetBytes(row + "\n" + row + "\n");
 
@@ -4668,6 +4688,62 @@ public sealed class FormatTests
             XyzDocument.Open(dir.Write("wide.xyz", bytes), new PclReadOptions { TextColumns = columns }));
         Assert.IsNotType<IndexOutOfRangeException>(error);
         Assert.Contains("at most 64", error.Message);
+    }
+
+    [Fact]
+    public void Xyz_Reads_A_Header_After_A_Custom_Prefix_That_Starts_With_Slashes()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("slash_prefix.xyz", System.Text.Encoding.UTF8.GetBytes("//:z y x\n1 2 3\n4 5 6\n"));
+        var options = new PclReadOptions { TextCommentPrefix = "//:" };
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path, options), PclFile.Open(path, options) })
+        {
+            using (doc)
+            {
+                AssertNear(new PclVector3(3, 2, 1), doc.ReadAllPoints().First().Position);
+            }
+        }
+    }
+
+    [Fact]
+    public void PclFile_Opens_Delimited_Text_After_A_Comment_Longer_Than_4_KiB()
+    {
+        using var dir = new TempDirectory();
+        string comment = "# " + string.Join(' ', Enumerable.Range(0, 1000).Select(i => $"w{i}"));
+        string path = dir.Write("long_comment.xyz", System.Text.Encoding.UTF8.GetBytes(comment + "\n1 2 3\n4 5 6\n"));
+
+        using var doc = PclFile.Open(path);
+        Assert.Equal(2, doc.ReadAllPoints().Count());
+    }
+
+    [Fact]
+    public void PclFile_Opens_A_Single_Row_Without_A_Final_Newline_After_A_Long_Comment()
+    {
+        using var dir = new TempDirectory();
+        string comment = "# x y z " + string.Join(' ', Enumerable.Range(0, 70).Select(i => $"word{i}"));
+        string path = dir.Write("single_row.xyz", System.Text.Encoding.UTF8.GetBytes(comment + "\n1 2 3"));
+
+        using var doc = PclFile.Open(path, new PclReadOptions { TextColumns = "x,y,z" });
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void PclFile_Ignores_A_Comment_Header_When_TextColumns_Is_Given()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("layout_over_comment.xyz", System.Text.Encoding.UTF8.GetBytes("% z y x\nlabel 1 2 3\nlabel 4 5 6\n"));
+        var options = new PclReadOptions { TextCommentPrefix = "%", TextColumns = "ignored,x,y,z" };
+
+        foreach (PclDocument doc in new PclDocument[] { XyzDocument.Open(path, options), PclFile.Open(path, options) })
+        {
+            using (doc)
+            {
+                var points = doc.ReadAllPoints().ToList();
+                Assert.Equal(2, points.Count);
+                AssertNear(new PclVector3(1, 2, 3), points[0].Position);
+            }
+        }
     }
 
     [Theory]

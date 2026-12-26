@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Read delimited text whose comment line has more than 64 words instead of failing with an index error, reject a `TextColumns` layout of more than 64 columns, find a header after a custom `TextCommentPrefix` such as `%` (also through `PclFile.Open`), and report a first data line that is too short for `TextColumns` instead of dropping it as a header.
+- Read delimited text whose comment line has more than 64 words instead of failing with an index error, reject a `TextColumns` layout that reads a column past the 64th (ignored columns past it still read as before), find a header after a custom `TextCommentPrefix` such as `%` (also through `PclFile.Open`, which now also follows `TextColumns` when it recognises delimited text, skips a comment longer than 4 KiB and reads a last line without a newline), and report a first data line that is too short for `TextColumns` instead of dropping it as a header.
 - Apply local glTF point-node quaternion rotations in scale, rotation, translation order, including accumulated tile placements; zero-length quaternions are rejected instead of being ignored.
 - Transform GLB and PNTS normals with the inverse-transpose linear placement, retaining perpendicularity under nonuniform scale, shear and reflection. Singular or numerically singular placements leave the normal unknown.
 - Restore the coordinate origins of Potree 1.4+ child nodes.

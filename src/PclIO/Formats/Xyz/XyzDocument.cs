@@ -149,8 +149,10 @@ public sealed class XyzDocument : PclDocument
         if (options?.TextColumns != null)
         {
             layout = ParseColumnLayoutFromText(options.TextColumns);
-            if (layout.TotalColumns > ranges.Length)
-                throw FormatError.Unsupported($"Delimited text TextColumns has {layout.TotalColumns} columns; at most {ranges.Length} are supported.");
+            // Columns past the 64th may be ignored ones; only a column that is read has to fit the token table
+            int lastRead = MaxMappedIndex(layout);
+            if (lastRead >= ranges.Length)
+                throw FormatError.Unsupported($"Delimited text TextColumns reads column {lastRead + 1}; at most {ranges.Length} columns are supported.");
 
             // Check if firstCandidateLine is a header line matching layout column names or non-numeric
             int candTokens = SplitTokens(firstCandidateLine.AsSpan(), delimiter, ranges);
@@ -277,6 +279,10 @@ public sealed class XyzDocument : PclDocument
         }
         return anyCoordinate;
     }
+
+    private static int MaxMappedIndex(XyzColumnLayout layout) =>
+        new[] { layout.XIndex, layout.YIndex, layout.ZIndex, layout.IntensityIndex, layout.RedIndex, layout.GreenIndex,
+                layout.BlueIndex, layout.AlphaIndex, layout.NxIndex, layout.NyIndex, layout.NzIndex }.Max();
 
     internal static XyzColumnLayout ParseColumnLayoutFromText(string text)
     {
@@ -452,7 +458,7 @@ public sealed class XyzDocument : PclDocument
     internal static string StripCommentPrefix(string line, string commentPrefix)
     {
         ReadOnlySpan<char> rest = line.AsSpan();
-        if (commentPrefix.Length > 0 && commentPrefix != "#" && !rest.StartsWith("//", StringComparison.Ordinal))
+        if (commentPrefix.Length > 0 && commentPrefix != "#")
         {
             while (rest.StartsWith(commentPrefix, StringComparison.Ordinal))
                 rest = rest[commentPrefix.Length..].TrimStart([' ', '\t']);
