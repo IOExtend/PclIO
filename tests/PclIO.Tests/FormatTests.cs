@@ -3885,6 +3885,470 @@ public sealed class FormatTests
         AssertNear(new PclVector3(1, 2, 3), points[0].Position);
     }
 
+    [Fact]
+    public void Pts_Reads_Each_Section_As_A_Scan()
+    {
+        using var dir = new TempDirectory();
+        using var doc = PtsDocument.Open(dir.WriteText("sections.pts",
+            "2\n1 2 3 10 1 2 3\n4 5 6 10 1 2 3\n\n3\n7 8 9\n1 1 1\n2 2 2\n0\n1\n5 5 5 20\n"));
+
+        Assert.Equal(6, doc.DeclaredPointCount);
+        Assert.Equal("6", doc.Metadata["DeclaredPoints"]);
+        Assert.Empty(doc.Warnings);
+        Assert.Equal(["0", "1", "2", "3"], doc.Scans.Select(scan => scan.Id));
+        Assert.Equal(["sections (1)", "sections (2)", "sections (3)", "sections (4)"], doc.Scans.Select(scan => scan.Name));
+        Assert.Equal([2L, 3L, 0L, 1L], doc.Scans.Select(scan => scan.PointCount));
+        Assert.True(doc.Scans[0].HasColors);
+        Assert.False(doc.Scans[1].HasColors);
+        Assert.True(doc.Scans[3].HasIntensities);
+
+        AssertNear(new PclVector3(4, 5, 6), doc.Scans[0].ReadPoints(NoTransform).Last().Position);
+        Assert.Equal([new PclVector3(7, 8, 9), new PclVector3(1, 1, 1), new PclVector3(2, 2, 2)],
+            doc.Scans[1].ReadPoints(NoTransform).Select(point => point.Position));
+        Assert.Empty(doc.Scans[2].ReadPoints(NoTransform));
+        var last = Assert.Single(doc.Scans[3].ReadPoints(NoTransform));
+        AssertNear(new PclVector3(5, 5, 5), last.Position);
+        Assert.Equal(20f, last.Intensity);
+        Assert.Equal(6, doc.ReadAllPoints().Count());
+    }
+
+    [Fact]
+    public void Pts_Warns_About_Lines_After_The_Declared_Points()
+    {
+        using var dir = new TempDirectory();
+        using var doc = PtsDocument.Open(dir.WriteText("extra.pts", "1\n1 2 3\n4 5 6\n"));
+
+        var scan = Assert.Single(doc.Scans);
+        Assert.Equal(1, scan.PointCount);
+        Assert.Single(scan.ReadPoints(NoTransform));
+        Assert.Contains("line 3", Assert.Single(doc.Warnings));
+    }
+
+    [Theory]
+    [InlineData("1\n1 2 3\n1\n4 5 6\n", 2)]
+    [InlineData("0\n2\n1 2 3\n4 5 6\n", 2)]
+    [InlineData("1 2 3\n4 5 6\n", 1)]
+    public void PclFile_Opens_Pts_Whose_First_Sections_Are_Short(string text, int scans)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("short_sections.pts", text);
+
+        Assert.Equal(PclFileKind.Pts, PclFile.DetectKind(path));
+        using var doc = PclFile.Open(path);
+        Assert.Equal(scans, doc.Scans.Count);
+        Assert.Equal(2, doc.ReadAllPoints().Count());
+    }
+
+    [Theory]
+    [InlineData("9223372036854775807")]
+    [InlineData("9223372036854775808")]
+    [InlineData("-9223372036854775809")]
+    public void Pts_Rejects_A_Later_Count_Near_The_Integer_Limit(string count)
+    {
+        using var dir = new TempDirectory();
+        Assert.Throws<InvalidDataException>(() =>
+            PtsDocument.Open(dir.WriteText("huge.pts", $"2\n1 2 3\n4 5 6\n{count}\n7 8 9\n")));
+    }
+
+    [Fact]
+    public void Pts_Rejects_A_Section_Whose_Count_Runs_Into_The_Next_Section()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("overstated.pts", "5\n1 2 3\n2 3 4\n2\n4 5 6\n5 6 7\n");
+
+        Assert.Contains("line 4 holds", Assert.Throws<InvalidDataException>(() => PtsDocument.Open(path)).Message);
+        // the detector already sees the lone count inside the first section, so the generic open does not get as far
+        var error = Assert.ThrowsAny<Exception>(() => PclFile.Open(path, new PclReadOptions { SubsampleStep = 4 }).ReadAllPoints().ToList());
+        Assert.True(error is InvalidDataException or NotSupportedException, error.GetType().Name);
+    }
+
+    [Fact]
+    public void Pts_Reads_Nothing_From_An_Empty_Section_Under_A_Point_Limit()
+    {
+        using var dir = new TempDirectory();
+        var limit = new PclReadOptions { MaxPoints = 10, ApplyTransform = false };
+
+        using (var doc = PtsDocument.Open(dir.WriteText("empty_middle.pts", "2\n1 2 3\n4 5 6\n0\n1\n7 8 9\n")))
+        {
+            Assert.Equal(3, doc.ReadAllPoints().Count());
+            Assert.Equal(3, doc.ReadAllPoints(limit).Count());
+            Assert.Empty(doc.Scans[1].ReadPoints(limit));
+        }
+
+        using (var doc = PtsDocument.Open(dir.WriteText("empty_last.pts", "2\n1 2 3\n4 5 6\n0\n7 8 9 10 20 30 40\n")))
+        {
+            Assert.Empty(doc.Scans[1].ReadPoints(limit));
+            Assert.Equal(2, doc.ReadAllPoints(limit).Count());
+            Assert.Equal(2, doc.ReadAllPoints().Count());
+        }
+    }
+
+    [Theory]
+    [InlineData("utf-32le")]
+    [InlineData("utf-32be")]
+    [InlineData("utf-16le")]
+    [InlineData("utf-16be")]
+    [InlineData("utf-8")]
+    public void Pts_Reads_Sections_In_Every_Encoding_A_Byte_Order_Mark_Names(string name)
+    {
+        using var dir = new TempDirectory();
+        System.Text.Encoding encoding = name switch
+        {
+            "utf-32le" => new System.Text.UTF32Encoding(false, true),
+            "utf-32be" => new System.Text.UTF32Encoding(true, true),
+            "utf-16le" => new System.Text.UnicodeEncoding(false, true),
+            "utf-16be" => new System.Text.UnicodeEncoding(true, true),
+            _ => new System.Text.UTF8Encoding(true),
+        };
+        byte[] bytes = [.. encoding.GetPreamble(), .. encoding.GetBytes("2\r\n1 2 3\r\n4 5 6\r\n1\r\n7 8 9\r\n")];
+        string path = dir.Write($"{name}.pts", bytes);
+        byte[] empty = [.. encoding.GetPreamble(), .. encoding.GetBytes("2\n1 2 3\n4 5 6\n0\n1\n7 8 9\n")];
+        string withEmpty = dir.Write($"{name}_empty.pts", empty);
+
+        // The typed opener and the generic one read the same sections, so the detector takes the byte order mark too
+        foreach (PclDocument doc in new PclDocument[] { PtsDocument.Open(path), PclFile.Open(path) })
+        {
+            using (doc)
+            {
+                Assert.Equal(2, doc.Scans.Count);
+                AssertNear(new PclVector3(7, 8, 9), Assert.Single(doc.Scans[1].ReadPoints(NoTransform)).Position);
+                Assert.Equal(3, doc.ReadAllPoints().Count());
+            }
+        }
+
+        using var sections = PclFile.Open(withEmpty);
+        Assert.Equal(3, sections.Scans.Count);
+        Assert.Equal(3, sections.ReadAllPoints().Count());
+    }
+
+    [Fact]
+    public void Pts_Leaves_A_Bad_Row_That_Is_No_Count_To_The_Point_Reader()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("bad_row.pts", "4\n1 2 3\n4 5 6\n7 8 9\nmissing\n");
+
+        using var doc = PtsDocument.Open(path);
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints(new PclReadOptions { MaxPoints = 1, ApplyTransform = false })).Position);
+        Assert.Equal(2, doc.ReadAllPoints(new PclReadOptions { SubsampleStep = 2, MaxPoints = 2, ApplyTransform = false }).Count());
+        Assert.Throws<InvalidDataException>(() => doc.ReadAllPoints().ToList());
+
+        // An integer in that row is the next section's count, so the first count is too large
+        string counted = dir.WriteText("count_row.pts", "4\n1 2 3\n4 5 6\n7 8 9\n12\n");
+        Assert.Throws<InvalidDataException>(() => PtsDocument.Open(counted));
+    }
+
+    [Fact]
+    public void Pts_Weighs_Rows_Of_Unicode_White_Space_Without_A_String_Each()
+    {
+        using var dir = new TempDirectory();
+        var text = new System.Text.StringBuilder("200000\n");
+        for (int i = 0; i < 200_000; i++) text.Append("1 2 3\n\u00A0\n");
+        string path = dir.WriteText("nbsp.pts", text.ToString());
+
+        PtsDocument.Open(path).Dispose();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        using var doc = PtsDocument.Open(path);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        // The no-break-space rows are blank, as the point reader takes them
+        Assert.Equal(200_000, doc.Scans[0].PointCount);
+        Assert.Equal(200_000, doc.ReadAllPoints().Count());
+        Assert.True(allocated < 1 << 20, $"opening allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void Pts_Leaves_A_Row_Longer_Than_The_Reader_Takes_To_The_Point_Reader()
+    {
+        using var dir = new TempDirectory();
+        string wide = "10" + new string(' ', PtsDocument.MaxLineLength) + "11 12";
+        string path = dir.WriteText("long_row.pts", $"4\n1 2 3\n4 5 6\n7 8 9\n{wide}\n");
+
+        using var doc = PtsDocument.Open(path);
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints(new PclReadOptions { MaxPoints = 1, ApplyTransform = false })).Position);
+        Assert.Throws<InvalidDataException>(() => doc.ReadAllPoints().ToList());
+
+        // A long padded integer there is still the next section's count
+        string counted = dir.WriteText("long_count.pts", $"4\n1 2 3\n4 5 6\n7 8 9\n{new string(' ', PtsDocument.MaxLineLength)}12\n");
+        Assert.Throws<InvalidDataException>(() => PtsDocument.Open(counted));
+    }
+
+    [Fact]
+    public void Pts_Does_Not_Limit_The_Length_Of_Lines_No_Point_Read_Comes_To()
+    {
+        using var dir = new TempDirectory();
+        string wide = "4" + new string(' ', PtsDocument.MaxLineLength) + "5 6";
+        string path = dir.WriteText("long_tail.pts", $"1\n1 2 3\n{wide}\n");
+
+        using (var doc = PtsDocument.Open(path))
+        {
+            Assert.Single(doc.ReadAllPoints());
+            Assert.Contains("line 3", Assert.Single(doc.Warnings));
+        }
+
+        var error = Assert.Throws<InvalidDataException>(() => PtsDocument.Open(path, new PclReadOptions { Strict = true }));
+        Assert.Contains("follows the declared points", error.Message);
+
+        // A blank line of any length between two sections is skipped, and a count line wider than the buffer is read
+        string blank = new(' ', PtsDocument.MaxLineLength + 1);
+        string padded = new string(' ', 100_000) + "1";
+        using var sections = PtsDocument.Open(dir.WriteText("long_blank.pts", $"1\n1 2 3\n{blank}\n{padded}\n4 5 6\n"));
+        Assert.Equal(2, sections.Scans.Count);
+        Assert.Equal(2, sections.ReadAllPoints().Count());
+    }
+
+    [Theory]
+    [InlineData(4096)]
+    [InlineData(4092)]
+    public void PclFile_Opens_A_Headerless_Pts_Whose_Last_Row_Is_Wider_Than_The_Probe_Looks_At(int spaces)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("wide_last.pts", "1 2 3\n4" + new string(' ', spaces) + "5 6");
+
+        foreach (PclDocument doc in new PclDocument[] { PtsDocument.Open(path), PclFile.Open(path) })
+        {
+            using (doc)
+            {
+                var points = doc.ReadAllPoints(NoTransform).ToList();
+                Assert.Equal(2, points.Count);
+                AssertNear(new PclVector3(4, 5, 6), points[1].Position);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("utf-16le")]
+    [InlineData("utf-32be")]
+    public void Pts_Counts_Headerless_Rows_With_Unicode_White_Space_In_Wide_Encodings(string name)
+    {
+        using var dir = new TempDirectory();
+        System.Text.Encoding encoding = name == "utf-16le" ? new System.Text.UnicodeEncoding(false, true) : new System.Text.UTF32Encoding(true, true);
+        // U+3000 and U+00A0 rows are blank, as the reader takes them; a row of other text is a row
+        string text = "1 2 3\n\u3000\n\u00A0 \n4 5 6\n";
+        using var doc = PtsDocument.Open(dir.Write($"{name}.pts", [.. encoding.GetPreamble(), .. encoding.GetBytes(text)]));
+        Assert.Equal(2, doc.Scans[0].PointCount);
+        Assert.Equal(2, doc.ReadAllPoints().Count());
+    }
+
+    [Theory]
+    [InlineData("utf-16le")]
+    [InlineData("utf-16be")]
+    [InlineData("utf-32le")]
+    [InlineData("utf-32be")]
+    public void Pts_Finds_Every_Line_End_In_Wide_Encodings(string name)
+    {
+        using var dir = new TempDirectory();
+        System.Text.Encoding encoding = name switch
+        {
+            "utf-16le" => new System.Text.UnicodeEncoding(false, true),
+            "utf-16be" => new System.Text.UnicodeEncoding(true, true),
+            "utf-32le" => new System.Text.UTF32Encoding(false, true),
+            _ => new System.Text.UTF32Encoding(true, true),
+        };
+        // LF, CR and CRLF, in a headerless file and after a count, with a blank row between points
+        foreach (string text in new[] { "1 2 3\r\n4 5 6\r\n\r7 8 9\n", "3\n1 2 3\r4 5 6\r\n7 8 9" })
+        {
+            using var doc = PtsDocument.Open(dir.Write($"{name}.pts", [.. encoding.GetPreamble(), .. encoding.GetBytes(text)]));
+            Assert.Equal([1.0, 4.0, 7.0], doc.ReadAllPoints().Select(p => p.X));
+        }
+    }
+
+    [Fact]
+    public void PclFile_Opens_A_Zero_Count_Followed_By_Point_Rows_Whatever_The_Extension()
+    {
+        using var dir = new TempDirectory();
+        // The point rows after an empty section are the tail the reader reports
+        using (var doc = PclFile.Open(dir.WriteText("empty_then_rows.txt", "0\n1 2 3\n4 5 6\n")))
+        {
+            Assert.Equal(PclFileKind.Pts, doc.Kind);
+            Assert.Equal(0, Assert.Single(doc.Scans).PointCount);
+            Assert.NotEmpty(doc.Warnings);
+        }
+
+        // A third row ended only by a bare CR is the reader's to judge, as a row without a line end is
+        using (var doc = PclFile.Open(dir.WriteText("cr_tail.txt", "0\n1 2 3\n4 5 6 7\r")))
+        {
+            Assert.Equal(PclFileKind.Pts, doc.Kind);
+            Assert.Equal(0, Assert.Single(doc.Scans).PointCount);
+        }
+
+        // A column of zeros, or rows of another width after the zero count, is no PTS without the extension
+        Assert.Throws<NotSupportedException>(() => PclFile.Open(dir.WriteText("zeros.txt", "0\n0\n0\n")));
+        Assert.Throws<NotSupportedException>(() => PclFile.Open(dir.WriteText("mixed.txt", "0\n1 2 3\n4 5 6 7\n")));
+    }
+
+    [Theory]
+    [InlineData("1 2 3 5\nNaN 5 6 missing")]
+    [InlineData("1 2 3\n4 5 missing")]
+    [InlineData("1 2 3 5\nNaN 5 6 missing\r")]
+    [InlineData("1 2 3\r\n4 5 missing\r")]
+    public void PclFile_Leaves_An_Unterminated_Last_Row_Of_A_Headerless_Pts_To_The_Reader(string text)
+    {
+        using var dir = new TempDirectory();
+        using var doc = PclFile.Open(dir.WriteText("last.pts", text));
+        Assert.Equal(PclFileKind.Pts, doc.Kind);
+        var point = Assert.Single(doc.ReadAllPoints(new PclReadOptions { MaxPoints = 1 }));
+        AssertNear(new PclVector3(1, 2, 3), point.Position);
+    }
+
+    [Fact]
+    public void PclFile_Opens_A_Headerless_Pts_Whose_Last_Row_Has_An_Alpha_The_Reader_Defaults()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("alpha.pts", "1 2 3 10 20 30 40 50\n4 5 6 10 20 30 40 missing");
+
+        foreach (PclDocument doc in new PclDocument[] { PtsDocument.Open(path), PclFile.Open(path) })
+        {
+            using (doc)
+            {
+                var points = doc.ReadAllPoints(NoTransform).ToList();
+                Assert.Equal(2, points.Count);
+                Assert.Equal(255, points[1].Color!.Value.A);
+            }
+        }
+    }
+
+    [Fact]
+    public void Pts_Indexes_Its_Sections_Without_Decoding_Each_Row()
+    {
+        using var dir = new TempDirectory();
+        var text = new System.Text.StringBuilder("250000\n");
+        for (int i = 0; i < 250_000; i++) text.Append("1.5 2.5 3.5 10 20 30 40   \n");
+        string path = dir.WriteText("xyzirgb.pts", text.ToString());
+
+        PtsDocument.Open(path).Dispose();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        using var doc = PtsDocument.Open(path);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(250_000, doc.Scans[0].PointCount);
+        Assert.True(allocated < 1 << 20, $"opening allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void PclFile_Detects_Xyz_Without_Decoding_The_Whole_Pts_Probe()
+    {
+        var text = new System.Text.StringBuilder();
+        for (int i = 0; i < 72 * 1024 / 6; i++) text.Append("1 2 3\n");
+        byte[] bytes = System.Text.Encoding.ASCII.GetBytes(text.ToString());
+
+        using (var warm = new MemoryStream(bytes)) PclFile.DetectKind(warm, ".xyz");
+        using var stream = new MemoryStream(bytes);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var kind = PclFile.DetectKind(stream, ".xyz");
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(PclFileKind.Xyz, kind);
+        Assert.True(allocated < 512 * 1024, $"detection allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void Pts_Reads_Many_Short_Sections_Without_Rereading_The_File()
+    {
+        using var dir = new TempDirectory();
+        var text = new System.Text.StringBuilder();
+        for (int i = 0; i < 2000; i++) text.Append("1\n1 2 3\n");
+        byte[] utf16 = [.. System.Text.Encoding.Unicode.GetPreamble(), .. System.Text.Encoding.Unicode.GetBytes(text.ToString())];
+        using var doc = PtsDocument.Open(dir.Write("many.pts", utf16));
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(2000, doc.ReadAllPoints().Count());
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        // Rereading the sections before each scan took over 600 MB here; a seek per scan takes a small part of that
+        Assert.True(allocated < 64L * 1024 * 1024, $"{allocated:N0} bytes");
+    }
+
+    [Theory]
+    [InlineData("2\n1 2 3\n4 5 6\n+1\n7 8 9\n", "plus.pts", 2, 3)]
+    [InlineData("2\n1 2 3\n4 5 6\nend of scan\n", "trailer.pts", 1, 2)]
+    [InlineData("0\n0", "counts.pts", 2, 0)]
+    [InlineData("0", "zero.pts", 1, 0)]
+    public void PclFile_Opens_Pts_That_The_Reader_Opens(string text, string name, int scans, int points)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText(name, text);
+
+        Assert.Equal(PclFileKind.Pts, PclFile.DetectKind(path));
+        using var doc = PclFile.Open(path);
+        Assert.Equal(scans, doc.Scans.Count);
+        Assert.Equal(points, doc.ReadAllPoints().Count());
+    }
+
+    [Fact]
+    public void PclFile_Opens_Pts_With_A_Wide_Row_Past_The_Probe()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("wide_row.pts", "3\n1 2 3\n4 5 6\n7" + new string(' ', 4096) + "8 9\n");
+
+        using var doc = PclFile.Open(path);
+        Assert.Equal(3, doc.ReadAllPoints().Count());
+    }
+
+    [Fact]
+    public void PclFile_Does_Not_Take_A_Column_Of_Zeros_For_Pts()
+    {
+        using var dir = new TempDirectory();
+        Assert.Equal(PclFileKind.Unknown, PclFile.DetectKind(dir.WriteText("zeros.csv", "0\n0\n0\n")));
+    }
+
+    [Fact]
+    public void Pts_Strict_Rejects_Rows_After_The_Declared_Points()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("strict_tail.pts", "2\n1 2 3\n4 5 6\n7 8 9\n");
+
+        Assert.Throws<InvalidDataException>(() => PtsDocument.Open(path, new PclReadOptions { Strict = true }));
+        using var doc = PtsDocument.Open(path);
+        Assert.Single(doc.Warnings);
+    }
+
+    [Fact]
+    public void Pts_Limits_The_Number_Of_Sections()
+    {
+        using var dir = new TempDirectory();
+        string limit = string.Concat(Enumerable.Repeat("0\n", PtsDocument.MaxSections));
+
+        using (var doc = PtsDocument.Open(dir.WriteText("at_limit.pts", limit)))
+            Assert.Equal(PtsDocument.MaxSections, doc.Scans.Count);
+        Assert.Throws<NotSupportedException>(() => PtsDocument.Open(dir.WriteText("over_limit.pts", limit + "0\n")));
+    }
+
+    [Fact]
+    public void Pts_Gives_An_Empty_Section_No_Channels_Of_Its_Neighbour()
+    {
+        using var dir = new TempDirectory();
+        using var doc = PtsDocument.Open(dir.WriteText("empty_after_colour.pts", "1\n1 2 3 10 1 2 3\n0\n"));
+
+        Assert.True(doc.Scans[0].HasColors);
+        Assert.False(doc.Scans[1].HasColors);
+        Assert.False(doc.Scans[1].HasIntensities);
+        Assert.False(doc.Scans[1].HasNormals);
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void Pts_Reads_A_Later_Section_From_Its_Offset(string newline)
+    {
+        using var dir = new TempDirectory();
+        string text = "\uFEFF" + string.Join(newline, "2", "1 2 3", "4 5 6", "", "1", "7 8 9", "2", "1 1 1", "2 2 x") + newline;
+        using var doc = PtsDocument.Open(dir.WriteText("offsets.pts", text));
+
+        Assert.Equal(3, doc.Scans.Count);
+        AssertNear(new PclVector3(7, 8, 9), Assert.Single(doc.Scans[1].ReadPoints(NoTransform)).Position);
+        var error = Assert.Throws<InvalidDataException>(() => doc.Scans[2].ReadPoints(NoTransform).ToList());
+        Assert.Contains("line 9", error.Message);
+    }
+
+    [Fact]
+    public void Pts_Rejects_A_Later_Section_With_A_Negative_Count()
+    {
+        using var dir = new TempDirectory();
+        Assert.Throws<InvalidDataException>(() =>
+            PtsDocument.Open(dir.WriteText("bad.pts", "1\n1 2 3\n-2\n4 5 6\n")));
+    }
+
     [Theory]
     [InlineData(3)]
     [InlineData(4)]
@@ -4058,6 +4522,185 @@ public sealed class FormatTests
         string longLine = "1 2 3 " + new string('9', (1 << 20) + 10) + "\n";
         Assert.Throws<InvalidDataException>(() =>
             PtsDocument.Open(dir.WriteText("long.pts", "1\n" + longLine)));
+    }
+
+    [Fact]
+    public void PclFile_Opens_A_Pts_Section_Whose_Later_Row_Has_An_Empty_Alpha()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("alpha.pts", "3\n1 2 3 10 20 30 40 50\n4 5 6 10 20 30 40 51\n7 8 9 10 20 30 40 missing\n");
+
+        Assert.Equal(PclFileKind.Pts, PclFile.DetectKind(path));
+        using var doc = PclFile.Open(path);
+        var points = doc.ReadAllPoints().ToList();
+        Assert.Equal(3, points.Count);
+        Assert.Equal((byte)255, points[2].Color!.Value.A);
+    }
+
+    [Fact]
+    public void PclFile_Opens_Pts_With_Lines_Ended_By_LF_And_CR()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("mixed.pts", "4\n1 2 3\n4 5 6\n7 8 9\r10 11 12\r");
+
+        using var doc = PclFile.Open(path);
+        Assert.Equal(4, doc.ReadAllPoints().Count());
+    }
+
+    [Theory]
+    [InlineData("utf-16le")]
+    [InlineData("utf-32be")]
+    public void Pts_Does_Not_Read_A_Partial_Character_At_The_End_As_The_End(string kind)
+    {
+        using var dir = new TempDirectory();
+        System.Text.Encoding encoding = kind == "utf-16le" ? new System.Text.UnicodeEncoding(false, true) : new System.Text.UTF32Encoding(true, true);
+        byte[] intact = [.. encoding.GetPreamble(), .. encoding.GetBytes("2\n1 2 3\n4 5 6")];
+        using (var doc = PtsDocument.Open(dir.Write("intact.pts", intact)))
+        {
+            Assert.Equal(2, doc.ReadAllPoints().Count());
+        }
+
+        byte[] damaged = [.. intact, .. kind == "utf-16le" ? new byte[] { 0x37 } : [0, 0, 0]];
+        Assert.ThrowsAny<InvalidDataException>(() =>
+        {
+            using var doc = PtsDocument.Open(dir.Write("damaged.pts", damaged));
+            doc.ReadAllPoints().ToList();
+        });
+    }
+
+    [Fact]
+    public void PclFile_Opens_Pts_Whose_Empty_Sections_Fill_More_Than_Sixteen_Lines()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("many_empty.txt", string.Concat(Enumerable.Repeat("0\n", 16)) + "1\n7 8 9\n");
+
+        using var doc = PclFile.Open(path);
+        Assert.Equal(17, doc.Scans.Count);
+        AssertNear(new PclVector3(7, 8, 9), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void PclFile_Leaves_A_Long_First_Point_Row_Of_A_Counted_Pts_File_To_The_Reader()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("wide_first.pts", "0\n1\n1" + new string(' ', 4096) + "2 3\n");
+
+        using var doc = PclFile.Open(path);
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Fact]
+    public void PclFile_Opens_An_Empty_Pts_Section_With_A_Tail()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("empty_tail.pts", "0\n7 8 9\n");
+
+        using (var doc = PclFile.Open(path))
+        {
+            Assert.Empty(doc.ReadAllPoints());
+            Assert.Contains(doc.Warnings, w => w.Contains("line 2", StringComparison.Ordinal));
+        }
+
+        Assert.Throws<InvalidDataException>(() => PclFile.Open(path, new PclReadOptions { Strict = true }));
+    }
+
+    [Theory]
+    [InlineData("0\n", 5000, "x\n", 0)]
+    [InlineData("1\n1", 70000, "2 3\n", 1)]
+    public void PclFile_Leaves_A_Line_Past_The_Probe_Of_A_Counted_Pts_File_To_The_Reader(string head, int spaces, string tail, int points)
+    {
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("long_line.pts", head + new string(' ', spaces) + tail);
+
+        using var doc = PclFile.Open(path);
+        Assert.Equal(points, doc.ReadAllPoints().Count());
+    }
+
+    [Theory]
+    [InlineData("\u001c", 3, false)]
+    [InlineData("\v", 2, true)]
+    public void Pts_Counts_Headerless_Lines_As_The_Reader_Reads_Them(string line, long count, bool readable)
+    {
+        using var dir = new TempDirectory();
+        using var doc = PtsDocument.Open(dir.WriteText("headerless.pts", "1 2 3\n4 5 6\n" + line + "\n"));
+
+        Assert.Equal(count, doc.Scans[0].PointCount);
+        if (readable)
+            Assert.Equal(2, doc.ReadAllPoints().Count());
+        else
+            Assert.Throws<InvalidDataException>(() => doc.ReadAllPoints().ToList());
+    }
+
+    [Theory]
+    [InlineData("utf-16le")]
+    [InlineData("utf-32be")]
+    public void Pts_Counts_Headerless_Lines_In_Every_Encoding(string kind)
+    {
+        using var dir = new TempDirectory();
+        System.Text.Encoding encoding = kind == "utf-16le" ? new System.Text.UnicodeEncoding(false, true) : new System.Text.UTF32Encoding(true, true);
+        byte[] bytes = [.. encoding.GetPreamble(), .. encoding.GetBytes("1 2 3  \n   \n4 5 6\r\n\t\n7 8 9")];
+
+        using var doc = PtsDocument.Open(dir.Write("headerless.pts", bytes));
+        Assert.Equal(3, doc.Scans[0].PointCount);
+        Assert.Equal(3, doc.ReadAllPoints().Count());
+    }
+
+    [Fact]
+    public void Pts_Line_Source_Reads_No_Further_Than_The_Section_End()
+    {
+        byte[] bytes = System.Text.Encoding.ASCII.GetBytes("1\n1 2 3\n" + "2\n" + string.Concat(Enumerable.Repeat("4 5 6\n", 20000)));
+        using var stream = new ReadCountingStream(bytes);
+        long start;
+        long end;
+        using (var discovery = PtsLineSource.Open(stream, 0))
+        {
+            discovery.ReadLine();
+            start = discovery.Offset;
+            discovery.ReadLine();
+            end = discovery.Offset;
+        }
+
+        stream.BytesRead = 0;
+        using var section = PtsLineSource.Open(stream, start, end);
+        Assert.Equal("1 2 3", section.ReadLine());
+        Assert.Null(section.ReadLine());
+        Assert.True(stream.BytesRead <= 4 + (end - start), $"read {stream.BytesRead} bytes");
+    }
+
+    [SkippableFact]
+    public void Pts_File_Stream_Reads_No_Further_Than_The_Section_End()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new SkipException("only Windows moves the position of a file handle as it is read");
+
+        using var dir = new TempDirectory();
+        string path = dir.WriteText("section.pts", "1\n1 2 3\n" + string.Concat(Enumerable.Repeat("4 5 6\n", 20000)));
+        using var stream = PtsDocument.OpenUnbuffered(path);
+        // Taken before the read: asking a buffered stream for its handle later would first move the handle back
+        var handle = stream.SafeFileHandle;
+        using (var section = PtsLineSource.Open(stream, 2, 8))
+        {
+            Assert.Equal("1 2 3", section.ReadLine());
+            Assert.Null(section.ReadLine());
+        }
+
+        // A stream made from a handle starts where the handle is
+        using var atHandle = new FileStream(handle, FileAccess.Read);
+        Assert.Equal(8, atHandle.Position);
+    }
+
+    private sealed class ReadCountingStream(byte[] data) : MemoryStream(data, writable: false)
+    {
+        public long BytesRead { get; set; }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int read = base.Read(buffer, offset, count);
+            BytesRead += read;
+            return read;
+        }
+
+        // A span read of a derived MemoryStream goes through the array overload above, so it is counted once
     }
 
     // ---- Leica Cyclone PTX ------------------------------------------------------------------------------------
