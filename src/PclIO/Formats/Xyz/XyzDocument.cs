@@ -542,7 +542,8 @@ public sealed class XyzDocument : PclDocument
     // The axis a heading field names, or 0
     private static char AxisOf(ReadOnlySpan<char> field)
     {
-        var t = field.Trim([' ', '\t', '\"', '\'']);
+        // White space of any kind and quotes around a name, as a trimmed heading has them
+        var t = field.Trim().Trim(['\"', '\'']).Trim();
         static bool Any(ReadOnlySpan<char> t, string[] names)
         {
             foreach (string name in names)
@@ -596,6 +597,10 @@ public sealed class XyzDocument : PclDocument
         if (layout.HasIntensities && !float.TryParse(span[ranges[layout.IntensityIndex]], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
             return false;
         if (layout.HasColors && (!Number(span, ranges, layout.RedIndex) || !Number(span, ranges, layout.GreenIndex) || !Number(span, ranges, layout.BlueIndex)))
+            return false;
+        // A point row may leave its alpha out of number form and is read as opaque, but a named line whose alpha is
+        // no number is the heading
+        if (layout.HasColors && layout.AlphaIndex >= 0 && !Number(span, ranges, layout.AlphaIndex))
             return false;
         return !layout.HasNormals ||
             (Number(span, ranges, layout.NxIndex) && Number(span, ranges, layout.NyIndex) && Number(span, ranges, layout.NzIndex));
