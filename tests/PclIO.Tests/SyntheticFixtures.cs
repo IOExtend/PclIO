@@ -2139,7 +2139,9 @@ internal static class SyntheticFixtures
         int posLen = count * 12;
         int colCompCount = colorHasAlpha ? 4 : 3;
         int colElemSize = colorComponentType switch { 5121 => colCompCount, 5123 => colCompCount * 2, 5126 => colCompCount * 4, _ => 3 };
-        int colLen = hasColors ? count * colElemSize : 0;
+        // A vertex attribute's elements start on multiples of 4, so a colour smaller than that is padded to a stride
+        int colStride = (colElemSize + 3) & ~3;
+        int colLen = hasColors ? count * colStride : 0;
         int colLenPadded = (colLen + 3) & ~3;
 
         int normLen = hasNormals ? count * 12 : 0;
@@ -2166,7 +2168,7 @@ internal static class SyntheticFixtures
             for (int i = 0; i < count; i++)
             {
                 var c = points[i].Color ?? new PclColor(255, 255, 255, 255);
-                int off = colOffset + i * colElemSize;
+                int off = colOffset + i * colStride;
                 if (colorComponentType == 5121)
                 {
                     binData[off] = c.R; binData[off + 1] = c.G; binData[off + 2] = c.B;
@@ -2241,7 +2243,9 @@ internal static class SyntheticFixtures
         {
             int bvIdx = bufferViews.Count;
             attributes["COLOR_0"] = accessors.Count;
-            bufferViews.Add(new { buffer = 0, byteOffset = colOffset, byteLength = colLen });
+            bufferViews.Add(colStride == colElemSize
+                ? new { buffer = 0, byteOffset = colOffset, byteLength = colLen }
+                : (object)new { buffer = 0, byteOffset = colOffset, byteLength = colLen, byteStride = colStride });
             accessors.Add(new
             {
                 bufferView = bvIdx,
