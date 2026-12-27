@@ -97,7 +97,7 @@ internal static class SafePath
         // one would be read from another entry, or none: a path whose resolution drops them from any of its names is
         // refused, while a folder name inside the path, and any name under a verbatim folder, is kept as spelled and read
         // so. A name resolved to another spelling of the same entry, such as an 8.3 short name to its long name, is read
-        if (windowsNames && !IsVerbatim(from) && DropsAnEndingSpaceOrDot(full, Spelled(from, relative)))
+        if (windowsNames && !IsVerbatim(from) && DropsAnEndingSpaceOrDot(full, from, relative))
             throw FormatError.Corrupted("referenced path has a name that ends in a space or a dot, which Windows does not keep.");
 
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -121,41 +121,54 @@ internal static class SafePath
 
     // Whether resolving a path changed one of its names that ends in a space or a dot, which is what Windows drops; a
     // short name never ends in either, so its expansion to the long name it stands for is not taken for a change. Case
-    // is ignored, since expanding a short name below a folder also gives that folder its spelling on disk
-    private static bool DropsAnEndingSpaceOrDot(string resolved, string spelled)
+    // is ignored, since expanding a short name below a folder also gives that folder its spelling on disk. A path with
+    // no such name, the usual case, is told so by one pass over its characters
+    private static bool DropsAnEndingSpaceOrDot(string resolved, string fullDirectory, string relative)
     {
+        if (!HasNameEndingInSpaceOrDot(fullDirectory) && !HasNameEndingInSpaceOrDot(relative)) return false;
+
+        // The names as spelled: the folder's, then the relative path's with only its . and .. parts resolved, as
+        // Path.GetFullPath gives them when it changes no name; a .. never leaves the root
         char separator = Path.DirectorySeparatorChar;
-        string[] resolvedNames = Path.TrimEndingDirectorySeparator(resolved).Split(separator);
-        string[] spelledNames = Path.TrimEndingDirectorySeparator(spelled).Split(separator);
-        if (resolvedNames.Length != spelledNames.Length) return true;
-        for (int i = 0; i < spelledNames.Length; i++)
+        string root = Path.GetPathRoot(fullDirectory) ?? "";
+        int rootNames = Path.TrimEndingDirectorySeparator(root).Split(separator).Length;
+        var spelled = new List<string>(Path.TrimEndingDirectorySeparator(fullDirectory).Split(separator));
+        foreach (string part in relative.Split(separator))
         {
-            string name = spelledNames[i];
+            if (part is "" or ".") continue;
+            if (part == "..")
+            {
+                if (spelled.Count > rootNames) spelled.RemoveAt(spelled.Count - 1);
+                continue;
+            }
+
+            spelled.Add(part);
+        }
+
+        string[] resolvedNames = Path.TrimEndingDirectorySeparator(resolved).Split(separator);
+        if (resolvedNames.Length != spelled.Count) return true;
+        for (int i = 0; i < spelled.Count; i++)
+        {
+            string name = spelled[i];
             if ((name.EndsWith(' ') || name.EndsWith('.')) && !name.Equals(resolvedNames[i], StringComparison.OrdinalIgnoreCase)) return true;
         }
 
         return false;
     }
 
-    // A relative path joined to a full folder with only its . and .. parts and repeated separators resolved, as the
-    // path is spelled: what Path.GetFullPath gives when it changes no name
-    private static string Spelled(string fullDirectory, string relative)
+    // Whether a name in the path, other than . and .., ends in a space or a dot
+    private static bool HasNameEndingInSpaceOrDot(ReadOnlySpan<char> path)
     {
         char separator = Path.DirectorySeparatorChar;
-        string root = Path.GetPathRoot(fullDirectory) ?? "";
-        string current = Path.TrimEndingDirectorySeparator(fullDirectory);
-        foreach (string part in relative.Split(separator).Where(part => part is not ("" or ".")))
+        while (!path.IsEmpty)
         {
-            if (part == "..")
-            {
-                if (Path.TrimEndingDirectorySeparator(current).Length > Path.TrimEndingDirectorySeparator(root).Length)
-                    current = Path.GetDirectoryName(current) ?? current;
-                continue;
-            }
-
-            current = Path.EndsInDirectorySeparator(current) ? current + part : current + separator + part;
+            int end = path.IndexOf(separator);
+            ReadOnlySpan<char> name = end < 0 ? path : path[..end];
+            if (name.Length > 0 && name[^1] is ' ' or '.' && !(name is "." or "..")) return true;
+            if (end < 0) break;
+            path = path[(end + 1)..];
         }
 
-        return current;
+        return false;
     }
 }
