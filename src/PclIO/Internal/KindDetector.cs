@@ -1136,9 +1136,8 @@ internal static class KindDetector
             uint version = BinaryPrimitives.ReadUInt32LittleEndian(header[4..8]);
             if (version != 2) return false;
 
-            uint totalLength = BinaryPrimitives.ReadUInt32LittleEndian(header[8..12]);
-            if (totalLength < 20) return false;
-            if (stream.CanSeek && (ulong)(length - origin) < totalLength) return false;
+            // The declared length is the reader's to check: a file cut short after its JSON chunk, or whose declared
+            // length is damaged, is still a point GLB, and the reader reports it
 
             Span<byte> chunkHeader = stackalloc byte[8];
             got = stream.ReadAtLeast(chunkHeader, 8, throwOnEndOfStream: false);
@@ -1149,6 +1148,7 @@ internal static class KindDetector
             // 0x4E4F534A is "JSON" in ASCII
             if (chunkType != 0x4E4F534A) return false;
             if (chunkLength == 0 || chunkLength > 64 * 1024 * 1024) return false;
+            if (stream.CanSeek && chunkLength > length - origin - 20) return false;
 
             int toRead = (int)chunkLength;
             byte[] jsonBytes = new byte[toRead];
@@ -1157,19 +1157,54 @@ internal static class KindDetector
 
             using var doc = JsonDocument.Parse(jsonBytes);
             var root = doc.RootElement;
-            if (!root.TryGetProperty("meshes", out var meshes) || meshes.ValueKind != JsonValueKind.Array)
+            // A property name that is not valid text in one entry does not stop the search either
+            static bool TryProperty(JsonElement element, string name, out JsonElement value)
+            {
+                value = default;
+                if (element.ValueKind != JsonValueKind.Object) return false;
+                try
+                {
+                    return element.TryGetProperty(name, out value);
+                }
+                catch (InvalidOperationException)
+                {
+                    // Another name of the object could not be decoded: look at each name on its own, passing over those,
+                    // and keep the last match, as the lookup does
+                    bool found = false;
+                    foreach (var property in element.EnumerateObject())
+                    {
+                        try
+                        {
+                            if (!property.NameEquals(name)) continue;
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            continue;
+                        }
+
+                        value = property.Value;
+                        found = true;
+                    }
+
+                    return found;
+                }
+            }
+
+            if (!TryProperty(root, "meshes", out var meshes) || meshes.ValueKind != JsonValueKind.Array)
                 return false;
 
+            // An explicit POINTS mode is the evidence; entries of the wrong JSON type are passed over, so a malformed
+            // sibling does not hide a point primitive, and the reader reports damaged attributes
             foreach (var mesh in meshes.EnumerateArray())
             {
-                if (mesh.TryGetProperty("primitives", out var prims) && prims.ValueKind == JsonValueKind.Array)
+                if (TryProperty(mesh, "primitives", out var prims) && prims.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var prim in prims.EnumerateArray())
                     {
-                        if (prim.TryGetProperty("mode", out var modeElem) && modeElem.GetInt32() == 0)
+                        if (TryProperty(prim, "mode", out var modeElem) &&
+                            PclIO.Formats.Tiles3d.GlbScan.TryGetIntegral(modeElem, out int mode) && mode == 0)
                         {
-                            if (prim.TryGetProperty("attributes", out var attrs) && attrs.TryGetProperty("POSITION", out _))
-                                return true;
+                            return true;
                         }
                     }
                 }
