@@ -271,7 +271,7 @@ public sealed class DatasetFolderTests
         if (!OperatingSystem.IsWindows()) return;
         using var dir = new TempDirectory();
         string path = Path.GetFullPath(WritePotreeOctrees(dir, "data", ("data", 0), (sibling, 9)));
-        string folder = Path.Join(Path.GetDirectoryName(path), octreeDir);
+        string folder = Path.Join(Path.GetDirectoryName(path), octreeDir.Replace('/', Path.DirectorySeparatorChar)); // a verbatim path takes only backslashes
         var (_, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x([new(1, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
         Directory.CreateDirectory(@"\\?\" + Path.Join(folder, "r"));
         File.WriteAllBytes(@"\\?\" + Path.Join(folder, "r", "r.bin"), rBin);
