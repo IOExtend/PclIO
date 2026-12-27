@@ -972,6 +972,8 @@ public class JsonValueTypeTests
     [InlineData("DOUBLE", 0.5, "0.5")]
     [InlineData("DOUBLE", 1e39, "corrupt")]
     [InlineData("FLOAT", double.PositiveInfinity, "corrupt")]
+    [InlineData("FLOAT", double.NaN, "missing")]
+    [InlineData("DOUBLE", double.NaN, "missing")]
     public void Pnts_Reads_A_Binary_Intensity_Only_In_The_Float_Range(string componentType, double value, string outcome)
     {
         using var dir = new TempDirectory();
@@ -984,9 +986,45 @@ public class JsonValueTypeTests
         string path = dir.Write("intensity.pnts", pnts);
         foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
         {
+            // NaN is a missing value, as a JSON null is
             if (outcome == "corrupt") Assert.IsType<InvalidDataException>(Record.Exception(() => open().ReadAllPoints().ToList()));
-            else Assert.Equal(0.5f, Assert.Single(open().ReadAllPoints()).Intensity);
+            else Assert.Equal(outcome == "missing" ? null : 0.5f, Assert.Single(open().ReadAllPoints()).Intensity);
         }
+    }
+
+    [Theory]
+    [InlineData("{\"byteOffset\":8,\"componentType\":\"FLOAT\"}")]
+    [InlineData("{\"byteOffset\":-4,\"componentType\":\"FLOAT\"}")]
+    [InlineData("{\"byteOffset\":0,\"componentType\":\"FLOAT32\"}")]
+    [InlineData("{\"byteOffset\":0}")]
+    [InlineData("{\"componentType\":\"FLOAT\"}")]
+    public void Pnts_Rejects_A_Binary_Scalar_Batch_Property_That_Cannot_Be_Read(string descriptor)
+    {
+        // A scalar reference that runs past the 8-byte body, or has no valid offset or component type, is corrupt
+        // instead of a channel dropped unnoticed
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3, Intensity: 0.5f)], hasIntensity: true);
+        Assert.Equal(0.5f, Assert.Single(PclFile.Open(dir.Write("plain.pnts", pnts)).ReadAllPoints()).Intensity);
+        string path = dir.Write("intensity.pnts", EditPntsBatchTable(pnts, json => json["Intensity"] = JsonNode.Parse(descriptor)));
+        AssertCorruptThroughBothOpeners(path, p => Tiles3dDocument.Open(p));
+    }
+
+    [Fact]
+    public void Pnts_Leaves_The_Class_Of_A_Binary_NaN_Unknown()
+    {
+        using var dir = new TempDirectory();
+        byte[] binary = new byte[8];
+        BinaryPrimitives.WriteSingleLittleEndian(binary, float.NaN);
+        BinaryPrimitives.WriteSingleLittleEndian(binary.AsSpan(4), 5);
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3, Intensity: 0.5f), new(4, 5, 6, Intensity: 0.5f)], hasIntensity: true);
+        pnts = EditPntsBatchTable(ReplacePntsBatchBinary(pnts, binary), json =>
+        {
+            json.AsObject().Remove("Intensity");
+            json["Classification"] = JsonNode.Parse("{\"byteOffset\":0,\"componentType\":\"FLOAT\"}");
+        });
+        string path = dir.Write("class.pnts", pnts);
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+            Assert.Equal([null, (byte)5], open().ReadAllPoints().Select(point => point.Classification));
     }
 
     [Theory]
