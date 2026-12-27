@@ -806,24 +806,21 @@ public class JsonValueTypeTests
     [Fact]
     public void Pnts_With_Batch_Ids_Opens_With_A_Json_Batch_Array_That_Has_A_Value_Per_Batch()
     {
-        // With BATCH_ID the batch table holds BATCH_LENGTH values, not one per point: valid, and not a point channel
+        // With BATCH_ID the batch table holds BATCH_LENGTH values, not one per point, and both points are in batch 0
         using var dir = new TempDirectory();
         byte[] pnts = SyntheticFixtures.CreateSyntheticPnts(
             [new(1, 2, 3, Intensity: 0.5f), new(4, 5, 6, Intensity: 0.75f)], hasIntensity: true, intensityBinary: false);
-        byte[] edited = EditPntsBatchTable(pnts, json => json["Intensity"] = JsonNode.Parse("[0.5]"));
+        var (edited, offset) = AppendPntsFeatureBinary(pnts, [0, 0]);
+        edited = EditPntsBatchTable(edited, json => json["Intensity"] = JsonNode.Parse("[0.25]"));
         edited = EditPntsFeatureTable(edited, json =>
         {
             json["BATCH_LENGTH"] = 1;
-            json["BATCH_ID"] = JsonNode.Parse("{\"byteOffset\":0,\"componentType\":\"UNSIGNED_BYTE\"}");
+            json["BATCH_ID"] = JsonNode.Parse($"{{\"byteOffset\":{offset},\"componentType\":\"UNSIGNED_BYTE\"}}");
         });
         string path = dir.Write("tile.pnts", edited);
 
         foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
-        {
-            var read = open().ReadAllPoints().ToList();
-            Assert.Equal(2, read.Count);
-            Assert.All(read, point => Assert.Null(point.Intensity));
-        }
+            Assert.Equal([0.25f, 0.25f], open().ReadAllPoints().Select(point => point.Intensity!.Value));
     }
 
     // A tile with these bytes added after its feature table binary, padded to eight bytes; their offset in that binary
@@ -843,32 +840,71 @@ public class JsonValueTypeTests
     }
 
     [Theory]
-    [InlineData("json", 2)]
-    [InlineData("binary", 2)]
-    [InlineData("vec2", 1)]
-    public void Pnts_With_Batch_Ids_Reads_No_Batch_Property_As_A_Point_Channel(string property, int batches)
+    [InlineData("json", false)]
+    [InlineData("json", true)]
+    [InlineData("binary", false)]
+    [InlineData("binary", true)]
+    public void Pnts_With_Batch_Ids_Reads_Each_Point_The_Value_Of_Its_Batch(string property, bool reversed)
     {
-        // Reversed batch IDs stored on their own: a value per batch is not the value of the point at that place, so the
-        // table's properties, JSON or binary, of any type, are left unread and the points open
+        // Batch IDs stored on their own pick each point's intensity and class in a table with a value per batch, so
+        // reversed IDs give the points the values in reverse
         using var dir = new TempDirectory();
         byte[] pnts = SyntheticFixtures.CreateSyntheticPnts(
-            [new(1, 2, 3, Intensity: 0.5f), new(4, 5, 6, Intensity: 0.75f)], hasIntensity: true, intensityBinary: property != "json");
-        Assert.Equal([0.5f, 0.75f], PclFile.Open(dir.Write("plain.pnts", pnts)).ReadAllPoints().Select(point => point.Intensity!.Value));
-
-        var (tile, offset) = AppendPntsFeatureBinary(pnts, batches == 2 ? [1, 0] : [0, 0]);
+            [new(1, 2, 3, Intensity: 0.25f, Classification: 2), new(4, 5, 6, Intensity: 0.75f, Classification: 5)],
+            hasIntensity: true, intensityBinary: property == "binary", hasClassification: true);
+        var (tile, offset) = AppendPntsFeatureBinary(pnts, reversed ? [1, 0] : [0, 1]);
         tile = EditPntsFeatureTable(tile, json =>
         {
-            json["BATCH_LENGTH"] = batches;
+            json["BATCH_LENGTH"] = 2;
             json["BATCH_ID"] = JsonNode.Parse($"{{\"byteOffset\":{offset},\"componentType\":\"UNSIGNED_BYTE\"}}");
         });
-        if (property == "vec2") tile = EditPntsBatchTable(tile, json => json["Intensity"]!["type"] = "VEC2");
         string path = dir.Write("batched.pnts", tile);
+        float[] intensities = reversed ? [0.75f, 0.25f] : [0.25f, 0.75f];
+        byte?[] classes = reversed ? [5, 2] : [2, 5];
         foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
         {
             var read = open().ReadAllPoints().ToList();
             Assert.Equal([1.0, 4.0], read.Select(point => Math.Round(point.X, 4)));
-            Assert.All(read, point => Assert.Null(point.Intensity));
+            Assert.Equal(intensities, read.Select(point => point.Intensity!.Value));
+            Assert.Equal(classes, read.Select(point => point.Classification));
+            var classTwo = open().ReadAllPoints(new PclReadOptions { Classification = 2 }).ToList();
+            Assert.Equal(reversed ? 4.0 : 1.0, Math.Round(Assert.Single(classTwo).Position.X, 4));
         }
+    }
+
+    [Fact]
+    public void Pnts_Rejects_A_Batch_Id_Outside_The_Batches_When_It_Picks_A_Value()
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts(
+            [new(1, 2, 3, Intensity: 0.25f), new(4, 5, 6, Intensity: 0.75f)], hasIntensity: true);
+        var (tile, offset) = AppendPntsFeatureBinary(pnts, [0, 2]);
+        tile = EditPntsFeatureTable(tile, json =>
+        {
+            json["BATCH_LENGTH"] = 2;
+            json["BATCH_ID"] = JsonNode.Parse($"{{\"byteOffset\":{offset},\"componentType\":\"UNSIGNED_BYTE\"}}");
+        });
+        string path = dir.Write("batched.pnts", tile);
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+            Assert.IsType<InvalidDataException>(Record.Exception(() => open().ReadAllPoints().ToList()));
+    }
+
+    [Fact]
+    public void Pnts_With_Batch_Ids_Refuses_A_Batch_Property_That_Is_Not_A_Scalar()
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts(
+            [new(1, 2, 3, Intensity: 0.25f), new(4, 5, 6, Intensity: 0.75f)], hasIntensity: true);
+        var (tile, offset) = AppendPntsFeatureBinary(pnts, [0, 0]);
+        tile = EditPntsFeatureTable(tile, json =>
+        {
+            json["BATCH_LENGTH"] = 1;
+            json["BATCH_ID"] = JsonNode.Parse($"{{\"byteOffset\":{offset},\"componentType\":\"UNSIGNED_BYTE\"}}");
+        });
+        tile = EditPntsBatchTable(tile, json => json["Intensity"]!["type"] = "VEC2");
+        string path = dir.Write("batched.pnts", tile);
+        Assert.IsType<NotSupportedException>(Record.Exception(() => Tiles3dDocument.Open(path)));
+        Assert.IsType<NotSupportedException>(Record.Exception(() => PclFile.Open(path)));
     }
 
     [Theory]
@@ -902,6 +938,67 @@ public class JsonValueTypeTests
 
         foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
             Assert.Equal([1.0, 4.0], open().ReadAllPoints().Select(point => Math.Round(point.X, 4)));
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("2", true)]
+    [InlineData("[2]", true)]
+    [InlineData("\"2\"", false)]
+    [InlineData("null", false)]
+    public void Pnts_Checks_A_Batch_Length_On_A_Tile_Without_Batch_Ids(string? batchLength, bool reads)
+    {
+        using var dir = new TempDirectory();
+        byte[] tile = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3), new(4, 5, 6)]);
+        if (batchLength is not null) tile = EditPntsFeatureTable(tile, json => json["BATCH_LENGTH"] = JsonNode.Parse(batchLength));
+        string path = dir.Write("plain.pnts", tile);
+        if (!reads)
+        {
+            AssertCorruptThroughBothOpeners(path, p => Tiles3dDocument.Open(p));
+            return;
+        }
+
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+            Assert.Equal([1.0, 4.0], open().ReadAllPoints().Select(point => Math.Round(point.X, 4)));
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    public void Pnts_Reads_A_Quantized_Volume_Stored_In_The_Feature_Table_Binary(bool offsetBinary, bool scaleBinary, bool aligned)
+    {
+        // QUANTIZED_VOLUME_OFFSET and QUANTIZED_VOLUME_SCALE take the same forms as RTC_CENTER: three numbers or three
+        // float32 values in the feature table binary, four-byte aligned
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(10, 20, 30), new(12, 24, 36)], isQuantized: true,
+            qOffset: new PclVector3(10, 20, 30), qScale: new PclVector3(2, 4, 6));
+        var vectors = new byte[24];
+        float[] values = [10, 20, 30, 2, 4, 6];
+        for (int i = 0; i < values.Length; i++) BinaryPrimitives.WriteSingleLittleEndian(vectors.AsSpan(i * 4), values[i]);
+        var (tile, offset) = AppendPntsFeatureBinary(pnts, vectors);
+        Assert.Equal(0, offset % 4);
+        int shift = aligned ? 0 : 2;
+        tile = EditPntsFeatureTable(tile, json =>
+        {
+            json["QUANTIZED_VOLUME_OFFSET"] = JsonNode.Parse(offsetBinary ? $"{{\"byteOffset\":{offset + shift}}}" : "[10,20,30]");
+            json["QUANTIZED_VOLUME_SCALE"] = JsonNode.Parse(scaleBinary ? $"{{\"byteOffset\":{offset + 12 + shift}}}" : "[2,4,6]");
+        });
+        string path = dir.Write("quantized.pnts", tile);
+        if (!aligned)
+        {
+            AssertCorruptThroughBothOpeners(path, p => Tiles3dDocument.Open(p));
+            return;
+        }
+
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+        {
+            var read = open().ReadAllPoints(new PclReadOptions { ApplyTransform = false }).ToList();
+            Assert.Equal([(10.0, 20.0, 30.0), (12.0, 24.0, 36.0)],
+                read.Select(point => (Math.Round(point.Position.X, 3), Math.Round(point.Position.Y, 3), Math.Round(point.Position.Z, 3))));
+        }
     }
 
     [Theory]
