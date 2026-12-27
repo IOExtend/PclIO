@@ -197,6 +197,7 @@ public sealed class PntsScan : PclScan
         try
         {
             ftDoc = JsonDocument.Parse(ftJsonBytes);
+            JsonValues.RequireValidNames(ftDoc.RootElement, "PNTS feature table");
         }
         catch (JsonException ex)
         {
@@ -368,6 +369,7 @@ public sealed class PntsScan : PclScan
             try
             {
                 using var btDoc = JsonDocument.Parse(btJsonBytes);
+                JsonValues.RequireValidNames(btDoc.RootElement, "PNTS batch table");
                 // A batch table is an object; one of another kind would drop its channels unnoticed
                 var btRoot = JsonValues.Object(btDoc.RootElement, "PNTS batch table");
                 {
@@ -444,6 +446,15 @@ public sealed class PntsScan : PclScan
                     propElem.TryGetProperty("componentType", out var ctElem))
                 {
                     string compType = JsonValues.Text(ctElem, "PNTS batch table componentType");
+                    // A present type says how many components each point holds; only a scalar is a channel read here
+                    if (propElem.TryGetProperty("type", out var typeElem))
+                    {
+                        string type = JsonValues.Text(typeElem, "PNTS batch table type");
+                        if (type is "VEC2" or "VEC3" or "VEC4")
+                            throw FormatError.Unsupported($"PNTS batch table '{name}' of type {type} is not supported; only SCALAR is read.");
+                        if (type != "SCALAR")
+                            throw FormatError.Corrupted($"PNTS batch table '{name}' has type '{JsonValues.Preview(type)}', which is not a batch table type.");
+                    }
                     int compBytes = GetComponentTypeSize(compType);
                     if (compBytes > 0 && byteOffset + pointCount * (long)compBytes <= btBinLen)
                     {

@@ -103,6 +103,9 @@ internal static class KindDetector
         // A Potree 2.x manifest whose version is malformed still has the 2.x layout; let its reader report the version.
         // Every other detector comes first, so a file with a signature of its own, or a manifest of another format,
         // keeps its kind, and only the dataset's own data files lead to such a manifest.
+        // An EPT manifest whose members come after the 64 KiB the probe reads is told by the whole document
+        if (kind == PclFileKind.Unknown && ext == ".json" && HasEptManifestLayout(path))
+            return PclFileKind.Ept;
         if (kind == PclFileKind.Unknown && filename == "metadata.json" && HasPotree2ManifestLayout(path))
             return PclFileKind.Potree;
         if (kind == PclFileKind.Unknown && IsPotree2DataFile(path))
@@ -1263,15 +1266,41 @@ internal static class KindDetector
             stream.Position = 0;
             using var doc = JsonDocument.Parse(stream);
             var root = doc.RootElement;
-            // A tileset that carries the same members, but whose prefix the 8 KiB probe could not parse, is still a tileset
+            // A tileset or an EPT manifest that carries the same members, but whose prefix the probe could not judge, is
+            // still a manifest of its own format
             return root.ValueKind == JsonValueKind.Object &&
                 !(root.TryGetProperty("asset", out _) && root.TryGetProperty("root", out _)) &&
+                !(root.TryGetProperty("bounds", out _) && root.TryGetProperty("schema", out _) && root.TryGetProperty("dataType", out _)) &&
                 root.TryGetProperty("version", out _) &&
                 root.TryGetProperty("points", out var points) && points.ValueKind == JsonValueKind.Number &&
                 root.TryGetProperty("attributes", out var attributes) && attributes.ValueKind == JsonValueKind.Array &&
                 !root.TryGetProperty("octreeDir", out _);
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>A JSON file whose whole document is an EPT manifest by its members, bounds of six elements, a schema array
+    /// and a data type the reader reads, where no detector took it for another format.</summary>
+    internal static bool HasEptManifestLayout(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            if (stream.Length > MaxPotreeManifestBytes) return false;
+            if (Detect(stream, ".json") != PclFileKind.Unknown) return false;
+            stream.Position = 0;
+            using var doc = JsonDocument.Parse(stream);
+            var root = doc.RootElement;
+            return root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("bounds", out var bounds) && bounds.ValueKind == JsonValueKind.Array && bounds.GetArrayLength() == 6 &&
+                root.TryGetProperty("schema", out var schema) && schema.ValueKind == JsonValueKind.Array &&
+                root.TryGetProperty("dataType", out var dataType) && dataType.ValueKind == JsonValueKind.String &&
+                DecodeOrNull(dataType) is "laszip" or "binary" or "zstandard";
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             return false;
         }

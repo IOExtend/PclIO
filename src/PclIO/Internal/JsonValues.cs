@@ -78,30 +78,27 @@ internal static class JsonValues
     /// with an undecodable name throws <see cref="InvalidOperationException"/>.</summary>
     public static void RequireValidNames(JsonElement value, string source)
     {
-        var pending = new Stack<JsonElement>();
-        pending.Push(value);
-        while (pending.TryPop(out var element))
+        // One element at a time, depth first: the walk holds no more than the nesting depth, which the parser bounds
+        if (value.ValueKind == JsonValueKind.Array)
         {
-            if (element.ValueKind == JsonValueKind.Array)
+            foreach (var item in value.EnumerateArray())
+                if (item.ValueKind is JsonValueKind.Array or JsonValueKind.Object) RequireValidNames(item, source);
+            return;
+        }
+
+        if (value.ValueKind != JsonValueKind.Object) return;
+        foreach (var property in value.EnumerateObject())
+        {
+            try
             {
-                foreach (var item in element.EnumerateArray()) pending.Push(item);
-                continue;
+                _ = property.Name;
+            }
+            catch (InvalidOperationException)
+            {
+                throw FormatError.Corrupted($"{source} has a property name that is not valid text.");
             }
 
-            if (element.ValueKind != JsonValueKind.Object) continue;
-            foreach (var property in element.EnumerateObject())
-            {
-                try
-                {
-                    _ = property.Name;
-                }
-                catch (InvalidOperationException)
-                {
-                    throw FormatError.Corrupted($"{source} has a property name that is not valid text.");
-                }
-
-                pending.Push(property.Value);
-            }
+            if (property.Value.ValueKind is JsonValueKind.Array or JsonValueKind.Object) RequireValidNames(property.Value, source);
         }
     }
 

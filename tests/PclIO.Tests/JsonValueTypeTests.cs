@@ -24,6 +24,7 @@ public class JsonValueTypeTests
     [Theory]
     [InlineData("asset", "version", "1")]
     [InlineData("root", "transform", "[\"x\",0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]")]
+    [InlineData("asset", "version", "null")]
     [InlineData("content", "uri", "5")]
     [InlineData("content", "uri", "null")]
     [InlineData("content", "url", "null")]
@@ -644,6 +645,109 @@ public class JsonValueTypeTests
         });
         Assert.True(error is null or NotSupportedException, error?.ToString());
         Assert.False(KindDetector.HasPotree2ManifestLayout(longPath));
+    }
+
+    [Fact]
+    public void A_Long_Ept_Manifest_Named_Metadata_Json_Is_Read_As_Ept_And_Not_As_The_Potree_Dataset_Beside_It()
+    {
+        // Its members come after the 64 KiB the probe reads, behind a catalog that names them, and it carries
+        // Potree-like members too: the whole document tells it as EPT, and the octree.bin beside it is not read
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{ext}", data);
+        var (_, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(42, 43, 44)], PclVector3.One, PclVector3.Zero);
+        dir.Write("octree.bin", record);
+        var padded = new JsonObject
+        {
+            ["catalog"] = new JsonObject { ["bounds"] = 1, ["schema"] = 1, ["dataType"] = "binary" },
+            ["description"] = new string('d', 70_000),
+            ["version"] = "2.0",
+            ["points"] = 1,
+            ["attributes"] = new JsonArray(),
+        };
+        foreach (var (key, value) in JsonNode.Parse(manifest)!.AsObject().ToList())
+            if (key is not ("version" or "points")) padded[key] = value?.DeepClone();
+        string path = dir.WriteText("metadata.json", padded.ToJsonString());
+
+        Assert.Equal(PclFileKind.Ept, PclFile.DetectKind(path));
+        foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => EptDocument.Open(p), p => PclFile.Open(p) })
+            Assert.Equal(1, Assert.Single(open(path).ReadAllPoints()).X, 6);
+    }
+
+    // A tile whose bytes hold a 16-byte placeholder, replaced in place by a JSON name escape of the same length
+    private static byte[] WithPlaceholder(byte[] bytes, string placeholder, string escape)
+    {
+        byte[] from = Encoding.ASCII.GetBytes(placeholder);
+        byte[] to = Encoding.ASCII.GetBytes(escape);
+        Assert.Equal(from.Length, to.Length);
+        int at = bytes.AsSpan().IndexOf(from);
+        Assert.True(at >= 0);
+        byte[] result = bytes.ToArray();
+        to.CopyTo(result, at);
+        return result;
+    }
+
+    [Theory]
+    [InlineData("feature", "\\uD800nameSuffix", false)]
+    [InlineData("batch", "\\uD800nameSuffix", false)]
+    [InlineData("feature", "\\uD83D\\uDE00name", true)]
+    [InlineData("batch", "\\uD83D\\uDE00name", true)]
+    public void Pnts_Rejects_A_Table_Property_Name_That_Is_Not_Valid_Text(string table, string escape, bool reads)
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3, Intensity: 0.5f)], hasIntensity: true);
+        string placeholder = new('Z', escape.Length);
+        byte[] edited = table == "feature"
+            ? EditPntsFeatureTable(pnts, json => json[placeholder] = 0)
+            : EditPntsBatchTable(pnts, json => json[placeholder] = 0);
+        edited = WithPlaceholder(edited, placeholder, escape);
+        string path = dir.Write("tile.pnts", edited);
+        if (!reads)
+        {
+            AssertCorruptThroughBothOpeners(path, p => Tiles3dDocument.Open(p));
+            return;
+        }
+
+        foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => Tiles3dDocument.Open(p), p => PclFile.Open(p) })
+            Assert.Equal(0.5f, Assert.Single(open(path).ReadAllPoints()).Intensity);
+    }
+
+    [Fact]
+    public void Tileset_Rejects_An_Asset_Property_Name_That_Is_Not_Valid_Text()
+    {
+        using var dir = new TempDirectory();
+        dir.Write("tile.pnts", SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        string tileset = Edit(SyntheticFixtures.CreateSyntheticTilesetJson("tile.pnts"), json => json["asset"]!["NAME"] = 0);
+        Assert.Single(Tiles3dDocument.Open(dir.WriteText("good.json", tileset)).ReadAllPoints());
+        string broken = tileset.Replace("\"NAME\"", "\"\\uD800x\"", StringComparison.Ordinal);
+        Assert.NotEqual(tileset, broken);
+        AssertCorruptThroughBothOpeners(dir.WriteText("tileset.json", broken), p => Tiles3dDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("\"SCALAR\"", "reads")]
+    [InlineData("\"VEC2\"", "unsupported")]
+    [InlineData("\"MAT9\"", "corrupt")]
+    [InlineData("7", "corrupt")]
+    [InlineData("null", "corrupt")]
+    public void Pnts_Reads_Only_A_Scalar_Binary_Batch_Property(string type, string outcome)
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3, Intensity: 0.5f)], hasIntensity: true, intensityBinary: true);
+        string path = dir.Write("tile.pnts", EditPntsBatchTable(pnts, json => json["Intensity"]!["type"] = JsonNode.Parse(type)));
+        foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => Tiles3dDocument.Open(p), p => PclFile.Open(p) })
+        {
+            if (outcome == "reads")
+            {
+                Assert.Equal(0.5f, Assert.Single(open(path).ReadAllPoints()).Intensity);
+                continue;
+            }
+
+            var error = Record.Exception(() => open(path).ReadAllPoints().ToList());
+            if (outcome == "corrupt") Assert.IsType<InvalidDataException>(error);
+            else Assert.IsType<NotSupportedException>(error);
+        }
     }
 
     private static void AssertCorruptThroughBothOpeners(string path, Func<string, PclDocument> typed)
