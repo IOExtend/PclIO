@@ -233,6 +233,64 @@ public sealed class ExportTests
         Assert.Throws<InvalidOperationException>(() => PclPtsExporter.Export(doc, new StringWriter()));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Text_Exports_Preserve_Fixed_Decimal_Rows_For_All_Finite_Coordinates(bool pts, bool signed)
+    {
+        PclPoint[] points =
+        [
+            At(double.MinValue, double.MaxValue, double.MinValue, new PclColor(255, 0, 128), signed ? -2048 : 0.75f),
+            At(-0.0, double.Epsilon, -double.Epsilon, intensity: signed ? 2047 : 0.25f),
+            At(1.23455, -3.14159, 999999.00005),
+            At(double.NaN, 0, 0),
+        ];
+        using var doc = FakeDocument.Of(points);
+        var expected = new StringBuilder();
+        if (pts) expected.Append("3\n");
+        foreach (PclPoint pt in points.Take(3))
+        {
+            expected.Append(pt.X.ToString("F4", CultureInfo.InvariantCulture)).Append(' ')
+                .Append(pt.Y.ToString("F4", CultureInfo.InvariantCulture)).Append(' ')
+                .Append(pt.Z.ToString("F4", CultureInfo.InvariantCulture));
+            if (pts)
+            {
+                int i = signed ? (int)(pt.Intensity ?? 2047) : (int)((pt.Intensity ?? 1f) * 2047f);
+                PclColor c = pt.Color ?? new PclColor(255, 255, 255);
+                expected.Append(CultureInfo.InvariantCulture, $" {i} {c.R} {c.G} {c.B}");
+            }
+            else if (pt.Color is { } c)
+                expected.Append(CultureInfo.InvariantCulture, $" {c.R} {c.G} {c.B}");
+            else if (pt.Intensity is { } intensity)
+                expected.Append(CultureInfo.InvariantCulture, $" {intensity:F3}");
+            expected.Append('\n');
+        }
+
+        long Write(TextWriter writer) => pts
+            ? PclPtsExporter.Export(doc, writer, null, signed, out _)
+            : PclXyzExporter.Export(doc, writer);
+        using var output = new MemoryStream();
+        using (var stream = new StreamWriter(output, new UTF8Encoding(false), 128, leaveOpen: true))
+            Assert.Equal(3, Write(stream));
+        Assert.Equal(Encoding.UTF8.GetBytes(expected.ToString()), output.ToArray());
+
+        // Some callers implement Write(string) and Write(char), not the span overload.
+        using var custom = new StringRowsWriter();
+        Assert.Equal(3, Write(custom));
+        Assert.Equal(expected.ToString(), custom.ToString());
+    }
+
+    private sealed class StringRowsWriter : TextWriter
+    {
+        private readonly StringBuilder _text = new();
+        public override Encoding Encoding => Encoding.UTF8;
+        public override void Write(string? value) => _text.Append(value);
+        public override void Write(char value) => _text.Append(value);
+        public override void Write(ReadOnlySpan<char> buffer) => throw new NotSupportedException();
+        public override string ToString() => _text.ToString();
+    }
+
     // ---- LAS -------------------------------------------------------------------------------------------------
 
     private const int LasHeaderSize = 227;
