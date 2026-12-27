@@ -7069,6 +7069,100 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData("unchanged", false)]
+    [InlineData("counted", false)]
+    [InlineData("unknown counted", true)]
+    [InlineData("unknown uncounted", false)]
+    public void Glb_Reads_No_Bytes_Past_Its_Declared_Length_And_Skips_A_Counted_Unknown_Chunk(string tail, bool reads)
+    {
+        // A second JSON chunk after BIN is out of its place, counted or not; a chunk of an unknown type is skipped only
+        // when the declared length includes it
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints);
+        uint type = tail.StartsWith("unknown", StringComparison.Ordinal) ? 0x5458454Eu : 0x4E4F534Au;
+        byte[] chunk = new byte[8 + 4];
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk, 4);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(4), type);
+        "{}  "u8.CopyTo(chunk.AsSpan(8));
+        byte[] edited = [.. glb, .. chunk];
+        if (tail is "counted" or "unknown counted")
+            BinaryPrimitives.WriteUInt32LittleEndian(edited.AsSpan(8), (uint)edited.Length);
+
+        using var dir = new TempDirectory();
+        if (!reads)
+        {
+            AssertGlbFails<InvalidDataException>(dir, edited);
+            return;
+        }
+
+        Assert.Equal(2, Tiles3dDocument.Open(dir.Write("unknown.glb", edited)).ReadAllPoints().Count());
+    }
+
+    [Theory]
+    [InlineData("before")]
+    [InlineData("after")]
+    public void Glb_Refuses_A_Short_Property_Name_That_Is_Not_Valid_Text_Wherever_It_Stands(string place)
+    {
+        // A lone surrogate escape names no string; it is refused even where no lookup would decode it
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var primitives = json["meshes"]![0]!["primitives"]!.AsArray();
+            var old = primitives[0]!.AsObject();
+            var attributes = old["attributes"]!.DeepClone();
+            var primitive = place == "before"
+                ? new System.Text.Json.Nodes.JsonObject { ["NAME"] = 1, ["mode"] = 0, ["attributes"] = attributes }
+                : new System.Text.Json.Nodes.JsonObject { ["attributes"] = attributes, ["mode"] = 0, ["NAME"] = 1 };
+            primitives[0] = primitive;
+        });
+        string text = System.Text.Encoding.UTF8.GetString(glb, 20, (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12)));
+        using var dir = new TempDirectory();
+        Assert.Equal(2, Tiles3dDocument.Open(dir.Write("named.glb", ReplaceGlbJsonText(glb, text.Replace("\"NAME\"", "\"\\u0041\"", StringComparison.Ordinal)))).ReadAllPoints().Count());
+        AssertGlbFails<InvalidDataException>(dir, ReplaceGlbJsonText(glb, text.Replace("\"NAME\"", "\"\\udc00\"", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Glb_Reads_Interleaved_Positions_And_Normals_Only_With_A_Stated_Stride(bool stride)
+    {
+        // POSITION and NORMAL interleaved in one 48-byte view: the stride between elements is 24, not the element size
+        float[] values = [1, 2, 3, 0, 1, 0, 4, 5, 6, 0, 0, 1];
+        var bin = new byte[48];
+        for (int i = 0; i < values.Length; i++)
+            BinaryPrimitives.WriteSingleLittleEndian(bin.AsSpan(4 * i), values[i]);
+        byte[] glb = GlbWithBin(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), bin, json =>
+        {
+            var attributes = json["meshes"]![0]!["primitives"]![0]!["attributes"]!.AsObject();
+            int position = (int)attributes["POSITION"]!;
+            int view = (int)json["accessors"]![position]!["bufferView"]!;
+            json["bufferViews"]![view] = new System.Text.Json.Nodes.JsonObject { ["buffer"] = 0, ["byteOffset"] = 0, ["byteLength"] = 48 };
+            if (stride) json["bufferViews"]![view]!["byteStride"] = 24;
+            json["accessors"]![position]!["byteOffset"] = 0;
+            var accessors = json["accessors"]!.AsArray();
+            accessors.Add(new System.Text.Json.Nodes.JsonObject
+            {
+                ["bufferView"] = view,
+                ["byteOffset"] = 12,
+                ["componentType"] = 5126,
+                ["count"] = 2,
+                ["type"] = "VEC3",
+            });
+            attributes["NORMAL"] = accessors.Count - 1;
+            json["buffers"]![0]!["byteLength"] = 48;
+        });
+
+        using var dir = new TempDirectory();
+        if (!stride)
+        {
+            AssertGlbFails<InvalidDataException>(dir, glb);
+            return;
+        }
+
+        var read = Tiles3dDocument.Open(dir.Write("interleaved.glb", glb)).ReadAllPoints().ToList();
+        Assert.Equal((4.0, 5.0, 6.0), (read[1].X, read[1].Y, read[1].Z));
+        Assert.Equal(new PclVector3(0, 0, 1), read[1].Normal);
+    }
+
+    [Theory]
     [InlineData("mode4,mode0", true)]
     [InlineData("mode0,mode4", false)]
     public void Glb_Detects_A_Repeated_Mode_By_Its_Last_Value_Beside_A_Name_That_Is_Not_Valid_Text(string order, bool points)

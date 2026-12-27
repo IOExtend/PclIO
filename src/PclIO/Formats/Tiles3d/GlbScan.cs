@@ -115,6 +115,10 @@ public sealed class GlbScan : PclScan
         if (totalLength < GlbHeaderSize + 8)
             throw FormatError.Corrupted($"glTF length {totalLength} is shorter than its header and first chunk header.");
 
+        // The declared length is the whole asset, and a .glb file is one asset, so bytes after it are not skipped unread
+        if (fileLength > totalLength)
+            throw FormatError.Corrupted($"glTF declares {totalLength} bytes but the file has {fileLength - totalLength} more after them.");
+
         // Read Chunk 0 (JSON)
         Span<byte> chunk0Header = stackalloc byte[8];
         stream.ReadExactly(chunk0Header);
@@ -190,6 +194,9 @@ public sealed class GlbScan : PclScan
         {
             try
             {
+                // Every name is decoded first, so one that is not valid text is refused wherever it stands, not only
+                // where a lookup happens to decode it
+                RequireValidNames(doc.RootElement);
                 return ReadScans(doc.RootElement, filePath, binChunkOffset, binChunkLen, binTail, parentTransform, scanIdPrefix);
             }
             catch (InvalidOperationException)
@@ -198,6 +205,56 @@ public sealed class GlbScan : PclScan
                 throw FormatError.Corrupted($"glTF JSON in '{filePath}' holds a name or string that is not valid text.");
             }
         }
+    }
+
+    // Decodes every property name of a JSON value, at any depth; one that is not valid text throws InvalidOperationException
+    private static void RequireValidNames(JsonElement value)
+    {
+        var pending = new Stack<JsonElement>();
+        pending.Push(value);
+        while (pending.TryPop(out var element))
+        {
+            if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in element.EnumerateArray()) pending.Push(item);
+            }
+            else if (element.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in element.EnumerateObject())
+                {
+                    _ = property.Name;
+                    pending.Push(property.Value);
+                }
+            }
+        }
+    }
+
+    // The bufferViews that two or more distinct vertex accessors read, which glTF requires to state their byteStride:
+    // the accessors that the attributes of any mesh primitive name, as far as the names are well formed
+    private static HashSet<int> SharedVertexViews(JsonElement meshes, JsonElement[] accessors)
+    {
+        var readers = new Dictionary<int, HashSet<int>>();
+        foreach (var mesh in meshes.EnumerateArray())
+        {
+            if (mesh.ValueKind != JsonValueKind.Object || !mesh.TryGetProperty("primitives", out var primitives) ||
+                primitives.ValueKind != JsonValueKind.Array) continue;
+            foreach (var primitive in primitives.EnumerateArray())
+            {
+                if (primitive.ValueKind != JsonValueKind.Object || !primitive.TryGetProperty("attributes", out var attributes) ||
+                    attributes.ValueKind != JsonValueKind.Object) continue;
+                foreach (var attribute in attributes.EnumerateObject())
+                {
+                    if (attribute.Value.ValueKind != JsonValueKind.Number || !attribute.Value.TryGetInt32(out int index) ||
+                        index < 0 || index >= accessors.Length || accessors[index].ValueKind != JsonValueKind.Object ||
+                        !accessors[index].TryGetProperty("bufferView", out var view) || view.ValueKind != JsonValueKind.Number ||
+                        !view.TryGetInt32(out int viewIndex)) continue;
+                    if (!readers.TryGetValue(viewIndex, out var set)) readers[viewIndex] = set = [];
+                    set.Add(index);
+                }
+            }
+        }
+
+        return readers.Where(pair => pair.Value.Count > 1).Select(pair => pair.Key).ToHashSet();
     }
 
     private static List<GlbScan> ReadScans(JsonElement rootElement, string filePath, int binChunkOffset, int binChunkLen,
@@ -219,6 +276,7 @@ public sealed class GlbScan : PclScan
 
             var accessors = accessorsElem.EnumerateArray().ToArray();
             var bufferViews = bufferViewsElem.EnumerateArray().ToArray();
+            var sharedViews = SharedVertexViews(meshesElem, accessors);
             // Buffer 0 is checked only when a point attribute reads it, so a mesh of another kind with an external
             // buffer is skipped as before
             int? binBufferLength = null;
@@ -280,7 +338,7 @@ public sealed class GlbScan : PclScan
                         if (!TryIndex(attrs, "POSITION", accessors.Length, "POSITION accessor", out int posAccIdx))
                             throw FormatError.Corrupted("Point primitive is missing valid POSITION accessor.");
 
-                        AccessorDesc posDesc = ParseAccessor(accessors[posAccIdx], bufferViews, BufferCount(root), BinLength(root));
+                        AccessorDesc posDesc = ParseAccessor(accessors[posAccIdx], bufferViews, BufferCount(root), BinLength(root), sharedViews);
                         if (posDesc.ComponentType != 5126 || posDesc.Type != "VEC3")
                             throw FormatError.Unsupported("glTF POSITION accessor must have componentType FLOAT (5126) and type VEC3.");
 
@@ -301,7 +359,7 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? colDesc = null;
                         if (TryIndex(attrs, "COLOR_0", accessors.Length, "COLOR_0 accessor", out int colAccIdx))
                         {
-                            colDesc = ParseAccessor(accessors[colAccIdx], bufferViews, BufferCount(root), BinLength(root));
+                            colDesc = ParseAccessor(accessors[colAccIdx], bufferViews, BufferCount(root), BinLength(root), sharedViews);
                             // A colour reads three or four components of its element
                             if (colDesc.Type is not ("VEC3" or "VEC4"))
                                 throw FormatError.Unsupported("glTF COLOR_0 accessor must have type VEC3 or VEC4.");
@@ -318,7 +376,7 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? normDesc = null;
                         if (TryIndex(attrs, "NORMAL", accessors.Length, "NORMAL accessor", out int normAccIdx))
                         {
-                            normDesc = ParseAccessor(accessors[normAccIdx], bufferViews, BufferCount(root), BinLength(root));
+                            normDesc = ParseAccessor(accessors[normAccIdx], bufferViews, BufferCount(root), BinLength(root), sharedViews);
                             if (normDesc.Type != "VEC3" || normDesc.ComponentType != 5126)
                                 throw FormatError.Unsupported("glTF NORMAL accessor must have componentType FLOAT (5126) and type VEC3.");
                             RequireCount(normDesc, posDesc, "NORMAL");
@@ -328,7 +386,7 @@ public sealed class GlbScan : PclScan
                         AccessorDesc? intDesc = null;
                         if (TryIndex(attrs, attrs.TryGetProperty("_INTENSITY", out _) ? "_INTENSITY" : "INTENSITY", accessors.Length, "intensity accessor", out int intAccIdx))
                         {
-                            intDesc = ParseAccessor(accessors[intAccIdx], bufferViews, BufferCount(root), BinLength(root));
+                            intDesc = ParseAccessor(accessors[intAccIdx], bufferViews, BufferCount(root), BinLength(root), sharedViews);
                             // Only a scalar of the encodings the reader decodes; any other would read as no intensity or a part
                             if (intDesc.Type != "SCALAR" || intDesc.ComponentType is not (5121 or 5123 or 5126))
                                 throw FormatError.Unsupported("glTF intensity accessor must be a SCALAR of FLOAT, UNSIGNED_BYTE or UNSIGNED_SHORT.");
@@ -371,7 +429,7 @@ public sealed class GlbScan : PclScan
         }
     }
 
-    private static AccessorDesc ParseAccessor(JsonElement accessorEntry, JsonElement[] bufferViews, int bufferCount, int binBufferLength)
+    private static AccessorDesc ParseAccessor(JsonElement accessorEntry, JsonElement[] bufferViews, int bufferCount, int binBufferLength, HashSet<int> sharedViews)
     {
         var accessorElem = RequireObject(accessorEntry, "glTF accessor");
         // Sparse values replace elements of the dense view; reading only the dense view would return wrong points
@@ -415,6 +473,9 @@ public sealed class GlbScan : PclScan
         // A vertex stride is a multiple of 4 from 4 to 252 and holds a whole element
         if (bv.TryGetProperty("byteStride", out _) && (bvStride < 4 || bvStride > 252 || bvStride % 4 != 0 || bvStride < elementSize))
             throw FormatError.Corrupted($"glTF bufferView byteStride {bvStride} is not a multiple of 4 from 4 to 252 that holds a {elementSize}-byte element.");
+        // Two vertex accessors in one view are interleaved, so the stride between elements is not the element size
+        if (bvStride == 0 && sharedViews.Contains(bvIdx))
+            throw FormatError.Corrupted($"glTF bufferView {bvIdx} is read by more than one vertex accessor and states no byteStride.");
         int stride = bvStride > 0 ? bvStride : elementSize;
 
         if ((long)bvOffset + bvLength > binBufferLength)
