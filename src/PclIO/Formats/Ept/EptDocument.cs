@@ -178,7 +178,7 @@ public sealed class EptDocument : PclDocument
             string dataType = JsonValues.String(dtElem, "EPT manifest") ?? "laszip";
 
             if (dataType is not ("laszip" or "binary" or "zstandard"))
-                throw FormatError.Unsupported($"EPT data type '{dataType}' is not supported; only 'laszip', 'binary', and 'zstandard' are read.");
+                throw FormatError.Unsupported($"EPT data type '{JsonValues.Preview(dataType)}' is not supported; only 'laszip', 'binary', and 'zstandard' are read.");
 
             string hierarchyType = root.TryGetProperty("hierarchyType", out var htElem) ? JsonValues.Text(htElem, "EPT manifest hierarchyType") : "json";
             long declaredPoints = root.TryGetProperty("points", out var pElem) ? JsonValues.Int64(pElem, "EPT manifest") : 0;
@@ -224,7 +224,8 @@ public sealed class EptDocument : PclDocument
             var schema = new List<EptDimension>();
             foreach (var dimElem in sElem.EnumerateArray())
             {
-                if (dimElem.ValueKind != JsonValueKind.Object) continue;
+                // Every entry is a dimension of the record, so one of another kind would shorten the stride unnoticed
+                JsonValues.Object(dimElem, "EPT schema entry");
                 string name = dimElem.TryGetProperty("name", out var nElem) ? JsonValues.Text(nElem, "EPT dimension name") : "";
                 string type = dimElem.TryGetProperty("type", out var tElem) ? JsonValues.Text(tElem, "EPT dimension type") : "unsigned";
                 int size = dimElem.TryGetProperty("size", out var szElem) ? JsonValues.Int32(szElem, "EPT manifest") : 4;

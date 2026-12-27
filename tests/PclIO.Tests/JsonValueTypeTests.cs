@@ -419,6 +419,142 @@ public class JsonValueTypeTests
         AssertCorrupt(() => PclFile.Open(path).ReadAllPoints().ToList());
     }
 
+    [Theory]
+    [InlineData("object")]
+    [InlineData("null entry")]
+    [InlineData("string entry")]
+    public void Tileset_Rejects_Children_That_Are_Not_An_Array_Of_Tiles(string shape)
+    {
+        // The root's tile moved into a child: present children are an array of tiles, so a subtree is never lost unnoticed
+        using var dir = new TempDirectory();
+        dir.Write("tile.pnts", SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        string tileset = SyntheticFixtures.CreateSyntheticTilesetJson("tile.pnts");
+        string WithChildren(Func<JsonNode, JsonNode?> children) => Edit(tileset, json =>
+        {
+            var root = json["root"]!.AsObject();
+            JsonNode child = root.DeepClone();
+            root.Remove("content");
+            root["children"] = children(child);
+        });
+
+        // The controls: a child in an array is read, and a tile without children is still read past
+        Assert.Single(Tiles3dDocument.Open(dir.WriteText("good.json", WithChildren(child => new JsonArray(child)))).ReadAllPoints());
+        Assert.Empty(Tiles3dDocument.Open(dir.WriteText("leaf.json", Edit(tileset, json => json["root"]!.AsObject().Remove("content")))).ReadAllPoints());
+
+        string edited = WithChildren(child => shape switch
+        {
+            "object" => child,
+            "null entry" => new JsonArray(null, child),
+            _ => new JsonArray("tile.pnts", child),
+        });
+        AssertCorruptThroughBothOpeners(dir.WriteText("tileset.json", edited), p => Tiles3dDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("\"Intensity\"")]
+    [InlineData("5")]
+    [InlineData("null")]
+    public void Ept_Rejects_A_Schema_Entry_That_Is_Not_An_Object(string entry)
+    {
+        // An entry of another kind would shorten the record stride, and every later point would be read shifted
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{ext}", data);
+        Assert.Single(EptDocument.Open(dir.WriteText("ept.json", manifest)).ReadAllPoints());
+
+        string edited = Edit(manifest, json => json["schema"]!.AsArray().Add(JsonNode.Parse(entry)));
+        AssertCorruptThroughBothOpeners(dir.WriteText("ept.json", edited), p => EptDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("5")]
+    [InlineData("null")]
+    [InlineData("[\"RGB\"]")]
+    public void Potree_Rejects_A_Point_Attribute_That_Is_Neither_A_Name_Nor_An_Object(string entry)
+    {
+        // An entry of another kind would shorten the record stride, and every later point would be read shifted
+        using (var dir = new TempDirectory())
+        {
+            var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x([new(1, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+            dir.Write("data/r/r.bin", rBin);
+            dir.Write("data/r/r.hrc", rHrc);
+            Assert.Single(PotreeDocument.Open(dir.WriteText("cloud.js", cloudJs)).ReadAllPoints());
+            string edited = Edit(cloudJs, json => json["pointAttributes"]!.AsArray().Add(JsonNode.Parse(entry)));
+            AssertCorruptThroughBothOpeners(dir.WriteText("cloud.js", edited), p => PotreeDocument.Open(p));
+        }
+
+        using (var dir = new TempDirectory())
+        {
+            var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+            dir.Write("octree.bin", record);
+            Assert.Single(PotreeDocument.Open(dir.WriteText("metadata.json", metadata)).ReadAllPoints());
+            string edited = Edit(metadata, json => json["attributes"]!.AsArray().Add(JsonNode.Parse(entry)));
+            AssertCorruptThroughBothOpeners(dir.WriteText("metadata.json", edited), p => PotreeDocument.Open(p));
+        }
+    }
+
+    [Theory]
+    [InlineData("Intensity", "\"0.5\"")]
+    [InlineData("Intensity", "0.5")]
+    [InlineData("Intensity", "null")]
+    [InlineData("Classification", "\"2\"")]
+    public void Pnts_Rejects_A_Batch_Table_Property_That_Is_Neither_An_Array_Nor_An_Object(string property, string value)
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3, Intensity: 0.5f)], hasIntensity: true);
+        Assert.Equal(0.5f, Assert.Single(PclFile.Open(dir.Write("plain.pnts", pnts)).ReadAllPoints()).Intensity);
+
+        byte[] edited = EditPntsBatchTable(pnts, json => json[property] = JsonNode.Parse(value));
+        AssertCorruptThroughBothOpeners(dir.Write("tile.pnts", edited), p => Tiles3dDocument.Open(p));
+    }
+
+    [Fact]
+    public void Unsupported_Ept_Data_Type_And_Potree_Encoding_Keep_Their_Messages_Short()
+    {
+        string longValue = new('x', 30_000);
+        using (var dir = new TempDirectory())
+        {
+            var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+            dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+            dir.Write($"ept-data/0-0-0-0.{ext}", data);
+            string path = dir.WriteText("ept.json", Edit(manifest, json => json["dataType"] = longValue));
+            foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => EptDocument.Open(p), p => PclFile.Open(p) })
+            {
+                var error = Assert.IsType<NotSupportedException>(Record.Exception(() => open(path).ReadAllPoints().ToList()));
+                Assert.True(error.Message.Length < 500, $"message of {error.Message.Length} characters");
+            }
+        }
+
+        using (var dir = new TempDirectory())
+        {
+            var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(1, 2, 3)], PclVector3.One, PclVector3.Zero);
+            dir.Write("octree.bin", record);
+            string path = dir.WriteText("metadata.json", Edit(metadata, json => json["encoding"] = longValue));
+            foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => PotreeDocument.Open(p), p => PclFile.Open(p) })
+            {
+                var error = Assert.IsType<NotSupportedException>(Record.Exception(() => open(path).ReadAllPoints().ToList()));
+                Assert.True(error.Message.Length < 500, $"message of {error.Message.Length} characters");
+            }
+        }
+    }
+
+    [Fact]
+    public void Ept_Json_With_A_Syntax_Error_After_Its_Members_Is_Recognized_And_Reported()
+    {
+        // Past 64 KiB, detection reads only the start; a syntax error there, after bounds, schema and dataType, is the
+        // reader's to report
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{ext}", data);
+        string compact = JsonNode.Parse(manifest)!.ToJsonString();
+        string broken = compact[..compact.LastIndexOf('}')] + ",\"broken\":[1,,2],\"description\":\"" + new string('d', 70_000) + "\"}";
+        string path = dir.WriteText("ept.json", broken);
+        Assert.Equal(PclFileKind.Ept, PclFile.DetectKind(path));
+        AssertCorruptThroughBothOpeners(path, p => EptDocument.Open(p));
+    }
+
     private static void AssertCorruptThroughBothOpeners(string path, Func<string, PclDocument> typed)
     {
         AssertCorrupt(() => typed(path).ReadAllPoints().ToList());

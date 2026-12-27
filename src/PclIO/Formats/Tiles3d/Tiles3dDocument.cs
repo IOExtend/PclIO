@@ -295,14 +295,14 @@ public sealed class Tiles3dDocument : PclDocument
                 ProcessTileContent(JsonValues.Object(item, "tileset.json contents entry"), baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
         }
 
-        // Process children
-        if (tileElem.TryGetProperty("children", out var childrenElem) && childrenElem.ValueKind == JsonValueKind.Array)
+        // Process children: a tile may have none, but present children are an array of tiles, so a subtree is never
+        // dropped unnoticed
+        if (tileElem.TryGetProperty("children", out var childrenElem))
         {
+            if (childrenElem.ValueKind != JsonValueKind.Array)
+                throw FormatError.Corrupted("tileset.json children must be an array.");
             foreach (var child in childrenElem.EnumerateArray())
-            {
-                if (child.ValueKind == JsonValueKind.Object)
-                    CollectTileScans(child, baseDir, currentTransformColMajor, scans, warnings, depth + 1);
-            }
+                CollectTileScans(JsonValues.Object(child, "tileset.json child tile"), baseDir, currentTransformColMajor, scans, warnings, depth + 1);
         }
     }
 

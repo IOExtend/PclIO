@@ -372,6 +372,11 @@ internal sealed class PotreeLayout
                 if (item.TryGetProperty("type", out var tElem))
                     type = JsonValues.Text(tElem, "Potree attribute type");
             }
+            else
+            {
+                // Every entry is a field of the record, so one of another kind would shorten the stride unnoticed
+                throw FormatError.Corrupted("Potree pointAttributes entries must be names or objects.");
+            }
 
             string upper = name.ToUpperInvariant();
             if (upper is "POSITION_CARTESIAN" or "POSITION")
@@ -453,7 +458,8 @@ internal sealed class PotreeLayout
 
         foreach (var item in attrsElem.EnumerateArray())
         {
-            if (item.ValueKind != JsonValueKind.Object) continue;
+            // Every entry is a field of the record, so one of another kind would shorten the stride unnoticed
+            JsonValues.Object(item, "Potree attributes entry");
 
             string name = item.TryGetProperty("name", out var nElem) ? JsonValues.Text(nElem, "Potree attribute name") : "";
             int size = item.TryGetProperty("size", out var sElem) ? JsonValues.Int32(sElem, "Potree metadata") : 0;

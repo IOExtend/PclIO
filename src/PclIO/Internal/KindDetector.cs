@@ -1397,7 +1397,7 @@ internal static class KindDetector
 
             // The manifest's top-level members, read from the whole file or from its first 64 KiB, so text inside a value is
             // never taken for a member
-            var members = EptMembers(buf.AsSpan(start, got - start), isFinalBlock: length - origin <= toRead);
+            var members = EptMembers(buf.AsSpan(start, got - start), isFinalBlock: length - origin <= toRead, keepOnError: canonical);
             bool boundsShaped = members.BoundsElements is 6 || (members.BoundsElements is null && members.BoundsIsArray);
             bool supported = members.DataType is "laszip" or "binary" or "zstandard";
             if (!canonical) return boundsShaped && members.SchemaIsArray && supported;
@@ -1422,8 +1422,9 @@ internal static class KindDetector
         bool DataTypeIsString, string? DataType);
 
     /// <summary>What the top-level members bounds, schema and dataType of a JSON object are, as far as the bytes go: the
-    /// number of bounds elements only once its array has ended.</summary>
-    private static EptManifestMembers EptMembers(ReadOnlySpan<byte> json, bool isFinalBlock)
+    /// number of bounds elements only once its array has ended. With <paramref name="keepOnError"/>, a syntax error ends
+    /// the reading with the members seen before it, so the reader can report the error; otherwise it throws.</summary>
+    private static EptManifestMembers EptMembers(ReadOnlySpan<byte> json, bool isFinalBlock, bool keepOnError)
     {
         var reader = new Utf8JsonReader(json, isFinalBlock, default);
         bool hasBounds = false, boundsArray = false, hasSchema = false, schemaArray = false, hasDataType = false, dataTypeString = false;
@@ -1431,7 +1432,7 @@ internal static class KindDetector
         string? dataType = null;
         string? member = null;
         int counted = -1;
-        while (reader.Read())
+        while (Next(ref reader))
         {
             if (counted >= 0)
             {
@@ -1486,6 +1487,18 @@ internal static class KindDetector
         }
 
         return new EptManifestMembers(hasBounds, boundsArray, boundsElements, hasSchema, schemaArray, hasDataType, dataTypeString, dataType);
+
+        bool Next(ref Utf8JsonReader r)
+        {
+            try
+            {
+                return r.Read();
+            }
+            catch (JsonException) when (keepOnError)
+            {
+                return false;
+            }
+        }
     }
 
     // True when a stream with .ptg extension is an ASCII PTG index file.

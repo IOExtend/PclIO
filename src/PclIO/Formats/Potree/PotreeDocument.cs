@@ -363,7 +363,7 @@ public sealed class PotreeDocument : PclDocument
                 string? encoding = JsonValues.String(encodingElement, "Potree metadata");
                 useBrotli = encoding == "BROTLI";
                 if (!useBrotli && encoding is not ("DEFAULT" or "UNCOMPRESSED"))
-                    throw FormatError.Unsupported($"Potree 2.x point encoding '{encoding}' is not supported.");
+                    throw FormatError.Unsupported($"Potree 2.x point encoding '{JsonValues.Preview(encoding ?? "")}' is not supported.");
             }
 
             // An absent scale or offset takes its default; a present one of another shape is corrupt
