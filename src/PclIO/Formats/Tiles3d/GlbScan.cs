@@ -425,12 +425,12 @@ public sealed class GlbScan : PclScan
         int componentSize = GetComponentSize(compType);
         if (accOffset % componentSize != 0 || totalOffset % componentSize != 0)
             throw FormatError.Corrupted($"glTF accessor data starts at byte {totalOffset}, which is not a multiple of its {componentSize}-byte component.");
-        // Every accessor read here is a vertex attribute, whose elements start on multiples of 4 bytes within its view: its
-        // offset in the view and its stride, given or implied by tight packing, are multiples of 4 (the view itself may
-        // start anywhere its components fit)
         // glTF forbids normalized for FLOAT and UNSIGNED_INT, which have no range to map to 0..1
         if (normalized && compType is 5126 or 5125)
             throw FormatError.Corrupted($"glTF accessor of componentType {compType} must not be normalized.");
+        // Every accessor read here is a vertex attribute, whose elements start on multiples of 4 bytes within its view: its
+        // offset in the view and its stride, given or implied by tight packing, are multiples of 4 (the view itself may
+        // start anywhere its components fit)
         if (accOffset % 4 != 0 || stride % 4 != 0)
             throw FormatError.Corrupted($"glTF vertex attribute at byte {accOffset} of its view with a {stride}-byte stride is not aligned to 4 bytes.");
         if (count > 0 && accOffset + (count - 1) * (long)stride + elementSize > bvLength)
