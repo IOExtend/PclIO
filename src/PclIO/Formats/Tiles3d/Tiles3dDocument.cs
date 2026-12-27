@@ -237,7 +237,7 @@ public sealed class Tiles3dDocument : PclDocument
                 0, 0, 0, 1
             ];
 
-            CollectTileScans(rootTileElem, baseDir, identity16, scans, warnings, depth: 0);
+            CollectTileScans(rootTileElem, baseDir, baseDir, identity16, scans, warnings, depth: 0);
 
             return new Tiles3dDocument(
                 path,
@@ -252,6 +252,7 @@ public sealed class Tiles3dDocument : PclDocument
 
     private static void CollectTileScans(
         JsonElement tileElem,
+        string rootDir,
         string baseDir,
         double[] parentTransformColMajor,
         List<PclScan> scans,
@@ -287,14 +288,14 @@ public sealed class Tiles3dDocument : PclDocument
         // A tile may have no content, but a present content, or an entry of contents, must be an object
         if (JsonValues.TryObject(tileElem, "content", "tileset.json content", out var contentElem))
         {
-            ProcessTileContent(contentElem, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
+            ProcessTileContent(contentElem, rootDir, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
         }
         else if (tileElem.TryGetProperty("contents", out var contentsElem))
         {
             if (contentsElem.ValueKind != JsonValueKind.Array)
                 throw FormatError.Corrupted("tileset.json contents must be an array.");
             foreach (var item in contentsElem.EnumerateArray())
-                ProcessTileContent(JsonValues.Object(item, "tileset.json contents entry"), baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
+                ProcessTileContent(JsonValues.Object(item, "tileset.json contents entry"), rootDir, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
         }
 
         // Process children: a tile may have none, but present children are an array of tiles, so a subtree is never
@@ -304,12 +305,13 @@ public sealed class Tiles3dDocument : PclDocument
             if (childrenElem.ValueKind != JsonValueKind.Array)
                 throw FormatError.Corrupted("tileset.json children must be an array.");
             foreach (var child in childrenElem.EnumerateArray())
-                CollectTileScans(JsonValues.Object(child, "tileset.json child tile"), baseDir, currentTransformColMajor, scans, warnings, depth + 1);
+                CollectTileScans(JsonValues.Object(child, "tileset.json child tile"), rootDir, baseDir, currentTransformColMajor, scans, warnings, depth + 1);
         }
     }
 
     private static void ProcessTileContent(
         JsonElement contentElem,
+        string rootDir,
         string baseDir,
         double[] transformColMajor,
         PclBounds declaredBounds,
@@ -331,7 +333,18 @@ public sealed class Tiles3dDocument : PclDocument
         if (ext is ".b3dm" or ".i3dm" or ".cmpt")
             return;
 
-        string targetPath = Path.GetFullPath(Path.Combine(baseDir, uri.Replace('/', Path.DirectorySeparatorChar)));
+        // Content is read only from the folder of the top-level tileset and below it.
+        string targetPath;
+        try
+        {
+            targetPath = SafePath.Combine(rootDir, baseDir, uri);
+        }
+        catch (InvalidDataException)
+        {
+            warnings.Add($"Tile content '{uri}' is not a relative path inside the tileset folder and was not read.");
+            return;
+        }
+
         if (!File.Exists(targetPath))
         {
             warnings.Add($"Referenced tile content file not found: '{uri}'");
@@ -366,7 +379,7 @@ public sealed class Tiles3dDocument : PclDocument
                 if (nestedDoc.RootElement.TryGetProperty("root", out var nestedRoot))
                 {
                     string nestedBaseDir = Path.GetDirectoryName(targetPath) ?? baseDir;
-                    CollectTileScans(nestedRoot, nestedBaseDir, transformColMajor, scans, warnings, depth + 1);
+                    CollectTileScans(nestedRoot, rootDir, nestedBaseDir, transformColMajor, scans, warnings, depth + 1);
                 }
             }
             catch (Exception ex)
