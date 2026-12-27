@@ -454,13 +454,22 @@ public sealed class PntsScan : PclScan
 
                     // A null is a batch or point without a value; a finite double can still overflow the float an
                     // intensity is stored as
+                    // Entries that are all arrays of the same length, 2 to 4 numbers each, are a vector stored inline: not read,
+                    // and left out with a warning like a binary one
+                    if (InlineVectorLength(propElem, name) is { } components)
+                    {
+                        warnings.Add($"PNTS batch table '{name}' of type VEC{components} was left out; only a SCALAR is read as a point channel.");
+                        return null;
+                    }
+
                     float[]? intensities = isClass ? null : new float[count];
                     short[]? classes = isClass ? new short[count] : null;
                     int i = 0;
                     foreach (var item in propElem.EnumerateArray())
                     {
                         double? value = item.ValueKind == JsonValueKind.Null ? null : JsonValues.Number(item, "PNTS table");
-                        if (value is { } number && !float.IsFinite((float)number))
+                        // An intensity is stored as a 32-bit float; a class is rounded and clamped from the number itself
+                        if (!isClass && value is { } number && !float.IsFinite((float)number))
                             throw FormatError.Corrupted($"PNTS batch table '{name}' holds a value too large for a 32-bit float.");
                         if (classes is not null) classes[i++] = value is { } c ? (short)Math.Clamp(Math.Round(c), 0, 255) : (short)-1;
                         else intensities![i++] = value is { } v ? (float)v : float.NaN;
@@ -517,6 +526,30 @@ public sealed class PntsScan : PclScan
             }
         }
         return null;
+    }
+
+    // The component count of a JSON batch property whose entries are all arrays of 2 to 4 numbers of one length (nulls
+    // aside), or null when its first entry is not an array; a mix, or arrays of another shape, is corrupt
+    private static int? InlineVectorLength(JsonElement property, string name)
+    {
+        int? components = null;
+        foreach (var item in property.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Null) continue;
+            if (components is null)
+            {
+                if (item.ValueKind != JsonValueKind.Array) return null;
+                components = item.GetArrayLength();
+                if (components is < 2 or > 4)
+                    throw FormatError.Corrupted($"PNTS batch table '{name}' holds an array of {components} values, which is not a vector.");
+            }
+
+            if (item.ValueKind != JsonValueKind.Array || item.GetArrayLength() != components)
+                throw FormatError.Corrupted($"PNTS batch table '{name}' mixes vectors of {components} values with other entries.");
+            foreach (var value in item.EnumerateArray()) JsonValues.Number(value, "PNTS table");
+        }
+
+        return components;
     }
 
     /// <summary>
