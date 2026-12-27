@@ -173,7 +173,8 @@ public sealed class Tiles3dDocument : PclDocument
             path,
             fi.Length,
             "3D Tiles Point Cloud (PNTS)",
-            [scan]);
+            [scan],
+            warnings: scan.OpenWarnings);
     }
 
     private static Tiles3dDocument OpenGlbFile(string path)
@@ -347,6 +348,7 @@ public sealed class Tiles3dDocument : PclDocument
             string scanName = uri;
             var scan = PntsScan.FromFile(targetPath, scanId, scanName, pclTransform, declaredBounds.IsEmpty ? null : declaredBounds);
             scans.Add(scan);
+            warnings.AddRange(scan.OpenWarnings.Select(warning => $"'{uri}': {warning}"));
         }
         else if (ext == ".glb" || IsGlbSignature(targetPath))
         {

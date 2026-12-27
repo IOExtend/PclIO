@@ -103,6 +103,22 @@ public class JsonValueTypeTests
         return result;
     }
 
+    // A PNTS tile with its batch table binary replaced, padded to 8 bytes
+    private static byte[] ReplacePntsBatchBinary(byte[] pnts, byte[] binary)
+    {
+        int ftJsonLength = BinaryPrimitives.ReadInt32LittleEndian(pnts.AsSpan(12));
+        int ftBinLength = BinaryPrimitives.ReadInt32LittleEndian(pnts.AsSpan(16));
+        int btJsonLength = BinaryPrimitives.ReadInt32LittleEndian(pnts.AsSpan(20));
+        int start = 28 + ftJsonLength + ftBinLength + btJsonLength;
+        int padded = (binary.Length + 7) / 8 * 8;
+        var result = new byte[start + padded];
+        pnts.AsSpan(0, start).CopyTo(result);
+        binary.CopyTo(result, start);
+        BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(8), result.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(24), padded);
+        return result;
+    }
+
     [Theory]
     [InlineData("\"0\"")]
     [InlineData("0.5")]
@@ -872,12 +888,17 @@ public class JsonValueTypeTests
         }
     }
 
-    [Fact]
-    public void Pnts_Rejects_A_Batch_Id_Outside_The_Batches_When_It_Picks_A_Value()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Pnts_Rejects_A_Batch_Id_Outside_The_Batches_When_The_Point_Is_Read(bool channel)
     {
+        // Also when no channel the reader takes picks a value with it
         using var dir = new TempDirectory();
         byte[] pnts = SyntheticFixtures.CreateSyntheticPnts(
             [new(1, 2, 3, Intensity: 0.25f), new(4, 5, 6, Intensity: 0.75f)], hasIntensity: true);
+        if (!channel) pnts = EditPntsBatchTable(pnts, json => json["Name"] = json["Intensity"]!.DeepClone());
+        if (!channel) pnts = EditPntsBatchTable(pnts, json => json.AsObject().Remove("Intensity"));
         var (tile, offset) = AppendPntsFeatureBinary(pnts, [0, 2]);
         tile = EditPntsFeatureTable(tile, json =>
         {
@@ -889,22 +910,108 @@ public class JsonValueTypeTests
             Assert.IsType<InvalidDataException>(Record.Exception(() => open().ReadAllPoints().ToList()));
     }
 
-    [Fact]
-    public void Pnts_With_Batch_Ids_Refuses_A_Batch_Property_That_Is_Not_A_Scalar()
+    // Three points with batch IDs [1, 0, 1] in two batches, and the batch table edited
+    private static byte[] ThreeBatchedPoints(Action<JsonNode> editBatchTable, bool intensityBinary = true)
     {
-        using var dir = new TempDirectory();
         byte[] pnts = SyntheticFixtures.CreateSyntheticPnts(
-            [new(1, 2, 3, Intensity: 0.25f), new(4, 5, 6, Intensity: 0.75f)], hasIntensity: true);
-        var (tile, offset) = AppendPntsFeatureBinary(pnts, [0, 0]);
+            [new(1, 2, 3, Intensity: 0.5f), new(4, 5, 6, Intensity: 0.5f), new(7, 8, 9, Intensity: 0.5f)],
+            hasIntensity: true, intensityBinary: intensityBinary);
+        var (tile, offset) = AppendPntsFeatureBinary(pnts, [1, 0, 1]);
         tile = EditPntsFeatureTable(tile, json =>
         {
-            json["BATCH_LENGTH"] = 1;
+            json["BATCH_LENGTH"] = 2;
             json["BATCH_ID"] = JsonNode.Parse($"{{\"byteOffset\":{offset},\"componentType\":\"UNSIGNED_BYTE\"}}");
         });
-        tile = EditPntsBatchTable(tile, json => json["Intensity"]!["type"] = "VEC2");
-        string path = dir.Write("batched.pnts", tile);
-        Assert.IsType<NotSupportedException>(Record.Exception(() => Tiles3dDocument.Open(path)));
-        Assert.IsType<NotSupportedException>(Record.Exception(() => PclFile.Open(path)));
+        return EditPntsBatchTable(tile, editBatchTable);
+    }
+
+    [Fact]
+    public void Pnts_With_Batch_Ids_Leaves_Out_A_Vector_Batch_Property_With_A_Warning()
+    {
+        // A complete two-record binary VEC2 intensity is left out; the points and the scalar class still open
+        using var dir = new TempDirectory();
+        string path = dir.Write("batched.pnts", ThreeBatchedPoints(json =>
+        {
+            json["Intensity"]!["type"] = "VEC2";
+            json["Classification"] = JsonNode.Parse("[2,5]");
+        }));
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+        {
+            using var doc = open();
+            var read = doc.ReadAllPoints().ToList();
+            Assert.Equal([1.0, 4.0, 7.0], read.Select(point => Math.Round(point.X, 4)));
+            Assert.All(read, point => Assert.Null(point.Intensity));
+            Assert.Equal([(byte)5, (byte)2, (byte)5], read.Select(point => point.Classification!.Value));
+            Assert.Contains("VEC2", Assert.Single(doc.Warnings), StringComparison.Ordinal);
+            Assert.Equal(4.0, Math.Round(Assert.Single(doc.ReadAllPoints(new PclReadOptions { Classification = 2 })).X, 4));
+        }
+    }
+
+    [Fact]
+    public void Pnts_Reads_A_Null_Batch_Value_As_A_Missing_Value()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("batched.pnts", ThreeBatchedPoints(json =>
+        {
+            json["Intensity"] = JsonNode.Parse("[0.25,null]");
+            json["Classification"] = JsonNode.Parse("[2,5]");
+        }, intensityBinary: false));
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+        {
+            var read = open().ReadAllPoints().ToList();
+            Assert.Equal([null, 0.25f, null], read.Select(point => point.Intensity));
+            Assert.Equal([(byte)5, (byte)2, (byte)5], read.Select(point => point.Classification!.Value));
+        }
+
+        // A quoted value is still corrupt
+        AssertCorruptThroughBothOpeners(dir.Write("quoted.pnts", ThreeBatchedPoints(json => json["Intensity"] = JsonNode.Parse("[0.25,\"x\"]"),
+            intensityBinary: false)), p => Tiles3dDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("DOUBLE", 0.5, "0.5")]
+    [InlineData("DOUBLE", 1e39, "corrupt")]
+    [InlineData("FLOAT", double.PositiveInfinity, "corrupt")]
+    public void Pnts_Reads_A_Binary_Intensity_Only_In_The_Float_Range(string componentType, double value, string outcome)
+    {
+        using var dir = new TempDirectory();
+        byte[] binary = new byte[16];
+        if (componentType == "DOUBLE") BinaryPrimitives.WriteDoubleLittleEndian(binary, value);
+        else BinaryPrimitives.WriteSingleLittleEndian(binary, (float)value);
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3, Intensity: 0.5f)], hasIntensity: true);
+        pnts = EditPntsBatchTable(ReplacePntsBatchBinary(pnts, binary),
+            json => json["Intensity"] = JsonNode.Parse($"{{\"byteOffset\":0,\"componentType\":\"{componentType}\"}}"));
+        string path = dir.Write("intensity.pnts", pnts);
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+        {
+            if (outcome == "corrupt") Assert.IsType<InvalidDataException>(Record.Exception(() => open().ReadAllPoints().ToList()));
+            else Assert.Equal(0.5f, Assert.Single(open().ReadAllPoints()).Intensity);
+        }
+    }
+
+    [Theory]
+    [InlineData("binary", 7u, 7)]
+    [InlineData("binary", 255u, 255)]
+    [InlineData("binary", 256u, 255)]
+    [InlineData("binary", 4294967295u, 255)]
+    [InlineData("json", 7u, 7)]
+    [InlineData("json", 4294967295u, 255)]
+    public void Pnts_Clamps_A_Class_To_0_To_255_Before_Making_It_An_Integer(string form, uint value, int expected)
+    {
+        using var dir = new TempDirectory();
+        byte[] binary = new byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(binary, value);
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3, Intensity: 0.5f)], hasIntensity: true);
+        pnts = EditPntsBatchTable(ReplacePntsBatchBinary(pnts, binary), json =>
+        {
+            json.AsObject().Remove("Intensity");
+            json["Classification"] = form == "json"
+                ? new JsonArray(JsonValue.Create(value))
+                : JsonNode.Parse("{\"byteOffset\":0,\"componentType\":\"UNSIGNED_INT\"}");
+        });
+        string path = dir.Write("class.pnts", pnts);
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+            Assert.Equal((byte)expected, Assert.Single(open().ReadAllPoints()).Classification);
     }
 
     [Theory]
@@ -1173,7 +1280,8 @@ public class JsonValueTypeTests
 
     [Theory]
     [InlineData("\"SCALAR\"", "reads")]
-    [InlineData("\"VEC2\"", "unsupported")]
+    [InlineData("\"VEC2\"", "omitted")]
+    [InlineData("\"VEC4\"", "corrupt")]
     [InlineData("\"MAT9\"", "corrupt")]
     [InlineData("7", "corrupt")]
     [InlineData("null", "corrupt")]
@@ -1190,9 +1298,16 @@ public class JsonValueTypeTests
                 continue;
             }
 
-            var error = Record.Exception(() => open(path).ReadAllPoints().ToList());
-            if (outcome == "corrupt") Assert.IsType<InvalidDataException>(error);
-            else Assert.IsType<NotSupportedException>(error);
+            if (outcome == "omitted")
+            {
+                // A valid vector is left out with a warning; one that runs past the binary is corrupt
+                using var doc = open(path);
+                Assert.Null(Assert.Single(doc.ReadAllPoints()).Intensity);
+                Assert.Contains("VEC2", Assert.Single(doc.Warnings), StringComparison.Ordinal);
+                continue;
+            }
+
+            Assert.IsType<InvalidDataException>(Record.Exception(() => open(path).ReadAllPoints().ToList()));
         }
     }
 
