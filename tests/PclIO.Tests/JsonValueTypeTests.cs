@@ -877,6 +877,9 @@ public class JsonValueTypeTests
     [InlineData("binary", true)]
     [InlineData("\"2\"", false)]
     [InlineData("[2,2]", false)]
+    [InlineData("4294967295", true)]
+    [InlineData("4294967296", false)]
+    [InlineData("[4294967296]", false)]
     public void Pnts_Reads_A_Batch_Length_In_Each_Form_A_Global_Count_Takes(string batchLength, bool reads)
     {
         // A number, an array of one number or a uint32 in the feature table binary; a quoted count is corrupt
@@ -899,6 +902,53 @@ public class JsonValueTypeTests
 
         foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
             Assert.Equal([1.0, 4.0], open().ReadAllPoints().Select(point => Math.Round(point.X, 4)));
+    }
+
+    [Theory]
+    [InlineData("2", true)]
+    [InlineData("[2]", true)]
+    [InlineData("binary", true)]
+    [InlineData("\"2\"", false)]
+    [InlineData("[2,2]", false)]
+    [InlineData("[4294967296]", false)]
+    [InlineData("4294967296", false)]
+    public void Pnts_Reads_A_Point_Count_In_Each_Form_A_Global_Count_Takes(string pointsLength, bool reads)
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3), new(4, 5, 6)]);
+        var (tile, countOffset) = AppendPntsFeatureBinary(pnts, [2, 0, 0, 0]);
+        Assert.Equal(0, countOffset % 4);
+        tile = EditPntsFeatureTable(tile, json =>
+            json["POINTS_LENGTH"] = JsonNode.Parse(pointsLength == "binary" ? $"{{\"byteOffset\":{countOffset}}}" : pointsLength));
+        string path = dir.Write("count.pnts", tile);
+        if (!reads)
+        {
+            AssertCorruptThroughBothOpeners(path, p => Tiles3dDocument.Open(p));
+            return;
+        }
+
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+            Assert.Equal([1.0, 4.0], open().ReadAllPoints().Select(point => Math.Round(point.X, 4)));
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("[0]")]
+    [InlineData("binary")]
+    public void Pnts_Reads_An_Empty_Batched_Tile_With_No_Batches(string batchLength)
+    {
+        // Points need a batch, but a tile without points may declare none
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([]);
+        var (tile, countOffset) = AppendPntsFeatureBinary(pnts, [0, 0, 0, 0]);
+        tile = EditPntsFeatureTable(tile, json =>
+        {
+            json["BATCH_ID"] = JsonNode.Parse("{\"byteOffset\":0,\"componentType\":\"UNSIGNED_BYTE\"}");
+            json["BATCH_LENGTH"] = JsonNode.Parse(batchLength == "binary" ? $"{{\"byteOffset\":{countOffset}}}" : batchLength);
+        });
+        string path = dir.Write("empty.pnts", tile);
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+            Assert.Empty(open().ReadAllPoints());
     }
 
     [Theory]

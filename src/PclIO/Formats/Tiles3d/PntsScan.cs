@@ -226,8 +226,9 @@ public sealed class PntsScan : PclScan
             if (ftRoot.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Feature table root must be a JSON object.");
 
-            if (!ftRoot.TryGetProperty("POINTS_LENGTH", out var plElem) || !JsonValues.TryInt64(plElem, out pointCount) || pointCount < 0)
+            if (!ftRoot.TryGetProperty("POINTS_LENGTH", out var plElem))
                 throw FormatError.Corrupted("Feature table is missing valid 'POINTS_LENGTH'.");
+            pointCount = ReadGlobalCount(stream, ftBinOffset, ftBinLen, plElem, "POINTS_LENGTH");
             // With BATCH_ID the points are grouped into BATCH_LENGTH batches and the batch table holds a value per
             // batch; the descriptor, the count and the IDs' place in the binary are checked, so a damaged one is corrupt
             perBatch = ftRoot.TryGetProperty("BATCH_ID", out var batchIdElem);
@@ -246,31 +247,12 @@ public sealed class PntsScan : PclScan
                     throw FormatError.Corrupted($"PNTS BATCH_ID componentType '{JsonValues.Preview(batchType)}' is not an unsigned integer type.");
                 if (batchOffset + pointCount * (long)GetComponentTypeSize(batchType) > ftBinLen)
                     throw FormatError.Corrupted("PNTS BATCH_ID runs past the feature table binary.");
-                // A global count is a number, an array of one number or a uint32 in the feature table binary
-                long batchLength = -1;
-                if (ftRoot.TryGetProperty("BATCH_LENGTH", out var batchLengthElem))
-                {
-                    if (batchLengthElem.ValueKind == JsonValueKind.Object)
-                    {
-                        if (!batchLengthElem.TryGetProperty("byteOffset", out var lengthOffsetElem) || !JsonValues.TryInt32(lengthOffsetElem, out int lengthOffset) ||
-                            lengthOffset < 0 || lengthOffset % 4 != 0 || lengthOffset + 4L > ftBinLen)
-                            throw FormatError.Corrupted("PNTS BATCH_LENGTH byteOffset must be a multiple of 4 that leaves 4 bytes in the feature table binary.");
-                        Span<byte> lengthBytes = stackalloc byte[4];
-                        ReadFeatureBinary(stream, ftBinOffset + lengthOffset, lengthBytes);
-                        batchLength = BinaryPrimitives.ReadUInt32LittleEndian(lengthBytes);
-                    }
-                    else if (batchLengthElem.ValueKind == JsonValueKind.Array && batchLengthElem.GetArrayLength() == 1)
-                    {
-                        if (!JsonValues.TryInt64(batchLengthElem[0], out batchLength)) batchLength = -1;
-                    }
-                    else if (!JsonValues.TryInt64(batchLengthElem, out batchLength))
-                    {
-                        batchLength = -1;
-                    }
-                }
-
-                if (batchLength < 1)
-                    throw FormatError.Corrupted("PNTS BATCH_ID needs a BATCH_LENGTH of one or more.");
+                // Points need at least one batch; a tile without points may declare none
+                if (!ftRoot.TryGetProperty("BATCH_LENGTH", out var batchLengthElem))
+                    throw FormatError.Corrupted("PNTS BATCH_ID needs a BATCH_LENGTH.");
+                long batchLength = ReadGlobalCount(stream, ftBinOffset, ftBinLen, batchLengthElem, "BATCH_LENGTH");
+                if (batchLength == 0 && pointCount > 0)
+                    throw FormatError.Corrupted("PNTS BATCH_ID needs a BATCH_LENGTH of one or more for a tile with points.");
             }
 
             if (pointCount > MaxPointsLimit)
@@ -537,6 +519,31 @@ public sealed class PntsScan : PclScan
     }
 
     // Bytes of the feature table binary at a position in the file, read without moving the stream
+    /// <summary>
+    /// Reads a 3D Tiles global count (POINTS_LENGTH, BATCH_LENGTH): a number, an array of one number or a reference to
+    /// a uint32 in the feature table binary, in every form a whole number from 0 to <see cref="uint.MaxValue"/>.
+    /// </summary>
+    private static long ReadGlobalCount(Stream stream, long ftBinOffset, long ftBinLen, JsonElement element, string name)
+    {
+        long count = -1;
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            if (!element.TryGetProperty("byteOffset", out var offsetElem) || !JsonValues.TryInt32(offsetElem, out int offset) ||
+                offset < 0 || offset % 4 != 0 || offset + 4L > ftBinLen)
+                throw FormatError.Corrupted($"PNTS {name} byteOffset must be a multiple of 4 that leaves 4 bytes in the feature table binary.");
+            Span<byte> bytes = stackalloc byte[4];
+            ReadFeatureBinary(stream, ftBinOffset + offset, bytes);
+            return BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+        }
+
+        bool read = element.ValueKind == JsonValueKind.Array
+            ? element.GetArrayLength() == 1 && JsonValues.TryInt64(element[0], out count)
+            : JsonValues.TryInt64(element, out count);
+        if (!read || count < 0 || count > uint.MaxValue)
+            throw FormatError.Corrupted($"PNTS {name} must be a whole number from 0 to {uint.MaxValue}, an array of one, or a uint32 in the feature table binary.");
+        return count;
+    }
+
     private static void ReadFeatureBinary(Stream stream, long position, Span<byte> destination)
     {
         long saved = stream.Position;
