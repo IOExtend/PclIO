@@ -246,8 +246,30 @@ public sealed class PntsScan : PclScan
                     throw FormatError.Corrupted($"PNTS BATCH_ID componentType '{JsonValues.Preview(batchType)}' is not an unsigned integer type.");
                 if (batchOffset + pointCount * (long)GetComponentTypeSize(batchType) > ftBinLen)
                     throw FormatError.Corrupted("PNTS BATCH_ID runs past the feature table binary.");
-                if (!ftRoot.TryGetProperty("BATCH_LENGTH", out var batchLengthElem) ||
-                    !JsonValues.TryInt64(batchLengthElem, out long batchLength) || batchLength < 1)
+                // A global count is a number, an array of one number or a uint32 in the feature table binary
+                long batchLength = -1;
+                if (ftRoot.TryGetProperty("BATCH_LENGTH", out var batchLengthElem))
+                {
+                    if (batchLengthElem.ValueKind == JsonValueKind.Object)
+                    {
+                        if (!batchLengthElem.TryGetProperty("byteOffset", out var lengthOffsetElem) || !JsonValues.TryInt32(lengthOffsetElem, out int lengthOffset) ||
+                            lengthOffset < 0 || lengthOffset % 4 != 0 || lengthOffset + 4L > ftBinLen)
+                            throw FormatError.Corrupted("PNTS BATCH_LENGTH byteOffset must be a multiple of 4 that leaves 4 bytes in the feature table binary.");
+                        Span<byte> lengthBytes = stackalloc byte[4];
+                        ReadFeatureBinary(stream, ftBinOffset + lengthOffset, lengthBytes);
+                        batchLength = BinaryPrimitives.ReadUInt32LittleEndian(lengthBytes);
+                    }
+                    else if (batchLengthElem.ValueKind == JsonValueKind.Array && batchLengthElem.GetArrayLength() == 1)
+                    {
+                        if (!JsonValues.TryInt64(batchLengthElem[0], out batchLength)) batchLength = -1;
+                    }
+                    else if (!JsonValues.TryInt64(batchLengthElem, out batchLength))
+                    {
+                        batchLength = -1;
+                    }
+                }
+
+                if (batchLength < 1)
                     throw FormatError.Corrupted("PNTS BATCH_ID needs a BATCH_LENGTH of one or more.");
             }
 
@@ -353,12 +375,24 @@ public sealed class PntsScan : PclScan
             }
             else if (ftRoot.TryGetProperty("CONSTANT_RGBA", out var crgbaElem))
             {
-                if (crgbaElem.ValueKind != JsonValueKind.Array || crgbaElem.GetArrayLength() != 4)
-                    throw FormatError.Corrupted("PNTS CONSTANT_RGBA must be an array of four integers from 0 to 255.");
-                colorFormat = ColorFormat.ConstantRgba;
                 byte[] rgba = new byte[4];
-                int idx = 0;
-                foreach (var item in crgbaElem.EnumerateArray()) rgba[idx++] = JsonValues.Byte(item, "PNTS table");
+                if (crgbaElem.ValueKind == JsonValueKind.Object)
+                {
+                    // A reference into the feature table binary: four unsigned bytes
+                    if (!crgbaElem.TryGetProperty("byteOffset", out var rgbaOffsetElem) || !JsonValues.TryInt32(rgbaOffsetElem, out int rgbaOffset) ||
+                        rgbaOffset < 0 || rgbaOffset + 4L > ftBinLen)
+                        throw FormatError.Corrupted("PNTS CONSTANT_RGBA byteOffset must leave 4 bytes in the feature table binary.");
+                    ReadFeatureBinary(stream, ftBinOffset + rgbaOffset, rgba);
+                }
+                else
+                {
+                    if (crgbaElem.ValueKind != JsonValueKind.Array || crgbaElem.GetArrayLength() != 4)
+                        throw FormatError.Corrupted("PNTS CONSTANT_RGBA must be an array of four integers from 0 to 255 or a reference into the feature table binary.");
+                    int idx = 0;
+                    foreach (var item in crgbaElem.EnumerateArray()) rgba[idx++] = JsonValues.Byte(item, "PNTS table");
+                }
+
+                colorFormat = ColorFormat.ConstantRgba;
                 constantColor = new PclColor(rgba[0], rgba[1], rgba[2], rgba[3]);
             }
 
@@ -500,6 +534,15 @@ public sealed class PntsScan : PclScan
             }
         }
         return null;
+    }
+
+    // Bytes of the feature table binary at a position in the file, read without moving the stream
+    private static void ReadFeatureBinary(Stream stream, long position, Span<byte> destination)
+    {
+        long saved = stream.Position;
+        stream.Position = position;
+        stream.ReadExactly(destination);
+        stream.Position = saved;
     }
 
     private static int GetComponentTypeSize(string? componentType) => componentType switch

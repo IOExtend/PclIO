@@ -872,6 +872,62 @@ public class JsonValueTypeTests
     }
 
     [Theory]
+    [InlineData("2", true)]
+    [InlineData("[2]", true)]
+    [InlineData("binary", true)]
+    [InlineData("\"2\"", false)]
+    [InlineData("[2,2]", false)]
+    public void Pnts_Reads_A_Batch_Length_In_Each_Form_A_Global_Count_Takes(string batchLength, bool reads)
+    {
+        // A number, an array of one number or a uint32 in the feature table binary; a quoted count is corrupt
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3), new(4, 5, 6)]);
+        var (tile, idOffset) = AppendPntsFeatureBinary(pnts, [1, 0]);
+        var (withCount, countOffset) = AppendPntsFeatureBinary(tile, [2, 0, 0, 0]);
+        Assert.Equal(0, countOffset % 4);
+        withCount = EditPntsFeatureTable(withCount, json =>
+        {
+            json["BATCH_ID"] = JsonNode.Parse($"{{\"byteOffset\":{idOffset},\"componentType\":\"UNSIGNED_BYTE\"}}");
+            json["BATCH_LENGTH"] = JsonNode.Parse(batchLength == "binary" ? $"{{\"byteOffset\":{countOffset}}}" : batchLength);
+        });
+        string path = dir.Write("batched.pnts", withCount);
+        if (!reads)
+        {
+            AssertCorruptThroughBothOpeners(path, p => Tiles3dDocument.Open(p));
+            return;
+        }
+
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+            Assert.Equal([1.0, 4.0], open().ReadAllPoints().Select(point => Math.Round(point.X, 4)));
+    }
+
+    [Theory]
+    [InlineData("inline", true)]
+    [InlineData("binary", true)]
+    [InlineData("past", false)]
+    public void Pnts_Reads_A_Constant_Rgba_Stored_In_The_Feature_Table_Binary(string form, bool reads)
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3), new(4, 5, 6)]);
+        var (tile, offset) = AppendPntsFeatureBinary(pnts, [10, 20, 30, 40]);
+        tile = EditPntsFeatureTable(tile, json => json["CONSTANT_RGBA"] = JsonNode.Parse(form switch
+        {
+            "inline" => "[10,20,30,40]",
+            "binary" => $"{{\"byteOffset\":{offset}}}",
+            _ => $"{{\"byteOffset\":{offset + 6}}}",
+        }));
+        string path = dir.Write("rgba.pnts", tile);
+        if (!reads)
+        {
+            AssertCorruptThroughBothOpeners(path, p => Tiles3dDocument.Open(p));
+            return;
+        }
+
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+            Assert.All(open().ReadAllPoints(), point => Assert.Equal(new PclColor(10, 20, 30, 40), point.Color));
+    }
+
+    [Theory]
     [InlineData("null", "1")]
     [InlineData("[0]", "1")]
     [InlineData("{\"componentType\":\"UNSIGNED_BYTE\"}", "1")]
@@ -897,17 +953,23 @@ public class JsonValueTypeTests
         AssertCorruptThroughBothOpeners(dir.Write("batched.pnts", edited), p => Tiles3dDocument.Open(p));
     }
 
-    [Fact]
-    public void Ept_Reads_A_Manifest_With_A_Wide_Ignored_Object_Beside_The_Names_It_Checks()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Ept_Reads_A_Manifest_With_A_Wide_Ignored_Object_Beside_The_Names_It_Checks(bool escaped)
     {
-        // Many ordinary keys in a member the reader ignores are checked without being read one by one as text
+        // Many keys in a member the reader ignores, plain or written with an escape, are checked without being read one
+        // by one as text
         using var dir = new TempDirectory();
         var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
         dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
         dir.Write($"ept-data/0-0-0-0.{ext}", data);
         var wide = new JsonObject();
-        for (int i = 0; i < 20_000; i++) wide["key" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)] = i;
-        string path = dir.WriteText("ept.json", Edit(manifest, json => json["extra"] = wide));
+        for (int i = 0; i < 20_000; i++) wide[(escaped ? "\u00E9key" : "key") + i.ToString(System.Globalization.CultureInfo.InvariantCulture)] = i;
+        string text = Edit(manifest, json => json["extra"] = wide);
+        // The writer escapes a non-ASCII name, so the file holds the escape
+        Assert.Equal(escaped, text.Contains("\\u00E9key", StringComparison.Ordinal));
+        string path = dir.WriteText("ept.json", text);
         Assert.Equal(1, Assert.Single(EptDocument.Open(path).ReadAllPoints()).X, 6);
         Assert.Equal(1, Assert.Single(PclFile.Open(path).ReadAllPoints()).X, 6);
     }

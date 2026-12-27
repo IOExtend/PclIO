@@ -82,19 +82,36 @@ internal static class JsonValues
     {
         if (json.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) json = json[3..];
         var reader = new Utf8JsonReader(json);
+        // An escaped name is unescaped into one buffer that grows with the longest name, never into a string per name;
+        // unescaping takes no more bytes than the escaped text
+        byte[]? unescaped = null;
         try
         {
             while (reader.Read())
             {
                 if (reader.TokenType != JsonTokenType.PropertyName) continue;
-                if (reader.ValueIsEscaped) _ = reader.GetString();
-                else if (!System.Text.Unicode.Utf8.IsValid(reader.ValueSpan))
-                    throw new InvalidOperationException();
+                ReadOnlySpan<byte> name = reader.ValueSpan;
+                if (reader.ValueIsEscaped)
+                {
+                    if (unescaped is null || unescaped.Length < name.Length)
+                    {
+                        if (unescaped is not null) System.Buffers.ArrayPool<byte>.Shared.Return(unescaped);
+                        unescaped = System.Buffers.ArrayPool<byte>.Shared.Rent(name.Length);
+                    }
+
+                    name = unescaped.AsSpan(0, reader.CopyString(unescaped));
+                }
+
+                if (!System.Text.Unicode.Utf8.IsValid(name)) throw new InvalidOperationException();
             }
         }
         catch (InvalidOperationException)
         {
             throw FormatError.Corrupted($"{source} has a property name that is not valid text.");
+        }
+        finally
+        {
+            if (unescaped is not null) System.Buffers.ArrayPool<byte>.Shared.Return(unescaped);
         }
     }
 
