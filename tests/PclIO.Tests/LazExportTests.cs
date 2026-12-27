@@ -98,6 +98,23 @@ public sealed class LazExportTests
         if (count > 1000) Assert.True(laz.Length * 2 < las.Length, $"LAZ {laz.Length} bytes, LAS {las.Length} bytes");
     }
 
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(1u)]
+    public void Laz_Rejects_A_Chunk_Table_That_Does_Not_Cover_The_Header_Count(uint tableChunks)
+    {
+        var points = Enumerable.Range(0, 50_001).Select(i => new PclPoint(new PclVector3(i, 0, 0))).ToArray();
+        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length);
+        byte[] file = Write(doc, null, compressed: true);
+        int pointData = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(96));
+        int table = checked((int)BinaryPrimitives.ReadInt64LittleEndian(file.AsSpan(pointData)));
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(table + 4), tableChunks);
+        using var dir = new TempDirectory();
+        string path = dir.Write("short-table.laz", file);
+
+        Assert.Throws<InvalidDataException>(() => LazDocument.Open(path));
+    }
+
     [Fact]
     public void Laz_Format2_Reads_Zero_Intensity_After_Each_Nonzero_Chunk_Seed()
     {

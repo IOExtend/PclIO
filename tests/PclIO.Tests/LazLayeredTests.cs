@@ -71,6 +71,32 @@ public sealed class LazLayeredTests
         AssertPoints(8, records, doc.Scans[0].ReadPoints().ToList());
     }
 
+    [Theory]
+    [InlineData(false, 7)]
+    [InlineData(true, 7)]
+    [InlineData(true, 5)]
+    public void Chunk_Table_Point_Count_Must_Match_Header(bool variable, int headerCount)
+    {
+        using var dir = new TempDirectory();
+        var records = Records(7, 0, 6, seed: 7);
+        byte[] file = LazLayeredWriter.BuildFile(7, 0, records, [3, 3], variable, fixedChunkSize: 3);
+        BinaryPrimitives.WriteUInt64LittleEndian(file.AsSpan(247), (ulong)headerCount);
+        string path = dir.Write("wrong-count.laz", file);
+
+        Assert.Throws<InvalidDataException>(() => LazDocument.Open(path));
+    }
+
+    [Fact]
+    public void Fixed_Chunks_With_A_Trailing_Empty_Chunk_Are_Read()
+    {
+        using var dir = new TempDirectory();
+        var records = Records(7, 0, 6, seed: 7);
+        byte[] file = LazLayeredWriter.BuildFile(7, 0, records, [3, 3, 0], variable: false, fixedChunkSize: 3);
+
+        using var doc = LazDocument.Open(dir.Write("trailing-empty.laz", file));
+        AssertPoints(7, records, doc.Scans[0].ReadPoints().ToList());
+    }
+
     [Fact]
     public void Las_1_5_Header_Is_Accepted()
     {
