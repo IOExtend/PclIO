@@ -128,11 +128,12 @@ internal static class SafePath
         if (!HasNameEndingInSpaceOrDot(fullDirectory) && !HasNameEndingInSpaceOrDot(relative)) return false;
 
         // The names as spelled: the folder's, then the relative path's with only its . and .. parts resolved, as
-        // Path.GetFullPath gives them when it changes no name; a .. never leaves the root
+        // Path.GetFullPath gives them when it changes no name; a .. never leaves the root. Empty parts, such as the one
+        // after a drive root that keeps its separator, are no names, and are left out on both sides
         char separator = Path.DirectorySeparatorChar;
         string root = Path.GetPathRoot(fullDirectory) ?? "";
-        int rootNames = Path.TrimEndingDirectorySeparator(root).Split(separator).Length;
-        var spelled = new List<string>(Path.TrimEndingDirectorySeparator(fullDirectory).Split(separator));
+        int rootNames = root.Split(separator, StringSplitOptions.RemoveEmptyEntries).Length;
+        var spelled = new List<string>(fullDirectory.Split(separator, StringSplitOptions.RemoveEmptyEntries));
         foreach (string part in relative.Split(separator).Where(part => part is not ("" or ".")))
         {
             if (part == "..")
@@ -144,7 +145,7 @@ internal static class SafePath
             spelled.Add(part);
         }
 
-        string[] resolvedNames = Path.TrimEndingDirectorySeparator(resolved).Split(separator);
+        string[] resolvedNames = resolved.Split(separator, StringSplitOptions.RemoveEmptyEntries);
         if (resolvedNames.Length != spelled.Count) return true;
         for (int i = 0; i < spelled.Count; i++)
         {

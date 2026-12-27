@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using PclIO.Formats.Potree;
 using PclIO.Formats.Tiles3d;
+using PclIO.Internal;
 using Xunit;
 
 namespace PclIO.Tests;
@@ -422,6 +423,21 @@ public sealed class DatasetFolderTests
             AssertReadsX(Path.Join(root, spelling, "tileset.json"), 1, p => Tiles3dDocument.Open(p));
             AssertReadsX(Path.Join(root, spelling, "cloud.js"), 1, p => PotreeDocument.Open(p));
         }
+    }
+
+    [Fact]
+    public void Resolver_On_Windows_Reads_A_Folder_Ending_In_A_Space_From_A_Dataset_At_A_Drive_Root()
+    {
+        // Paths only; nothing is created at the drive root. A dataset at the root reads a folder whose name ends in a
+        // space, directly and as a sibling of its own folder, as before, and still refuses a dropped ending space
+        if (!OperatingSystem.IsWindows()) return;
+        string drive = Path.GetPathRoot(Path.GetFullPath(Path.GetTempPath()))!;
+        Assert.Equal(Path.Join(drive, "Spaced ", "tile.pnts"), SafePath.Combine(drive, drive, "Spaced /tile.pnts"));
+        string sub = Path.Join(drive, "sub") + Path.DirectorySeparatorChar;
+        Assert.Equal(Path.Join(drive, "Spaced ", "tile.pnts"), SafePath.Combine(drive, sub, "../Spaced /tile.pnts"));
+        Assert.Equal(Path.Join(drive, "tile.pnts"), SafePath.Combine(drive, sub, "../tile.pnts"));
+        Assert.Throws<InvalidDataException>(() => SafePath.Combine(drive, drive, "tile.pnts "));
+        Assert.Throws<InvalidDataException>(() => SafePath.Combine(drive, sub, "../tile.pnts."));
     }
 
     [Fact]
