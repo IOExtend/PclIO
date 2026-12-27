@@ -874,12 +874,12 @@ internal static class SyntheticFixtures
     /// <summary>Builds a single format-0 LAZ chunk whose points differ only in the raw classification byte.</summary>
     public static byte[] CreateSyntheticLazWithClasses(int versionMinor, string wkt, ReadOnlySpan<byte> classes)
     {
-        var encoder = new LazArithmeticEncoder();
+        var encoder = new LaszipArithmeticEncoder();
         var changed = new LaszipDataModel(64);
         var classifications = new LaszipDataModel?[256];
-        var x = new LazIntegerEncoder(encoder, 32);
-        var y = new LazIntegerEncoder(encoder, 32);
-        var z = new LazIntegerEncoder(encoder, 32);
+        var x = new LaszipIntegerEncoder(encoder, 32);
+        var y = new LaszipIntegerEncoder(encoder, 32);
+        var z = new LaszipIntegerEncoder(encoder, 32);
         byte previous = classes[0];
         foreach (byte current in classes[1..])
         {
@@ -894,7 +894,7 @@ internal static class SyntheticFixtures
 
         byte[] seed = new byte[20];
         seed[15] = classes[0];
-        byte[] chunk = [.. seed, .. encoder.Done()];
+        byte[] chunk = [.. seed, .. encoder.Finish()];
         byte[] table = LazLayeredWriter.CompressChunkTable([(classes.Length, chunk.Length)], variable: false);
 
         byte[] laszip = new byte[40];

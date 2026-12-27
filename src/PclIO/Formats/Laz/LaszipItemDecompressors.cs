@@ -25,7 +25,6 @@ internal sealed class LaszipPoint10Decompressor
     private int _lastX;
     private int _lastY;
     private int _lastZ;
-    private ushort _currentIntensity;
     private byte _lastFlags;
     private byte _lastClassification;
     private sbyte _lastScanAngle;
@@ -63,7 +62,6 @@ internal sealed class LaszipPoint10Decompressor
         _lastX = Bytes.ReadInt32LE(raw[..4]);
         _lastY = Bytes.ReadInt32LE(raw.Slice(4, 4));
         _lastZ = Bytes.ReadInt32LE(raw.Slice(8, 4));
-        _currentIntensity = Bytes.ReadUInt16LE(raw.Slice(12, 2));
         _lastFlags = raw[14];
         _lastClassification = raw[15];
         _lastScanAngle = (sbyte)raw[16];
@@ -91,14 +89,7 @@ internal sealed class LaszipPoint10Decompressor
             l = LaszipLookupTables.ReturnLevel[n, r];
 
             if ((changedValues & 16) != 0)
-            {
-                _currentIntensity = (ushort)_icIntensity.Decompress(_lastIntensity[m], m < 3 ? m : 3);
-                _lastIntensity[m] = _currentIntensity;
-            }
-            else
-            {
-                _currentIntensity = _lastIntensity[m];
-            }
+                _lastIntensity[m] = (ushort)_icIntensity.Decompress(_lastIntensity[m], m < 3 ? m : 3);
 
             if ((changedValues & 8) != 0)
             {
@@ -152,7 +143,8 @@ internal sealed class LaszipPoint10Decompressor
         x = _lastX;
         y = _lastY;
         z = _lastZ;
-        intensity = _currentIntensity;
+        // Even with a zero change mask, use the return context, not the separately emitted raw seed.
+        intensity = _lastIntensity[m];
         flags = _lastFlags;
         classification = _lastClassification;
         scanAngle = _lastScanAngle;
