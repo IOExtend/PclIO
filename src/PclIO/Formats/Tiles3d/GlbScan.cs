@@ -213,8 +213,11 @@ public sealed class GlbScan : PclScan
     {
         if (value.ValueKind == JsonValueKind.Array)
         {
-            foreach (var item in value.EnumerateArray().Where(item => item.ValueKind is JsonValueKind.Array or JsonValueKind.Object))
-                RequireValidNames(item);
+            // The kind is checked inside the loop: a Where would allocate an iterator for every array on the way
+            foreach (var item in value.EnumerateArray())
+            {
+                if (item.ValueKind is JsonValueKind.Array or JsonValueKind.Object) RequireValidNames(item);
+            }
         }
         else if (value.ValueKind == JsonValueKind.Object)
         {
