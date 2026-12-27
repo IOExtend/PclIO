@@ -185,6 +185,34 @@ public sealed class LazExportTests
         else Assert.False(File.Exists(output));
     }
 
+    [Theory]
+    [InlineData("output.bin")]
+    [InlineData("output.las")]
+    public void Cli_Laz_Export_With_Explicit_Format_Requires_A_Laz_Name(string name)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("input.las", SyntheticFixtures.CreateSyntheticLas());
+        string output = dir.PathOf(name);
+
+        using var stderr = new StringWriter();
+        Assert.Equal(CommandLine.Program.ExitUsage, CommandLine.Program.Run(["export", input, output, "--format", "laz"], TextWriter.Null, stderr));
+        Assert.Contains(".laz file name", stderr.ToString());
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void Cli_Laz_Export_With_Explicit_Format_Writes_A_Readable_Laz_Name()
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("input.las", SyntheticFixtures.CreateSyntheticLas());
+        string output = dir.PathOf("output.LAZ");
+
+        using var stderr = new StringWriter();
+        Assert.Equal(CommandLine.Program.ExitOk, CommandLine.Program.Run(["export", input, output, "--format", "laz"], TextWriter.Null, stderr));
+        using var written = Assert.IsType<LazDocument>(PclFile.Open(output));
+        Assert.Equal(2, written.PointFormat);
+    }
+
     [Fact]
     public void Laz_Without_Points_Reads_Back_Empty()
     {

@@ -525,6 +525,9 @@ public static class Program
         string output = FullPath(outputArg, "output");
         if (format == "laz" && output.EndsWith(".copc.laz", StringComparison.OrdinalIgnoreCase))
             throw Usage("this exporter writes LAZ, not COPC; use a .laz output name that does not end in .copc.laz");
+        // Readers pick the LAZ decoder from the file name, so an explicit --format laz needs a .laz name to reopen.
+        if (format == "laz" && !output.EndsWith(".laz", StringComparison.OrdinalIgnoreCase))
+            throw Usage($"LAZ output must have a .laz file name so it can be read back: {outputArg}");
 
         // Compare where the paths really lead, so links and junctions cannot hide that the output is the input.
         string inputId = ResolveIdentity(input);
