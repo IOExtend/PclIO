@@ -6921,18 +6921,72 @@ public sealed class FormatTests
     }
 
     [Theory]
-    [InlineData(24, false)]
-    [InlineData(25, true)]
-    public void Glb_Allows_At_Most_Three_Bytes_Of_Padding_After_The_Buffer(int bufferLength, bool reads)
+    [InlineData(24, 0, false)]
+    [InlineData(25, 0, true)]
+    [InlineData(25, 1, false)]
+    public void Glb_Allows_At_Most_Three_Bytes_Of_Zero_Padding_After_The_Buffer(int bufferLength, byte lastByte, bool reads)
     {
         // A 28-byte BIN chunk with the two 12-byte positions first
         using var dir = new TempDirectory();
         byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints);
         int jsonEnd = 20 + (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12));
-        byte[] bin = [.. glb.AsSpan(jsonEnd + 8, 24), 0, 0, 0, 0];
+        byte[] bin = [.. glb.AsSpan(jsonEnd + 8, 24), 0, 0, 0, lastByte];
         byte[] edited = GlbWithBin(glb, bin, json => json["buffers"]![0]!["byteLength"] = bufferLength);
         if (reads) Assert.Equal(2, PclFile.Open(dir.Write("padded.glb", edited)).ReadAllPoints().Count());
         else AssertGlbFails<InvalidDataException>(dir, edited);
+    }
+
+    [Theory]
+    [InlineData(0, true, true)]
+    [InlineData(1, true, false)]
+    [InlineData(0, false, false)]
+    public void Glb_Reads_A_Byte_Colour_Only_Where_Each_Element_Starts_On_Four_Bytes(int offset, bool keepStride, bool reads)
+    {
+        // UNSIGNED_BYTE RGB colours in a view with a stride of 4; a shifted accessor or a view that drops the stride
+        // reads the bytes between elements as colours
+        var points = new PntsSamplePoint[] { new(1, 2, 3, Color: new PclColor(11, 22, 33, 255)), new(4, 5, 6, Color: new PclColor(44, 55, 66, 255)) };
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(points, hasColors: true), json =>
+        {
+            var attributes = json["meshes"]![0]!["primitives"]![0]!["attributes"]!;
+            var accessor = json["accessors"]![(int)attributes["COLOR_0"]!]!;
+            var view = json["bufferViews"]![(int)accessor["bufferView"]!]!.AsObject();
+            Assert.Equal(4, (int)view["byteStride"]!);
+            accessor["byteOffset"] = offset;
+            if (!keepStride) view.Remove("byteStride");
+        });
+        if (!reads)
+        {
+            AssertGlbFails<InvalidDataException>(dir, glb);
+            return;
+        }
+
+        var read = PclFile.Open(dir.Write("colours.glb", glb)).ReadAllPoints().ToList();
+        Assert.Equal(new PclColor(44, 55, 66, 255), read[1].Color);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Glb_Detects_Points_Whatever_Side_Of_The_Meshes_A_Root_Name_That_Is_Not_Valid_Text_Is(bool nameFirst)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var root = json.AsObject();
+            var meshes = root["meshes"]!.DeepClone();
+            root.Remove("meshes");
+            if (nameFirst) { root["NAME"] = 1; root["meshes"] = meshes; }
+            else { root["meshes"] = meshes; root["NAME"] = 1; }
+        });
+        string text = System.Text.Encoding.UTF8.GetString(glb, 20, (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12)));
+        foreach (bool damaged in new[] { true, false })
+        {
+            byte[] edited = ReplaceGlbJsonText(glb, text.Replace("\"NAME\"", damaged ? "\"\\udc00aaaa\"" : "\"\\u0041aaaa\"", StringComparison.Ordinal));
+            Assert.Equal(PclFileKind.Tiles3d, PclFile.DetectKind(dir.Write("kind.glb", edited)));
+            if (damaged) AssertGlbFails<InvalidDataException>(dir, edited);
+            else Assert.Equal(2, PclFile.Open(dir.Write("valid.glb", edited)).ReadAllPoints().Count());
+        }
     }
 
     [Theory]
@@ -7434,6 +7488,8 @@ public sealed class FormatTests
             var accessor = json["accessors"]![(int)attributes[name]!]!;
             accessor["type"] = type;
             accessor["componentType"] = componentType;
+            // A stride that keeps each element aligned, so only the encoding is in question
+            json["bufferViews"]![(int)accessor["bufferView"]!]!["byteStride"] = 4;
         });
 
         if (reads)

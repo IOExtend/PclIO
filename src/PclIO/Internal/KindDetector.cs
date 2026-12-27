@@ -1134,11 +1134,6 @@ internal static class KindDetector
 
             using var doc = JsonDocument.Parse(jsonBytes);
             var root = doc.RootElement;
-            if (!root.TryGetProperty("meshes", out var meshes) || meshes.ValueKind != JsonValueKind.Array)
-                return false;
-
-            // An explicit POINTS mode is the evidence; entries of the wrong JSON type are passed over, so a malformed
-            // sibling does not hide a point primitive, and the reader reports damaged attributes
             // A property name that is not valid text in one entry does not stop the search either
             static bool TryProperty(JsonElement element, string name, out JsonElement value)
             {
@@ -1170,6 +1165,11 @@ internal static class KindDetector
                 }
             }
 
+            if (!TryProperty(root, "meshes", out var meshes) || meshes.ValueKind != JsonValueKind.Array)
+                return false;
+
+            // An explicit POINTS mode is the evidence; entries of the wrong JSON type are passed over, so a malformed
+            // sibling does not hide a point primitive, and the reader reports damaged attributes
             foreach (var mesh in meshes.EnumerateArray())
             {
                 if (TryProperty(mesh, "primitives", out var prims) && prims.ValueKind == JsonValueKind.Array)

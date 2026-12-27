@@ -164,6 +164,14 @@ public sealed class GlbScan : PclScan
             second = false;
         }
 
+        // The last bytes of the BIN chunk, where the padding after the buffer can be
+        byte[] binTail = new byte[Math.Min(3, binChunkLen)];
+        if (binTail.Length > 0)
+        {
+            stream.Position = binChunkOffset + binChunkLen - binTail.Length;
+            stream.ReadExactly(binTail);
+        }
+
         // The JSON chunk must be UTF-8 throughout, also in strings the reader never decodes
         if (!System.Text.Unicode.Utf8.IsValid(jsonBytes))
             throw FormatError.Corrupted($"The JSON chunk of glTF '{filePath}' is not valid UTF-8.");
@@ -182,7 +190,7 @@ public sealed class GlbScan : PclScan
         {
             try
             {
-                return ReadScans(doc.RootElement, filePath, binChunkOffset, binChunkLen, parentTransform, scanIdPrefix);
+                return ReadScans(doc.RootElement, filePath, binChunkOffset, binChunkLen, binTail, parentTransform, scanIdPrefix);
             }
             catch (InvalidOperationException)
             {
@@ -193,7 +201,7 @@ public sealed class GlbScan : PclScan
     }
 
     private static List<GlbScan> ReadScans(JsonElement rootElement, string filePath, int binChunkOffset, int binChunkLen,
-        PclTransform? parentTransform, string? scanIdPrefix)
+        byte[] binTail, PclTransform? parentTransform, string? scanIdPrefix)
     {
         {
             var root = RequireObject(rootElement, "glTF root");
@@ -214,7 +222,7 @@ public sealed class GlbScan : PclScan
             // Buffer 0 is checked only when a point attribute reads it, so a mesh of another kind with an external
             // buffer is skipped as before
             int? binBufferLength = null;
-            int BinLength(JsonElement gltf) => binBufferLength ??= BinBufferLength(gltf, binChunkLen);
+            int BinLength(JsonElement gltf) => binBufferLength ??= BinBufferLength(gltf, binChunkLen, binTail);
             int BufferCount(JsonElement gltf) =>
                 gltf.TryGetProperty("buffers", out var buffers) && buffers.ValueKind == JsonValueKind.Array ? buffers.GetArrayLength() : 0;
 
@@ -414,6 +422,10 @@ public sealed class GlbScan : PclScan
         int componentSize = GetComponentSize(compType);
         if (accOffset % componentSize != 0 || totalOffset % componentSize != 0)
             throw FormatError.Corrupted($"glTF accessor data starts at byte {totalOffset}, which is not a multiple of its {componentSize}-byte component.");
+        // Every accessor read here is a vertex attribute, whose elements start on multiples of 4 bytes: its offsets and its
+        // stride, given or implied by tight packing, are multiples of 4
+        if (accOffset % 4 != 0 || totalOffset % 4 != 0 || stride % 4 != 0)
+            throw FormatError.Corrupted($"glTF vertex attribute data at byte {totalOffset} with a {stride}-byte stride is not aligned to 4 bytes.");
         if (count > 0 && accOffset + (count - 1) * (long)stride + elementSize > bvLength)
             throw FormatError.Corrupted("Accessor data range extends beyond its bufferView.");
 
@@ -433,7 +445,7 @@ public sealed class GlbScan : PclScan
 
     /// <summary>The bytes of buffer 0, which the BIN chunk holds: its declared byteLength, which must fit the chunk;
     /// the chunk's padding after it is not part of the buffer. A buffer 0 with a uri is not the BIN chunk.</summary>
-    private static int BinBufferLength(JsonElement root, int binChunkLen)
+    private static int BinBufferLength(JsonElement root, int binChunkLen, byte[] binTail)
     {
         if (!root.TryGetProperty("buffers", out var buffers)) return 0;
         if (buffers.ValueKind != JsonValueKind.Array)
@@ -448,6 +460,9 @@ public sealed class GlbScan : PclScan
         // The chunk pads the buffer to a multiple of four bytes, so it holds at most three bytes more
         if (length < 0 || length > binChunkLen || binChunkLen - length > 3)
             throw FormatError.Corrupted($"glTF buffer 0 declares {length} bytes, but the binary chunk holds {binChunkLen}.");
+        // The padding is zeros
+        if (binTail.AsSpan(binTail.Length - (binChunkLen - length)).ContainsAnyExcept((byte)0))
+            throw FormatError.Corrupted("glTF binary chunk is padded with bytes other than zero after buffer 0.");
         return length;
     }
 
