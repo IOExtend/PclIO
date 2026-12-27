@@ -7138,6 +7138,10 @@ public sealed class FormatTests
     [InlineData(true, "longNodeWeightsMorph")]
     [InlineData(true, "unusedNodeWeightedMorph")]
     [InlineData(true, "sceneNodeWeightedMorph")]
+    [InlineData(true, "unusedLastNodeWeightedMorph")]
+    [InlineData(true, "childWeightedMorph")]
+    [InlineData(true, "textChildIndexMorph")]
+    [InlineData(true, "textSceneRootsMorph")]
     public void Glb_Reads_Interleaved_Positions_And_Normals_Only_With_A_Stated_Stride(bool stride, string spelling)
     {
         // The second accessor is named as NORMAL, or as a morph target's POSITION delta, in any integer spelling; a
@@ -7187,7 +7191,11 @@ public sealed class FormatTests
                     "emptyNodeWeightsMorph" => ("[1]", "[{\"mesh\":0,\"weights\":[]}]", null),
                     "longMeshWeightsMorph" => ("[0,0]", null, null),
                     "longNodeWeightsMorph" => ("[0]", "[{\"mesh\":0,\"weights\":[0,1]}]", null),
-                    "unusedNodeWeightedMorph" => ("[0]", "[{\"mesh\":0,\"weights\":[1]},{\"mesh\":0}]", "[{\"nodes\":[1]}]"),
+                    "unusedNodeWeightedMorph" => ("[0]", "[{\"mesh\":0,\"weights\":[1],\"translation\":[100,0,0]},{\"mesh\":0}]", "[{\"nodes\":[1]}]"),
+                    "unusedLastNodeWeightedMorph" => ("[0]", "[{\"mesh\":0},{\"mesh\":0,\"weights\":[1],\"translation\":[100,0,0]}]", "[{\"nodes\":[0]}]"),
+                    "childWeightedMorph" => ("[0]", "[{\"children\":[1]},{\"mesh\":0,\"weights\":[1]}]", "[{\"nodes\":[0]}]"),
+                    "textChildIndexMorph" => ("[0]", "[{\"children\":[\"1\"]},{\"mesh\":0,\"weights\":[1]}]", "[{\"nodes\":[0]}]"),
+                    "textSceneRootsMorph" => ("[0]", "[{\"mesh\":0,\"weights\":[1]}]", "[{\"nodes\":\"0\"}]"),
                     "sceneNodeWeightedMorph" => ("[0]", "[{\"mesh\":0,\"weights\":[1]},{\"mesh\":0}]", "[{\"nodes\":[0]}]"),
                     _ => ((string?)null, (string?)null, (string?)null),
                 };
@@ -7211,13 +7219,13 @@ public sealed class FormatTests
             return;
         }
 
-        if (spelling is "weightedMorph" or "nodeWeightedMorph" or "sceneNodeWeightedMorph")
+        if (spelling is "weightedMorph" or "nodeWeightedMorph" or "sceneNodeWeightedMorph" or "childWeightedMorph")
         {
             AssertGlbFails<NotSupportedException>(dir, glb);
             return;
         }
 
-        if (spelling is "emptyNodeWeightsMorph" or "longMeshWeightsMorph" or "longNodeWeightsMorph")
+        if (spelling is "emptyNodeWeightsMorph" or "longMeshWeightsMorph" or "longNodeWeightsMorph" or "textChildIndexMorph" or "textSceneRootsMorph")
         {
             AssertGlbFails<InvalidDataException>(dir, glb);
             return;
@@ -7229,9 +7237,56 @@ public sealed class FormatTests
             PclFile.Open(dir.Write("interleaved_generic.glb", glb)).ReadAllPoints().ToList(),
         })
         {
+            // An unreached node's translation does not place the points
+            Assert.Equal((1.0, 2.0, 3.0), (read[0].X, read[0].Y, read[0].Z));
             Assert.Equal((4.0, 5.0, 6.0), (read[1].X, read[1].Y, read[1].Z));
             if (!spelling.Contains("orph", StringComparison.Ordinal)) Assert.Equal(new PclVector3(0, 0, 1), read[1].Normal);
         }
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("\"bad\"", false)]
+    [InlineData("[0]", false)]
+    public void Glb_Rejects_Weights_On_A_Node_Without_A_Mesh(string? weights, bool reads)
+    {
+        // A scene parent of the point node; morph weights belong to a mesh, so a parent with weights is corrupt
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var parent = new System.Text.Json.Nodes.JsonObject { ["children"] = System.Text.Json.Nodes.JsonNode.Parse("[1]") };
+            if (weights is not null) parent["weights"] = System.Text.Json.Nodes.JsonNode.Parse(weights);
+            json["nodes"] = new System.Text.Json.Nodes.JsonArray(parent, new System.Text.Json.Nodes.JsonObject { ["mesh"] = 0 });
+            json["scenes"] = System.Text.Json.Nodes.JsonNode.Parse("[{\"nodes\":[0]}]");
+        });
+        if (reads) Assert.Equal(2, Tiles3dDocument.Open(dir.Write("parent.glb", glb)).ReadAllPoints().Count());
+        else AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Glb_Rejects_Point_Primitives_Of_One_Mesh_With_Different_Numbers_Of_Morph_Targets(bool same)
+    {
+        // Two point primitives of one mesh with zero weights: glTF gives every primitive of a mesh the same targets
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var views = json["bufferViews"]!.AsArray();
+            views.Add(new System.Text.Json.Nodes.JsonObject { ["buffer"] = 0, ["byteOffset"] = 0, ["byteLength"] = 24 });
+            var accessors = json["accessors"]!.AsArray();
+            var delta = json["accessors"]![0]!.DeepClone();
+            delta["bufferView"] = views.Count - 1;
+            accessors.Add(delta);
+            var primitives = json["meshes"]![0]!["primitives"]!.AsArray();
+            primitives[0]!["targets"] = System.Text.Json.Nodes.JsonNode.Parse($"[{{\"POSITION\":{accessors.Count - 1}}}]");
+            var second = primitives[0]!.DeepClone();
+            if (!same) second.AsObject().Remove("targets");
+            primitives.Add(second);
+            json["meshes"]![0]!["weights"] = System.Text.Json.Nodes.JsonNode.Parse("[0]");
+        });
+        if (same) Assert.Equal(4, Tiles3dDocument.Open(dir.Write("targets.glb", glb)).ReadAllPoints().Count());
+        else AssertGlbFails<InvalidDataException>(dir, glb);
     }
 
     [Theory]

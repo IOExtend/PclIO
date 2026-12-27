@@ -298,36 +298,48 @@ public sealed class GlbScan : PclScan
 
             // Build node transform mapping: meshIndex -> PclTransform
             var meshTransforms = new Dictionary<int, PclTransform>();
+            var targetCounts = meshesElem.EnumerateArray().Select(TargetCount).ToArray();
             // For each mesh: whether a node that names it states nonzero weights of its own, and whether one uses the mesh's
             var meshWeightUse = new Dictionary<int, (bool NodeWeighted, bool MeshWeightsUsed)>();
             if (root.TryGetProperty("nodes", out var nodesElem))
             {
                 if (nodesElem.ValueKind != JsonValueKind.Array)
                     throw FormatError.Corrupted("glTF 'nodes' must be an array.");
-                // Where the file has scenes, only a node one of them reaches places its mesh, so another node's weights
-                // do not count
-                var reachable = ReachableNodes(root, nodesElem);
-                int nodeIndex = 0;
-                foreach (var node in nodesElem.EnumerateArray())
+                // The nodes and the meshes' target counts are read into arrays once, so a lookup by index walks nothing
+                var nodes = nodesElem.EnumerateArray().ToArray();
+                // Where the file has scenes, only a node one of them reaches places its mesh and gives its weights; an
+                // unreached node places a mesh only that no reached node names
+                var reachable = ReachableNodes(root, nodes);
+                var unreachedTransforms = new Dictionary<int, PclTransform>();
+                for (int nodeIndex = 0; nodeIndex < nodes.Length; nodeIndex++)
                 {
+                    var node = nodes[nodeIndex];
                     // Every node's transform is checked, also a node with no mesh of its own, such as a parent
                     var t = ParseNodeTransform(RequireObject(node, "glTF node"));
-                    if (TryIndex(node, "mesh", meshesElem.GetArrayLength(), "node mesh", out int mIdx))
+                    if (!TryIndex(node, "mesh", meshesElem.GetArrayLength(), "node mesh", out int mIdx))
                     {
-                        meshTransforms[mIdx] = t;
-                        bool weighted = HasNonZeroWeight(node, TargetCount(meshesElem[mIdx]));
-                        // A node's weights take the place of its mesh's; a node with none uses the mesh's own
-                        if (reachable is null || reachable.Contains(nodeIndex))
-                        {
-                            var use = meshWeightUse.GetValueOrDefault(mIdx);
-                            meshWeightUse[mIdx] = node.TryGetProperty("weights", out _)
-                                ? use with { NodeWeighted = use.NodeWeighted || weighted }
-                                : use with { MeshWeightsUsed = true };
-                        }
+                        // Weights are a mesh's morph weights, so a node without a mesh has none
+                        if (node.TryGetProperty("weights", out _))
+                            throw FormatError.Corrupted("glTF node has 'weights' but no mesh.");
+                        continue;
                     }
 
-                    nodeIndex++;
+                    bool weighted = HasNonZeroWeight(node, targetCounts[mIdx]);
+                    if (reachable is not null && !reachable.Contains(nodeIndex))
+                    {
+                        unreachedTransforms[mIdx] = t;
+                        continue;
+                    }
+
+                    meshTransforms[mIdx] = t;
+                    // A node's weights take the place of its mesh's; a node with none uses the mesh's own
+                    var use = meshWeightUse.GetValueOrDefault(mIdx);
+                    meshWeightUse[mIdx] = node.TryGetProperty("weights", out _)
+                        ? use with { NodeWeighted = use.NodeWeighted || weighted }
+                        : use with { MeshWeightsUsed = true };
                 }
+
+                foreach (var (mIdx, t) in unreachedTransforms) meshTransforms.TryAdd(mIdx, t);
             }
 
             var scans = new List<GlbScan>();
@@ -458,7 +470,7 @@ public sealed class GlbScan : PclScan
 
                         // Morph targets move the points by their weights; only the base shape is read, so a shape whose
                         // stored weights move it is refused rather than read unmoved
-                        bool meshWeighted = HasNonZeroWeight(mesh, TargetCount(mesh));
+                        bool meshWeighted = HasNonZeroWeight(mesh, targetCounts[meshIndex]);
                         bool weightedMorph = meshWeightUse.TryGetValue(meshIndex, out var weightUse)
                             ? weightUse.NodeWeighted || (weightUse.MeshWeightsUsed && meshWeighted)
                             : meshWeighted;
@@ -751,39 +763,57 @@ public sealed class GlbScan : PclScan
         return nonZero;
     }
 
-    // The number of morph targets of a mesh, which every primitive shares: that of its first primitive
-    private static int TargetCount(JsonElement mesh) =>
-        mesh.ValueKind == JsonValueKind.Object && mesh.TryGetProperty("primitives", out var primitives) &&
-        primitives.ValueKind == JsonValueKind.Array && primitives.GetArrayLength() > 0 &&
-        primitives[0].ValueKind == JsonValueKind.Object && primitives[0].TryGetProperty("targets", out var targets) &&
-        targets.ValueKind == JsonValueKind.Array
-            ? targets.GetArrayLength()
-            : 0;
-
-    // The nodes the file's scenes reach through their children, or null where it has no scenes, so that every node counts
-    private static HashSet<int>? ReachableNodes(JsonElement root, JsonElement nodes)
+    // The number of morph targets of a mesh, which every primitive shares: in a mesh with a point primitive, primitives
+    // that disagree are corrupt; elsewhere the first primitive's count is taken, as the mesh is not read
+    private static int TargetCount(JsonElement mesh)
     {
-        if (!root.TryGetProperty("scenes", out var scenes) || scenes.ValueKind != JsonValueKind.Array) return null;
-        int count = nodes.GetArrayLength();
+        if (mesh.ValueKind != JsonValueKind.Object || !mesh.TryGetProperty("primitives", out var primitives) ||
+            primitives.ValueKind != JsonValueKind.Array) return 0;
+        int? first = null;
+        bool disagree = false, points = false;
+        foreach (var primitive in primitives.EnumerateArray())
+        {
+            if (primitive.ValueKind != JsonValueKind.Object) continue;
+            int count = primitive.TryGetProperty("targets", out var targets) && targets.ValueKind == JsonValueKind.Array ? targets.GetArrayLength() : 0;
+            first ??= count;
+            disagree |= count != first;
+            points |= primitive.TryGetProperty("mode", out var mode) && TryGetIntegral(mode, out int m) && m == 0;
+        }
+
+        if (disagree && points)
+            throw FormatError.Corrupted("glTF mesh primitives have different numbers of morph targets.");
+        return first ?? 0;
+    }
+
+    // The nodes the file's scenes reach through their children, or null where it has no scenes, so that every node counts.
+    // A scene or a reached node whose node list is not an array of node indices is corrupt, since it would hide a node
+    private static HashSet<int>? ReachableNodes(JsonElement root, JsonElement[] nodes)
+    {
+        if (!root.TryGetProperty("scenes", out var scenes)) return null;
+        if (scenes.ValueKind != JsonValueKind.Array)
+            throw FormatError.Corrupted("glTF 'scenes' must be an array.");
         var reached = new HashSet<int>();
         var pending = new Stack<int>();
-        void Visit(JsonElement indices)
+        void Visit(JsonElement indices, string what)
         {
-            if (indices.ValueKind != JsonValueKind.Array) return;
+            if (indices.ValueKind != JsonValueKind.Array)
+                throw FormatError.Corrupted($"glTF {what} must be an array of node indices.");
             foreach (var index in indices.EnumerateArray())
             {
-                if (TryGetIntegral(index, out int i) && i >= 0 && i < count && reached.Add(i)) pending.Push(i);
+                if (!TryGetIntegral(index, out int i) || i < 0 || i >= nodes.Length)
+                    throw FormatError.Corrupted($"glTF {what} holds an index that is not a node.");
+                if (reached.Add(i)) pending.Push(i);
             }
         }
 
         foreach (var scene in scenes.EnumerateArray())
         {
-            if (scene.ValueKind == JsonValueKind.Object && scene.TryGetProperty("nodes", out var sceneNodes)) Visit(sceneNodes);
+            if (RequireObject(scene, "glTF scene").TryGetProperty("nodes", out var sceneNodes)) Visit(sceneNodes, "scene 'nodes'");
         }
 
         while (pending.TryPop(out int i))
         {
-            if (nodes[i].ValueKind == JsonValueKind.Object && nodes[i].TryGetProperty("children", out var children)) Visit(children);
+            if (nodes[i].ValueKind == JsonValueKind.Object && nodes[i].TryGetProperty("children", out var children)) Visit(children, "node 'children'");
         }
 
         return reached;
