@@ -260,18 +260,36 @@ public sealed class DatasetFolderTests
 
     [Theory]
     [InlineData("octree ", "octree", false)]
-    [InlineData("octree.", "octree", false)]
     [InlineData("sub /octree", "sub/octree", false)]
     [InlineData("octree ", "octree", true)]
+    [InlineData("octree.", "octree", true)]
     [InlineData("sub./octree", "sub/octree", true)]
     public void Potree1x_ReadsOnWindowsAnOctreeFolderWhoseNameEndsInASpaceOrADot(string octreeDir, string sibling, bool verbatim)
     {
-        // Windows keeps such a folder name when a file inside it is opened, so the named folder is read and not the
-        // sibling without the space or dot, also with the manifest opened by a verbatim path
+        // Windows keeps a space that ends a folder name inside a path, so the named folder is read and not the sibling
+        // without it; under a manifest opened by a verbatim path every name is kept, a dot that ends one too
         if (!OperatingSystem.IsWindows()) return;
         using var dir = new TempDirectory();
-        string path = WritePotreeOctrees(dir, octreeDir, (octreeDir, 1), (sibling, 9));
+        string path = Path.GetFullPath(WritePotreeOctrees(dir, "data", ("data", 0), (sibling, 9)));
+        string folder = Path.Join(Path.GetDirectoryName(path), octreeDir);
+        var (_, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x([new(1, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+        Directory.CreateDirectory(@"\\?\" + Path.Join(folder, "r"));
+        File.WriteAllBytes(@"\\?\" + Path.Join(folder, "r", "r.bin"), rBin);
+        File.WriteAllBytes(@"\\?\" + Path.Join(folder, "r", "r.hrc"), rHrc);
+        File.WriteAllText(path, File.ReadAllText(path).Replace("\"octreeDir\":\"data\"", $"\"octreeDir\":{JsonSerializer.Serialize(octreeDir)}", StringComparison.Ordinal)
+            .Replace("\"octreeDir\": \"data\"", $"\"octreeDir\": {JsonSerializer.Serialize(octreeDir)}", StringComparison.Ordinal));
         AssertReadsX(verbatim ? @"\\?\" + path : path, 1, p => PotreeDocument.Open(p));
+    }
+
+    [Fact]
+    public void Potree1x_RefusesOnWindowsAnOctreeFolderWhoseNameEndsInADot()
+    {
+        // Windows drops a dot that ends a name in an ordinary path, so the name would read the sibling without it
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        string path = WritePotreeOctrees(dir, "octree.", ("octree", 9));
+        foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => PotreeDocument.Open(p), p => PclFile.Open(p) })
+            Assert.IsType<InvalidDataException>(Record.Exception(() => open(path).ReadAllPoints().ToList()));
     }
 
     [Fact]
@@ -279,9 +297,13 @@ public sealed class DatasetFolderTests
     {
         if (!OperatingSystem.IsWindows()) return;
         using var dir = new TempDirectory();
-        dir.Write("set/sub /a.pnts", SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
         dir.Write("set/sub/a.pnts", SyntheticFixtures.CreateSyntheticPnts([new(9, 2, 3)]));
-        AssertReadsX(dir.WriteText("set/tileset.json", Tileset("sub /a.pnts")), 1, p => Tiles3dDocument.Open(p));
+        string path = Path.GetFullPath(dir.WriteText("set/tileset.json", Tileset("sub /a.pnts")));
+        // A folder whose own name ends in a space is made by its verbatim path; the tile inside it opens by an ordinary one
+        string folder = @"\\?\" + Path.Join(Path.GetDirectoryName(path), "sub ");
+        Directory.CreateDirectory(folder);
+        File.WriteAllBytes(Path.Join(folder, "a.pnts"), SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        AssertReadsX(path, 1, p => Tiles3dDocument.Open(p));
     }
 
     [Theory]

@@ -121,9 +121,8 @@ internal static class SafePath
         char separator = Path.DirectorySeparatorChar;
         string root = Path.GetPathRoot(fullDirectory) ?? "";
         string current = Path.TrimEndingDirectorySeparator(fullDirectory);
-        foreach (string part in relative.Split(separator))
+        foreach (string part in relative.Split(separator).Where(part => part is not ("" or ".")))
         {
-            if (part is "" or ".") continue;
             if (part == "..")
             {
                 if (Path.TrimEndingDirectorySeparator(current).Length > Path.TrimEndingDirectorySeparator(root).Length)
