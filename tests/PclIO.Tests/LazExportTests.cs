@@ -98,6 +98,25 @@ public sealed class LazExportTests
         if (count > 1000) Assert.True(laz.Length * 2 < las.Length, $"LAZ {laz.Length} bytes, LAS {las.Length} bytes");
     }
 
+    [Fact]
+    public void Laz_Format2_Reads_Zero_Intensity_After_Each_Nonzero_Chunk_Seed()
+    {
+        const int chunkSize = 50_000;
+        const float seedIntensity = 1f / ushort.MaxValue;
+        var points = Enumerable.Range(0, chunkSize + 3).Select(i => new PclPoint(new PclVector3(i, 0, 0),
+            Intensity: i is 0 or chunkSize ? seedIntensity : 0f)).ToArray();
+        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length);
+        var options = new PclLasOptions { Version = LasVersion.V12, PointFormat = 2 };
+        using var dir = new TempDirectory();
+
+        var read = Read(Write(doc, options, compressed: true), ".laz", out var lazDoc, dir);
+        using (lazDoc)
+        {
+            Assert.Equal(points.Select(p => p.Position), read.Select(p => p.Position));
+            Assert.Equal(points.Select(p => p.Intensity), read.Select(p => p.Intensity));
+        }
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(7)]
