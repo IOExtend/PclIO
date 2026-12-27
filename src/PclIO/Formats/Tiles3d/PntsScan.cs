@@ -533,9 +533,8 @@ public sealed class PntsScan : PclScan
     private static bool HoldsArrays(JsonElement property, string name)
     {
         bool? arrays = null;
-        foreach (var item in property.EnumerateArray())
+        foreach (var item in property.EnumerateArray().Where(item => item.ValueKind != JsonValueKind.Null))
         {
-            if (item.ValueKind == JsonValueKind.Null) continue;
             arrays ??= item.ValueKind == JsonValueKind.Array;
             if (!arrays.Value) return false;
             if (item.ValueKind != JsonValueKind.Array)
