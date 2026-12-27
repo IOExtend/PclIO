@@ -521,7 +521,8 @@ public sealed class LasScan : PclScan
                 PclColor? color = null;
                 if (colored)
                 {
-                    int at = legacy ? 20 : 30;
+                    // Formats 3 and 5 hold the GPS time before the colour; 2 has none, and 7, 8 and 10 have it in the core record
+                    int at = _pointFormat switch { 2 => 20, 3 or 5 => 28, _ => 30 };
                     color = new PclColor(
                         (byte)(Bytes.ReadUInt16LE(record.Slice(at, 2)) / 257),
                         (byte)(Bytes.ReadUInt16LE(record.Slice(at + 2, 2)) / 257),
