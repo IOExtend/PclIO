@@ -7132,6 +7132,12 @@ public sealed class FormatTests
     [InlineData(true, "zeroWeightMorph")]
     [InlineData(true, "weightedMorph")]
     [InlineData(true, "nodeWeightedMorph")]
+    [InlineData(true, "nodeZeroOverMeshMorph")]
+    [InlineData(true, "emptyNodeWeightsMorph")]
+    [InlineData(true, "longMeshWeightsMorph")]
+    [InlineData(true, "longNodeWeightsMorph")]
+    [InlineData(true, "unusedNodeWeightedMorph")]
+    [InlineData(true, "sceneNodeWeightedMorph")]
     public void Glb_Reads_Interleaved_Positions_And_Normals_Only_With_A_Stated_Stride(bool stride, string spelling)
     {
         // The second accessor is named as NORMAL, or as a morph target's POSITION delta, in any integer spelling; a
@@ -7172,6 +7178,26 @@ public sealed class FormatTests
                     json["meshes"]![0]!["weights"] = System.Text.Json.Nodes.JsonNode.Parse("[0]");
                     json["nodes"] = System.Text.Json.Nodes.JsonNode.Parse("[{\"mesh\":0,\"weights\":[1]}]");
                 }
+
+                // A node's weights in place of the mesh's, weights of another length than the one target, and a weighted
+                // node that no scene reaches beside the one the scene places
+                (string? mesh, string? nodes, string? scenes) = spelling switch
+                {
+                    "nodeZeroOverMeshMorph" => ("[1]", "[{\"mesh\":0,\"weights\":[0]}]", null),
+                    "emptyNodeWeightsMorph" => ("[1]", "[{\"mesh\":0,\"weights\":[]}]", null),
+                    "longMeshWeightsMorph" => ("[0,0]", null, null),
+                    "longNodeWeightsMorph" => ("[0]", "[{\"mesh\":0,\"weights\":[0,1]}]", null),
+                    "unusedNodeWeightedMorph" => ("[0]", "[{\"mesh\":0,\"weights\":[1]},{\"mesh\":0}]", "[{\"nodes\":[1]}]"),
+                    "sceneNodeWeightedMorph" => ("[0]", "[{\"mesh\":0,\"weights\":[1]},{\"mesh\":0}]", "[{\"nodes\":[0]}]"),
+                    _ => ((string?)null, (string?)null, (string?)null),
+                };
+                if (mesh is not null) json["meshes"]![0]!["weights"] = System.Text.Json.Nodes.JsonNode.Parse(mesh);
+                if (nodes is not null) json["nodes"] = System.Text.Json.Nodes.JsonNode.Parse(nodes);
+                if (scenes is not null)
+                {
+                    json["scenes"] = System.Text.Json.Nodes.JsonNode.Parse(scenes);
+                    json["scene"] = 0;
+                }
             }
             else
                 attributes["NORMAL"] = spelling == "exponentAttribute" ? System.Text.Json.Nodes.JsonNode.Parse($"{second}e0") : second;
@@ -7185,9 +7211,15 @@ public sealed class FormatTests
             return;
         }
 
-        if (spelling is "weightedMorph" or "nodeWeightedMorph")
+        if (spelling is "weightedMorph" or "nodeWeightedMorph" or "sceneNodeWeightedMorph")
         {
             AssertGlbFails<NotSupportedException>(dir, glb);
+            return;
+        }
+
+        if (spelling is "emptyNodeWeightsMorph" or "longMeshWeightsMorph" or "longNodeWeightsMorph")
+        {
+            AssertGlbFails<InvalidDataException>(dir, glb);
             return;
         }
 
@@ -7200,6 +7232,53 @@ public sealed class FormatTests
             Assert.Equal((4.0, 5.0, 6.0), (read[1].X, read[1].Y, read[1].Z));
             if (!spelling.Contains("orph", StringComparison.Ordinal)) Assert.Equal(new PclVector3(0, 0, 1), read[1].Normal);
         }
+    }
+
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(3, false)]
+    public void Glb_Rejects_A_Byte_Stride_Larger_Than_Its_View(int viewLength, bool reads)
+    {
+        // One point's UNSIGNED_BYTE RGB colour, padded to a stride of 4: a view of three bytes holds the colour but not
+        // the stride, which glTF forbids
+        var points = new PntsSamplePoint[] { new(1, 2, 3, new PclColor(10, 20, 30)) };
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(points, hasColors: true), json =>
+        {
+            int color = (int)json["meshes"]![0]!["primitives"]![0]!["attributes"]!["COLOR_0"]!;
+            var view = json["bufferViews"]![(int)json["accessors"]![color]!["bufferView"]!]!;
+            Assert.Equal(4, (int)view["byteStride"]!);
+            view["byteLength"] = viewLength;
+        });
+        using var dir = new TempDirectory();
+        if (!reads)
+        {
+            AssertGlbFails<InvalidDataException>(dir, glb);
+            return;
+        }
+
+        Assert.Equal(new PclColor(10, 20, 30), Assert.Single(Tiles3dDocument.Open(dir.Write("typed.glb", glb)).ReadAllPoints()).Color);
+        Assert.Equal(new PclColor(10, 20, 30), Assert.Single(PclFile.Open(dir.Write("generic.glb", glb)).ReadAllPoints()).Color);
+    }
+
+    [Theory]
+    [InlineData(1e307, true)]
+    [InlineData(1e308, false)]
+    public void Glb_Reports_A_Point_That_Its_Node_Transform_Places_Out_Of_Range(double scale, bool reads)
+    {
+        // X values 1 and 4 scaled: 4e308 is past the range of a coordinate, and reading the stored points still works
+        using var dir = new TempDirectory();
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints, nodeScale: new PclVector3(scale, 1, 1));
+        string typed = dir.Write("typed.glb", glb);
+        string generic = dir.Write("generic.glb", glb);
+        Assert.Equal([1.0, 4.0], Tiles3dDocument.Open(typed).ReadAllPoints(NoTransform).Select(p => Math.Round(p.X, 4)));
+        if (reads)
+        {
+            Assert.Equal([1e307, 4e307], Tiles3dDocument.Open(typed).ReadAllPoints().Select(p => p.X));
+            return;
+        }
+
+        Assert.IsType<InvalidDataException>(Record.Exception(() => Tiles3dDocument.Open(typed).ReadAllPoints().ToList()));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => PclFile.Open(generic).ReadAllPoints().ToList()));
     }
 
     [Theory]

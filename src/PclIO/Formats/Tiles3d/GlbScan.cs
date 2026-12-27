@@ -304,20 +304,29 @@ public sealed class GlbScan : PclScan
             {
                 if (nodesElem.ValueKind != JsonValueKind.Array)
                     throw FormatError.Corrupted("glTF 'nodes' must be an array.");
+                // Where the file has scenes, only a node one of them reaches places its mesh, so another node's weights
+                // do not count
+                var reachable = ReachableNodes(root, nodesElem);
+                int nodeIndex = 0;
                 foreach (var node in nodesElem.EnumerateArray())
                 {
                     // Every node's transform is checked, also a node with no mesh of its own, such as a parent
                     var t = ParseNodeTransform(RequireObject(node, "glTF node"));
-                    bool weighted = HasNonZeroWeight(node);
                     if (TryIndex(node, "mesh", meshesElem.GetArrayLength(), "node mesh", out int mIdx))
                     {
                         meshTransforms[mIdx] = t;
+                        bool weighted = HasNonZeroWeight(node, TargetCount(meshesElem[mIdx]));
                         // A node's weights take the place of its mesh's; a node with none uses the mesh's own
-                        var use = meshWeightUse.GetValueOrDefault(mIdx);
-                        meshWeightUse[mIdx] = node.TryGetProperty("weights", out _)
-                            ? use with { NodeWeighted = use.NodeWeighted || weighted }
-                            : use with { MeshWeightsUsed = true };
+                        if (reachable is null || reachable.Contains(nodeIndex))
+                        {
+                            var use = meshWeightUse.GetValueOrDefault(mIdx);
+                            meshWeightUse[mIdx] = node.TryGetProperty("weights", out _)
+                                ? use with { NodeWeighted = use.NodeWeighted || weighted }
+                                : use with { MeshWeightsUsed = true };
+                        }
                     }
+
+                    nodeIndex++;
                 }
             }
 
@@ -449,7 +458,7 @@ public sealed class GlbScan : PclScan
 
                         // Morph targets move the points by their weights; only the base shape is read, so a shape whose
                         // stored weights move it is refused rather than read unmoved
-                        bool meshWeighted = HasNonZeroWeight(mesh);
+                        bool meshWeighted = HasNonZeroWeight(mesh, TargetCount(mesh));
                         bool weightedMorph = meshWeightUse.TryGetValue(meshIndex, out var weightUse)
                             ? weightUse.NodeWeighted || (weightUse.MeshWeightsUsed && meshWeighted)
                             : meshWeighted;
@@ -536,6 +545,9 @@ public sealed class GlbScan : PclScan
         // A vertex stride is a multiple of 4 from 4 to 252 and holds a whole element
         if (bv.TryGetProperty("byteStride", out _) && (bvStride < 4 || bvStride > 252 || bvStride % 4 != 0 || bvStride < elementSize))
             throw FormatError.Corrupted($"glTF bufferView byteStride {bvStride} is not a multiple of 4 from 4 to 252 that holds a {elementSize}-byte element.");
+        // A stride is never larger than its view, even where a single element would fit
+        if (bvStride > bvLength)
+            throw FormatError.Corrupted($"glTF bufferView byteStride {bvStride} is larger than its byteLength {bvLength}.");
         // Two vertex accessors in one view are interleaved, so the stride between elements is not the element size
         if (bvStride == 0 && sharedViews.Contains(bvIdx))
             throw FormatError.Corrupted($"glTF bufferView {bvIdx} is read by more than one vertex accessor and states no byteStride.");
@@ -724,16 +736,57 @@ public sealed class GlbScan : PclScan
         _ => 1
     };
 
-    // Whether a mesh or node states a morph weight other than zero; weights that are not an array of finite numbers are corrupt
-    private static bool HasNonZeroWeight(JsonElement owner)
+    // Whether a mesh or node states a morph weight other than zero; weights that are not an array of finite numbers, one
+    // for each morph target of the mesh, are corrupt
+    private static bool HasNonZeroWeight(JsonElement owner, int targets)
     {
         if (!owner.TryGetProperty("weights", out var weights)) return false;
         if (weights.ValueKind != JsonValueKind.Array)
             throw FormatError.Corrupted("glTF 'weights' must be an array of numbers.");
+        if (weights.GetArrayLength() != targets)
+            throw FormatError.Corrupted($"glTF 'weights' has {weights.GetArrayLength()} values for {targets} morph targets.");
         bool nonZero = false;
         foreach (var weight in weights.EnumerateArray())
             nonZero |= JsonNumber(weight, "weights") != 0;
         return nonZero;
+    }
+
+    // The number of morph targets of a mesh, which every primitive shares: that of its first primitive
+    private static int TargetCount(JsonElement mesh) =>
+        mesh.ValueKind == JsonValueKind.Object && mesh.TryGetProperty("primitives", out var primitives) &&
+        primitives.ValueKind == JsonValueKind.Array && primitives.GetArrayLength() > 0 &&
+        primitives[0].ValueKind == JsonValueKind.Object && primitives[0].TryGetProperty("targets", out var targets) &&
+        targets.ValueKind == JsonValueKind.Array
+            ? targets.GetArrayLength()
+            : 0;
+
+    // The nodes the file's scenes reach through their children, or null where it has no scenes, so that every node counts
+    private static HashSet<int>? ReachableNodes(JsonElement root, JsonElement nodes)
+    {
+        if (!root.TryGetProperty("scenes", out var scenes) || scenes.ValueKind != JsonValueKind.Array) return null;
+        int count = nodes.GetArrayLength();
+        var reached = new HashSet<int>();
+        var pending = new Stack<int>();
+        void Visit(JsonElement indices)
+        {
+            if (indices.ValueKind != JsonValueKind.Array) return;
+            foreach (var index in indices.EnumerateArray())
+            {
+                if (TryGetIntegral(index, out int i) && i >= 0 && i < count && reached.Add(i)) pending.Push(i);
+            }
+        }
+
+        foreach (var scene in scenes.EnumerateArray())
+        {
+            if (scene.ValueKind == JsonValueKind.Object && scene.TryGetProperty("nodes", out var sceneNodes)) Visit(sceneNodes);
+        }
+
+        while (pending.TryPop(out int i))
+        {
+            if (nodes[i].ValueKind == JsonValueKind.Object && nodes[i].TryGetProperty("children", out var children)) Visit(children);
+        }
+
+        return reached;
     }
 
     private static PclTransform ParseNodeTransform(JsonElement node)
@@ -857,6 +910,9 @@ public sealed class GlbScan : PclScan
             if (applyTransform)
             {
                 pt = pt with { Position = Transform.TransformPoint(pt.Position) };
+                // A placement can take a finite point past the range of a coordinate; that point has no place to report
+                if (!double.IsFinite(pt.Position.X) || !double.IsFinite(pt.Position.Y) || !double.IsFinite(pt.Position.Z))
+                    throw FormatError.Corrupted($"glTF point {i} is placed outside the range of a coordinate by its node transform.");
                 if (pt.Normal is { } n)
                     pt = pt with { Normal = normalTransform.Apply(n) };
             }
