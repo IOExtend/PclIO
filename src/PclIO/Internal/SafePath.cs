@@ -120,7 +120,8 @@ internal static class SafePath
     private static bool IsVerbatim(string path) => path.StartsWith(@"\\?\", StringComparison.Ordinal);
 
     // Whether resolving a path changed one of its names that ends in a space or a dot, which is what Windows drops; a
-    // short name never ends in either, so its expansion to the long name it stands for is not taken for a change
+    // short name never ends in either, so its expansion to the long name it stands for is not taken for a change. Case
+    // is ignored, since expanding a short name below a folder also gives that folder its spelling on disk
     private static bool DropsAnEndingSpaceOrDot(string resolved, string spelled)
     {
         char separator = Path.DirectorySeparatorChar;
@@ -130,7 +131,7 @@ internal static class SafePath
         for (int i = 0; i < spelledNames.Length; i++)
         {
             string name = spelledNames[i];
-            if ((name.EndsWith(' ') || name.EndsWith('.')) && !name.Equals(resolvedNames[i], StringComparison.Ordinal)) return true;
+            if ((name.EndsWith(' ') || name.EndsWith('.')) && !name.Equals(resolvedNames[i], StringComparison.OrdinalIgnoreCase)) return true;
         }
 
         return false;

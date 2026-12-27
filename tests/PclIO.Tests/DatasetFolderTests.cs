@@ -397,6 +397,34 @@ public sealed class DatasetFolderTests
     }
 
     [Fact]
+    public void Tileset_And_Potree1x_Read_On_Windows_A_Short_Name_Under_A_Spaced_Folder_Opened_In_Other_Case()
+    {
+        // Expanding the alias gives the folder, whose name ends in a space, its case on disk; that is not a dropped space
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        string root = Path.GetFullPath(dir.Root);
+        string folder = @"\\?\" + Path.Join(root, "Spaced Set ");
+        var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x([new(1, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+        Directory.CreateDirectory(Path.Join(folder, "LongOctreeFolder", "r"));
+        File.WriteAllBytes(Path.Join(folder, "LongOctreeFolder", "r", "r.bin"), rBin);
+        File.WriteAllBytes(Path.Join(folder, "LongOctreeFolder", "r", "r.hrc"), rHrc);
+        File.WriteAllBytes(Path.Join(folder, "LongTileName.pnts"), SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        string? shortTile = ShortName(Path.Join(folder, "LongTileName.pnts"));
+        string? shortOctree = ShortName(Path.Join(folder, "LongOctreeFolder"));
+        if (shortTile is null || shortOctree is null) return; // this volume makes no short names
+
+        File.WriteAllText(Path.Join(folder, "tileset.json"), Tileset(shortTile));
+        File.WriteAllText(Path.Join(folder, "cloud.js"), cloudJs.Replace(
+            "\"octreeDir\": \"data\"", $"\"octreeDir\": {JsonSerializer.Serialize(shortOctree)}", StringComparison.Ordinal));
+        Assert.Contains(shortOctree, File.ReadAllText(Path.Join(folder, "cloud.js")), StringComparison.Ordinal);
+        foreach (string spelling in new[] { "Spaced Set ", "SPACED SET " })
+        {
+            AssertReadsX(Path.Join(root, spelling, "tileset.json"), 1, p => Tiles3dDocument.Open(p));
+            AssertReadsX(Path.Join(root, spelling, "cloud.js"), 1, p => PotreeDocument.Open(p));
+        }
+    }
+
+    [Fact]
     public void Potree1x_StillRefusesAnEmptyOctreeFolder()
     {
         using var dir = new TempDirectory();
