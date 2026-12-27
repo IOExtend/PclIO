@@ -8,8 +8,9 @@ namespace PclIO.Export;
 /// </summary>
 /// <remarks>
 /// The values written, the options and the limits are those of <see cref="PclLasExporter"/>: the source is enumerated
-/// twice. One compressed chunk of points is held at a time, and the chunk table adds a few bytes per chunk, so memory
-/// grows with the number of chunks (one per 50,000 points) but not with the points of a chunk. The output stream does not need to be
+/// twice. One compressed chunk of points is held at a time, a fixed buffer for 50,000 points. On top of it, the size of
+/// each chunk is kept and the encoded chunk table is buffered when the file is finished, which adds a few bytes per
+/// chunk, so that part grows with the number of chunks (one per 50,000 points). The output stream does not need to be
 /// seekable; when it is not, the offset of the chunk table is stored in the last 8 bytes of the file, as LASzip does.
 /// </remarks>
 public static class PclLazExporter
