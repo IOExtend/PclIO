@@ -48,7 +48,11 @@ internal static class LaszipChunkTable
             throw FormatError.Corrupted($"LAZ file declares {numberOfChunks} chunks; at most {MaxChunks} are accepted.");
 
         if (numberOfChunks == 0)
+        {
+            if (pointCount != 0)
+                throw FormatError.Corrupted("The LAZ chunk table is empty but the header declares points.");
             return [];
+        }
 
         long tableDataLen = pointDataEnd - (chunkTableOffset + 8);
         if (tableDataLen < 4)
@@ -110,6 +114,9 @@ internal static class LaszipChunkTable
             currentOffset += byteSize;
             totalPointsAllocated += chunkPts;
         }
+
+        if (totalPointsAllocated != pointCount)
+            throw FormatError.Corrupted($"LAZ chunk table describes {totalPointsAllocated} points but the header declares {pointCount}.");
 
         return chunks;
     }
