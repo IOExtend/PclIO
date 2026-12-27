@@ -308,6 +308,9 @@ public sealed class GlbScan : PclScan
                             // glTF colours are floats or normalized unsigned bytes or shorts; any other encoding is refused, not guessed
                             if (colDesc.ComponentType is not (5121 or 5123 or 5126))
                                 throw FormatError.Unsupported($"glTF COLOR_0 accessor componentType {colDesc.ComponentType} is not supported; it must be FLOAT, UNSIGNED_BYTE or UNSIGNED_SHORT.");
+                            // An integer colour is normalized, so its values map to 0..1; one that is not is malformed
+                            if (colDesc.ComponentType is 5121 or 5123 && !colDesc.Normalized)
+                                throw FormatError.Corrupted("glTF COLOR_0 accessor of UNSIGNED_BYTE or UNSIGNED_SHORT must be normalized.");
                             RequireCount(colDesc, posDesc, "COLOR_0");
                         }
 
@@ -425,6 +428,9 @@ public sealed class GlbScan : PclScan
         // Every accessor read here is a vertex attribute, whose elements start on multiples of 4 bytes within its view: its
         // offset in the view and its stride, given or implied by tight packing, are multiples of 4 (the view itself may
         // start anywhere its components fit)
+        // glTF forbids normalized for FLOAT and UNSIGNED_INT, which have no range to map to 0..1
+        if (normalized && compType is 5126 or 5125)
+            throw FormatError.Corrupted($"glTF accessor of componentType {compType} must not be normalized.");
         if (accOffset % 4 != 0 || stride % 4 != 0)
             throw FormatError.Corrupted($"glTF vertex attribute at byte {accOffset} of its view with a {stride}-byte stride is not aligned to 4 bytes.");
         if (count > 0 && accOffset + (count - 1) * (long)stride + elementSize > bvLength)

@@ -1112,9 +1112,8 @@ internal static class KindDetector
             uint version = BinaryPrimitives.ReadUInt32LittleEndian(header[4..8]);
             if (version != 2) return false;
 
-            uint totalLength = BinaryPrimitives.ReadUInt32LittleEndian(header[8..12]);
-            if (totalLength < 20) return false;
-            // A file cut short after its JSON chunk is still a point GLB: the reader reports the missing bytes
+            // The declared length is the reader's to check: a file cut short after its JSON chunk, or whose declared
+            // length is damaged, is still a point GLB, and the reader reports it
 
             Span<byte> chunkHeader = stackalloc byte[8];
             got = stream.ReadAtLeast(chunkHeader, 8, throwOnEndOfStream: false);

@@ -7008,6 +7008,67 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData(5121, "true", true)]
+    [InlineData(5123, "true", true)]
+    [InlineData(5121, "false", false)]
+    [InlineData(5121, null, false)]
+    [InlineData(5123, "false", false)]
+    [InlineData(5126, null, true)]
+    [InlineData(5126, "true", false)]
+    public void Glb_Reads_An_Integer_Colour_Only_When_Normalized_And_A_Float_Only_When_Not(int componentType, string? normalized, bool reads)
+    {
+        // glTF maps an integer colour to 0..1 by normalization, and forbids normalization on a FLOAT accessor
+        var points = new PntsSamplePoint[] { new(1, 2, 3, Color: new PclColor(255, 0, 0, 255)), new(4, 5, 6, Color: new PclColor(0, 255, 0, 255)) };
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(points, hasColors: true, colorComponentType: componentType, colorHasAlpha: true), json =>
+        {
+            var attributes = json["meshes"]![0]!["primitives"]![0]!["attributes"]!;
+            var accessor = json["accessors"]![(int)attributes["COLOR_0"]!]!.AsObject();
+            accessor.Remove("normalized");
+            if (normalized is not null) accessor["normalized"] = bool.Parse(normalized);
+        });
+
+        using var dir = new TempDirectory();
+        if (!reads)
+        {
+            AssertGlbFails<InvalidDataException>(dir, glb);
+            return;
+        }
+
+        var read = Tiles3dDocument.Open(dir.Write("colour.glb", glb)).ReadAllPoints().ToList();
+        Assert.Equal(new PclColor(0, 255, 0, 255), read[1].Color);
+    }
+
+    [Fact]
+    public void Glb_Refuses_A_Normalized_Float_Position()
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var attributes = json["meshes"]![0]!["primitives"]![0]!["attributes"]!;
+            json["accessors"]![(int)attributes["POSITION"]!]!["normalized"] = true;
+        });
+        AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Theory]
+    [InlineData(12u)]
+    [InlineData(0u)]
+    public void Glb_With_A_Damaged_Declared_Length_Is_Detected_By_Its_Points_And_Reported(uint declared)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(8), declared);
+        string path = dir.Write("length.glb", glb);
+        Assert.Equal(PclFileKind.Tiles3d, PclFile.DetectKind(path));
+        AssertGlbFails<InvalidDataException>(dir, glb);
+
+        // A GLB of triangles with the same damage is still no point cloud
+        byte[] triangles = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json => json["meshes"]![0]!["primitives"]![0]!["mode"] = 4);
+        BinaryPrimitives.WriteUInt32LittleEndian(triangles.AsSpan(8), declared);
+        Assert.Equal(PclFileKind.Unknown, PclFile.DetectKind(dir.Write("triangles.glb", triangles)));
+    }
+
+    [Theory]
     [InlineData("mode4,mode0", true)]
     [InlineData("mode0,mode4", false)]
     public void Glb_Detects_A_Repeated_Mode_By_Its_Last_Value_Beside_A_Name_That_Is_Not_Valid_Text(string order, bool points)
