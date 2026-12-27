@@ -81,8 +81,8 @@ internal static class JsonValues
         // One element at a time, depth first: the walk holds no more than the nesting depth, which the parser bounds
         if (value.ValueKind == JsonValueKind.Array)
         {
-            foreach (var item in value.EnumerateArray())
-                if (item.ValueKind is JsonValueKind.Array or JsonValueKind.Object) RequireValidNames(item, source);
+            foreach (var item in value.EnumerateArray().Where(item => item.ValueKind is JsonValueKind.Array or JsonValueKind.Object))
+                RequireValidNames(item, source);
             return;
         }
 
