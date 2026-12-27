@@ -835,10 +835,15 @@ internal static class SyntheticFixtures
 
             if (pointFormat is 2 or 3 or 5)
             {
-                BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(20, 2), (ushort)((p.Color?.R ?? 255) * 257));
-                BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(22, 2), (ushort)((p.Color?.G ?? 255) * 257));
-                BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(24, 2), (ushort)((p.Color?.B ?? 255) * 257));
+                // Formats 3 and 5 hold the GPS time at bytes 20 to 27, before the colour
+                int at = pointFormat == 2 ? 20 : 28;
+                BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(at, 2), (ushort)((p.Color?.R ?? 255) * 257));
+                BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(at + 2, 2), (ushort)((p.Color?.G ?? 255) * 257));
+                BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(at + 4, 2), (ushort)((p.Color?.B ?? 255) * 257));
             }
+
+            if (pointFormat is 1 or 3 or 4 or 5)
+                BinaryPrimitives.WriteDoubleLittleEndian(record.AsSpan(20, 8), 123456.789);
             else if (pointFormat is 7 or 8 or 10)
             {
                 BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(30, 2), (ushort)((p.Color?.R ?? 255) * 257));
@@ -869,12 +874,12 @@ internal static class SyntheticFixtures
     /// <summary>Builds a single format-0 LAZ chunk whose points differ only in the raw classification byte.</summary>
     public static byte[] CreateSyntheticLazWithClasses(int versionMinor, string wkt, ReadOnlySpan<byte> classes)
     {
-        var encoder = new LazArithmeticEncoder();
+        var encoder = new LaszipArithmeticEncoder();
         var changed = new LaszipDataModel(64);
         var classifications = new LaszipDataModel?[256];
-        var x = new LazIntegerEncoder(encoder, 32);
-        var y = new LazIntegerEncoder(encoder, 32);
-        var z = new LazIntegerEncoder(encoder, 32);
+        var x = new LaszipIntegerEncoder(encoder, 32);
+        var y = new LaszipIntegerEncoder(encoder, 32);
+        var z = new LaszipIntegerEncoder(encoder, 32);
         byte previous = classes[0];
         foreach (byte current in classes[1..])
         {
@@ -889,7 +894,7 @@ internal static class SyntheticFixtures
 
         byte[] seed = new byte[20];
         seed[15] = classes[0];
-        byte[] chunk = [.. seed, .. encoder.Done()];
+        byte[] chunk = [.. seed, .. encoder.Finish()];
         byte[] table = LazLayeredWriter.CompressChunkTable([(classes.Length, chunk.Length)], variable: false);
 
         byte[] laszip = new byte[40];

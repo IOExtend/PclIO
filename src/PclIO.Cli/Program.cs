@@ -32,7 +32,7 @@ public static class Program
     private const int MaxPointSample = 1_000_000;
 
     private static readonly string[] PointsFormats = ["xyz", "pts", "json"];
-    private static readonly string[] ExportFormats = ["las", "xyz", "pts", "ply", "pcd", "e57", "json", "scene"];
+    private static readonly string[] ExportFormats = ["las", "laz", "xyz", "pts", "ply", "pcd", "e57", "json", "scene"];
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -58,7 +58,7 @@ public static class Program
           pclio info <file> [--json]
           pclio scans <file> [--json]
           pclio points <file> [--scan <id>] [--limit <n> | --sample <n> [--seed <n>]] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform] [--pts-signed-intensity]
-          pclio export <input> <output> [--format <las|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--las14] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--pcd-rgba] [--e57-byte-intensity] [--force]
+          pclio export <input> <output> [--format <las|laz|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--las14] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--pcd-rgba] [--e57-byte-intensity] [--force]
           pclio <input> [--json]               same as 'info'
           pclio <input> <output> [options]     same as 'export'
           pclio --help | -h
@@ -124,10 +124,10 @@ public static class Program
           --seed <n>        Signed integer seed for --sample (default: 0); opposite signs give the same sample
                             --sample cannot be combined with --limit
           --class <n>       Classification code 0-255 (unclassified points do not match)
-                            Filters: points and LAS/XYZ/PTS/PLY/PCD/E57 export
+                            Filters: points and LAS/LAZ/XYZ/PTS/PLY/PCD/E57 export
           --no-transform    Return coordinates as stored, without the scan transform
           --pts-signed-intensity  preserve source integers in -2048..2047 (PTS only)
-          --las14           export LAS 1.4 point format 7 instead of LAS 1.2
+          --las14           export LAS 1.4 point format 7 instead of LAS 1.2 (LAS and LAZ)
           --ply-ascii       export PLY as ASCII instead of binary little endian
           --pcd-ascii       export PCD as ASCII instead of binary little endian
           --pcd-double      export PCD XYZ and normals as float64 (default float32)
@@ -489,8 +489,8 @@ public static class Program
         bool signedPtsIntensity = SignedPtsIntensity(parsed, format);
         var options = BuildOptions(parsed, defaultLimit: null);
 
-        if (parsed.Flags.Contains("--las14") && format != "las")
-            throw Usage("--las14 is only supported with --format las");
+        if (parsed.Flags.Contains("--las14") && format is not ("las" or "laz"))
+            throw Usage("--las14 is only supported with --format las or laz");
 
         if (parsed.Flags.Contains("--ply-ascii") && format != "ply")
             throw Usage("--ply-ascii is only supported with --format ply");
@@ -523,6 +523,11 @@ public static class Program
 
         string input = ResolveInput(parsed.Positionals[0]);
         string output = FullPath(outputArg, "output");
+        if (format == "laz" && output.EndsWith(".copc.laz", StringComparison.OrdinalIgnoreCase))
+            throw Usage("this exporter writes LAZ, not COPC; use a .laz output name that does not end in .copc.laz");
+        // Readers pick the LAZ decoder from the file name, so an explicit --format laz needs a .laz name to reopen.
+        if (format == "laz" && !output.EndsWith(".laz", StringComparison.OrdinalIgnoreCase))
+            throw Usage($"LAZ output must have a .laz file name so it can be read back: {outputArg}");
 
         // Compare where the paths really lead, so links and junctions cannot hide that the output is the input.
         string inputId = ResolveIdentity(input);
@@ -566,6 +571,14 @@ public static class Program
                     : null;
                 count = WriteThroughTempFile(output, stderr, force,
                     fs => PclLasExporter.Export(doc, fs, options, lasOptions, out skipped));
+                break;
+            case "laz":
+                label = "LASzip compressed LAS";
+                var lazOptions = parsed.Flags.Contains("--las14")
+                    ? new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 }
+                    : null;
+                count = WriteThroughTempFile(output, stderr, force,
+                    fs => PclLazExporter.Export(doc, fs, options, lazOptions, out skipped));
                 break;
             case "ply":
                 label = "PLY";

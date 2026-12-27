@@ -70,7 +70,14 @@ public static class PclLasExporter
     /// <exception cref="NotSupportedException">The version and point format do not match, the point count or the
     /// coordinate extent does not fit the LAS limits, or LAS 1.4 cannot obtain a WKT coordinate system.</exception>
     /// <exception cref="InvalidOperationException">The source returned different points in the two passes.</exception>
-    public static long Export(PclDocument doc, Stream output, PclReadOptions? options, PclLasOptions? lasOptions, out long skippedPoints)
+    public static long Export(PclDocument doc, Stream output, PclReadOptions? options, PclLasOptions? lasOptions, out long skippedPoints) =>
+        Write(doc, output, options, lasOptions, compressed: false, out skippedPoints);
+
+    /// <summary>
+    /// Writes LAS, or with <paramref name="compressed"/> the same records as LAZ: point format bit 7 set, the LASzip
+    /// record after the other variable length records and the point data from <see cref="LaszipChunkWriter"/>.
+    /// </summary>
+    internal static long Write(PclDocument doc, Stream output, PclReadOptions? options, PclLasOptions? lasOptions, bool compressed, out long skippedPoints)
     {
         ArgumentNullException.ThrowIfNull(doc);
         ArgumentNullException.ThrowIfNull(output);
@@ -130,6 +137,11 @@ public static class PclLasExporter
             ? WktVlr(doc.CoordinateSystem)
             : lasOptions.WriteCoordinateSystem ? CoordinateSystemVlr(doc.CoordinateSystem) : [];
         uint vlrCount = vlrs.Length > 0 ? 1u : 0u;
+        if (compressed)
+        {
+            vlrs = [.. vlrs, .. LaszipVlr(format)];
+            vlrCount++;
+        }
         uint pointDataOffset = checked((uint)headerSize + (uint)vlrs.Length);
         bool legacyClassification = UsesLegacyClassification(doc);
 
@@ -142,7 +154,7 @@ public static class PclLasExporter
         BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(94, 2), (ushort)headerSize);
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(96, 4), pointDataOffset); // offset to point data
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(100, 4), vlrCount); // variable length records
-        header[104] = (byte)format; // point data format
+        header[104] = (byte)(compressed ? format | 0x80 : format); // point data format; bit 7 marks LASzip compression
         BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(105, 2), (ushort)recordSize);
 
         // LAS 1.4 keeps the legacy counts at zero when the point format is 6 or above, or when the count does not
@@ -175,8 +187,9 @@ public static class PclLasExporter
         output.Write(header, 0, header.Length);
         if (vlrs.Length > 0) output.Write(vlrs, 0, vlrs.Length);
 
-        // Pass 2: records, written in chunks to avoid one small write per point.
-        byte[] buf = new byte[recordSize * 2048];
+        // Pass 2: records, written in chunks to avoid one small write per point, or handed to the LAZ compressor.
+        var laz = compressed ? new LaszipChunkWriter(output, format, recordSize, pointDataOffset) : null;
+        byte[] buf = new byte[recordSize * (compressed ? 1 : 2048)];
         int used = 0;
         long written = 0;
         foreach (var pt in doc.ReadAllPoints(options))
@@ -238,6 +251,12 @@ public static class PclLasExporter
                 }
             }
 
+            if (laz != null)
+            {
+                laz.Add(rec);
+                continue;
+            }
+
             used += recordSize;
             if (used == buf.Length)
             {
@@ -251,7 +270,21 @@ public static class PclLasExporter
         if (written != count)
             throw new InvalidOperationException("The point source changed between the two export passes.");
 
+        laz?.Finish();
         return written;
+    }
+
+    // The LASzip configuration record that marks the point data as compressed and lists its items.
+    private static byte[] LaszipVlr(int format)
+    {
+        byte[] payload = LaszipChunkWriter.LaszipRecord(format);
+        byte[] vlr = new byte[54 + payload.Length];
+        Encoding.ASCII.GetBytes("laszip encoded").CopyTo(vlr, 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(vlr.AsSpan(18, 2), 22204);
+        BinaryPrimitives.WriteUInt16LittleEndian(vlr.AsSpan(20, 2), (ushort)payload.Length);
+        Encoding.ASCII.GetBytes("PclIO LAZ writer").CopyTo(vlr, 22);
+        payload.CopyTo(vlr, 54);
+        return vlr;
     }
 
     private static byte LegacyClassification(PclPoint point)
