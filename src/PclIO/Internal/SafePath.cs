@@ -116,8 +116,8 @@ internal static class SafePath
     private static string FullDirectory(string directory) =>
         Path.GetFullPath(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar);
 
-    private static bool IsVerbatim(string path) =>
-        path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal);
+    // Only a \\?\ path keeps its names as spelled; Windows still drops an ending space or dot under a \\.\ device path
+    private static bool IsVerbatim(string path) => path.StartsWith(@"\\?\", StringComparison.Ordinal);
 
     // Whether resolving a path changed one of its names that ends in a space or a dot, which is what Windows drops; a
     // short name never ends in either, so its expansion to the long name it stands for is not taken for a change

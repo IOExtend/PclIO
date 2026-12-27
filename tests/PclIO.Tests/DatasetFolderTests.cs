@@ -350,7 +350,9 @@ public sealed class DatasetFolderTests
         using var dir = new TempDirectory();
         dir.Write("set/a.pnts", SyntheticFixtures.CreateSyntheticPnts([new(9, 2, 3)]));
         string path = dir.WriteText("set/tileset.json", Tileset(uri));
-        foreach (PclDocument doc in new PclDocument[] { Tiles3dDocument.Open(path), PclFile.Open(path) })
+        // Under a \\.\ device path Windows drops the ending too, so the tileset opened that way refuses the tile as well
+        string device = @"\\.\" + Path.GetFullPath(path);
+        foreach (PclDocument doc in new PclDocument[] { Tiles3dDocument.Open(path), PclFile.Open(path), Tiles3dDocument.Open(device), PclFile.Open(device) })
         {
             using (doc)
             {
