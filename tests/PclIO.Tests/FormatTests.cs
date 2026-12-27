@@ -6994,9 +6994,13 @@ public sealed class FormatTests
             return;
         }
 
-        foreach (PclDocument doc in new PclDocument[] { Tiles3dDocument.Open(dir.Write("offset.glb", edited)), PclFile.Open(dir.Write("offset_generic.glb", edited)) })
+        var openers = new Func<string, PclDocument>[] { path => Tiles3dDocument.Open(path), path => PclFile.Open(path) };
+        foreach (var read in openers.Select((open, i) =>
         {
-            var read = doc.ReadAllPoints().ToList();
+            using PclDocument doc = open(dir.Write($"offset{i}.glb", edited));
+            return doc.ReadAllPoints().ToList();
+        }))
+        {
             Assert.Equal(new PclColor(255, 0, 0, 255), read[0].Color);
             Assert.Equal(new PclColor(0, 255, 0, 255), read[1].Color);
             Assert.Equal(4.0, read[1].X, 4);
