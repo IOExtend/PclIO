@@ -306,6 +306,39 @@ public sealed class DatasetFolderTests
         AssertReadsX(path, 1, p => Tiles3dDocument.Open(p));
     }
 
+    [Fact]
+    public void Tileset_ReadsOnWindowsAnExternalTilesetInAFolderWhoseNameEndsInASpace()
+    {
+        // The external tileset's own folder ends in a space: its tiles are read from that folder, not the one without it
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        dir.Write("set/sub/a.pnts", SyntheticFixtures.CreateSyntheticPnts([new(9, 2, 3)]));
+        dir.WriteText("set/sub/nested.json", Tileset("a.pnts"));
+        string path = Path.GetFullPath(dir.WriteText("set/tileset.json", Tileset("sub /nested.json")));
+        string folder = @"\\?\" + Path.Join(Path.GetDirectoryName(path), "sub ");
+        Directory.CreateDirectory(folder);
+        File.WriteAllBytes(Path.Join(folder, "a.pnts"), SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        File.WriteAllText(Path.Join(folder, "nested.json"), Tileset("a.pnts"));
+        AssertReadsX(path, 1, p => Tiles3dDocument.Open(p));
+    }
+
+    [Fact]
+    public void Potree1x_ReadsOnWindowsAManifestInAFolderWhoseNameEndsInASpace()
+    {
+        // The manifest's own folder ends in a space, and its octree folder is an ordinary name inside it
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        string root = Path.GetFullPath(dir.Root);
+        string folder = @"\\?\" + Path.Join(root, "set ");
+        var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x([new(1, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+        Directory.CreateDirectory(Path.Join(folder, "data", "r"));
+        File.WriteAllBytes(Path.Join(folder, "data", "r", "r.bin"), rBin);
+        File.WriteAllBytes(Path.Join(folder, "data", "r", "r.hrc"), rHrc);
+        File.WriteAllText(Path.Join(folder, "cloud.js"), cloudJs);
+        WritePotreeOctrees(dir, "data", ("data", 9)); // the folder without the space, beside it
+        AssertReadsX(Path.Join(root, "set ", "cloud.js"), 1, p => PotreeDocument.Open(p));
+    }
+
     [Theory]
     [InlineData("a.pnts ")]
     [InlineData("a.pnts.")]

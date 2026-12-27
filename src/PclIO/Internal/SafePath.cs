@@ -80,8 +80,8 @@ internal static class SafePath
         string from;
         try
         {
-            baseFull = Path.GetFullPath(rootDirectory);
-            from = Path.GetFullPath(baseDirectory);
+            baseFull = FullDirectory(rootDirectory);
+            from = FullDirectory(baseDirectory);
             // On Windows a directory is resolved, and returned, with a separator after it, so its own last name keeps a
             // space or dot that ends it, as it does when a file inside it is opened
             string joined = Path.Combine(from, relative);
@@ -110,6 +110,11 @@ internal static class SafePath
 
         return full;
     }
+
+    // A folder resolved with a separator after it, so its own last name keeps a space that ends it on Windows, as it does
+    // when a file inside it is opened
+    private static string FullDirectory(string directory) =>
+        Path.GetFullPath(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar);
 
     private static bool IsVerbatim(string path) =>
         path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal);
