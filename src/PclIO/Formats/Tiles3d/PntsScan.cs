@@ -221,14 +221,35 @@ public sealed class PntsScan : PclScan
         using (ftDoc)
         {
             // Inside the using, so a rejected table still returns the parser's buffer
-            JsonValues.RequireValidNames(ftDoc.RootElement, "PNTS feature table");
+            JsonValues.RequireValidNames(ftJsonBytes, "PNTS feature table");
             var ftRoot = ftDoc.RootElement;
             if (ftRoot.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Feature table root must be a JSON object.");
 
             if (!ftRoot.TryGetProperty("POINTS_LENGTH", out var plElem) || !JsonValues.TryInt64(plElem, out pointCount) || pointCount < 0)
                 throw FormatError.Corrupted("Feature table is missing valid 'POINTS_LENGTH'.");
-            perBatch = ftRoot.TryGetProperty("BATCH_ID", out _);
+            // With BATCH_ID the points are grouped into BATCH_LENGTH batches and the batch table holds a value per
+            // batch; the descriptor, the count and the IDs' place in the binary are checked, so a damaged one is corrupt
+            perBatch = ftRoot.TryGetProperty("BATCH_ID", out var batchIdElem);
+            if (perBatch)
+            {
+                var batchId = JsonValues.Object(batchIdElem, "PNTS BATCH_ID");
+                if (!batchId.TryGetProperty("byteOffset", out var batchOffsetElem))
+                    throw FormatError.Corrupted("PNTS BATCH_ID must have a byteOffset.");
+                int batchOffset = JsonValues.Int32(batchOffsetElem, "PNTS BATCH_ID byteOffset");
+                if (batchOffset < 0)
+                    throw FormatError.Corrupted("PNTS BATCH_ID byteOffset must be zero or more.");
+                string batchType = batchId.TryGetProperty("componentType", out var batchTypeElem)
+                    ? JsonValues.Text(batchTypeElem, "PNTS BATCH_ID componentType")
+                    : "UNSIGNED_SHORT";
+                if (batchType is not ("UNSIGNED_BYTE" or "UNSIGNED_SHORT" or "UNSIGNED_INT"))
+                    throw FormatError.Corrupted($"PNTS BATCH_ID componentType '{JsonValues.Preview(batchType)}' is not an unsigned integer type.");
+                if (batchOffset + pointCount * (long)GetComponentTypeSize(batchType) > ftBinLen)
+                    throw FormatError.Corrupted("PNTS BATCH_ID runs past the feature table binary.");
+                if (!ftRoot.TryGetProperty("BATCH_LENGTH", out var batchLengthElem) ||
+                    !JsonValues.TryInt64(batchLengthElem, out long batchLength) || batchLength < 1)
+                    throw FormatError.Corrupted("PNTS BATCH_ID needs a BATCH_LENGTH of one or more.");
+            }
 
             if (pointCount > MaxPointsLimit)
                 throw FormatError.Corrupted($"Point count ({pointCount}) exceeds maximum limit of {MaxPointsLimit}.");
@@ -372,12 +393,15 @@ public sealed class PntsScan : PclScan
             try
             {
                 using var btDoc = JsonDocument.Parse(btJsonBytes);
-                JsonValues.RequireValidNames(btDoc.RootElement, "PNTS batch table");
+                JsonValues.RequireValidNames(btJsonBytes, "PNTS batch table");
                 // A batch table is an object; one of another kind would drop its channels unnoticed
                 var btRoot = JsonValues.Object(btDoc.RootElement, "PNTS batch table");
+                // A batched tile's table holds a value per batch, not per point, so none of its properties is read as a
+                // point channel
+                if (!perBatch)
                 {
-                    intensityProp = FindBatchProperty(btRoot, pointCount, perBatch, (int)btBinLen, ["Intensity", "intensity", "Intensity_"]);
-                    classProp = FindBatchProperty(btRoot, pointCount, perBatch, (int)btBinLen, ["Classification", "classification"]);
+                    intensityProp = FindBatchProperty(btRoot, pointCount, (int)btBinLen, ["Intensity", "intensity", "Intensity_"]);
+                    classProp = FindBatchProperty(btRoot, pointCount, (int)btBinLen, ["Classification", "classification"]);
                 }
             }
             catch (JsonException ex)
@@ -415,7 +439,7 @@ public sealed class PntsScan : PclScan
             intensityProp, classProp);
     }
 
-    private static BatchProperty? FindBatchProperty(JsonElement root, long pointCount, bool perBatch, int btBinLen, string[] candidateNames)
+    private static BatchProperty? FindBatchProperty(JsonElement root, long pointCount, int btBinLen, string[] candidateNames)
     {
         foreach (string name in candidateNames)
         {
@@ -423,13 +447,9 @@ public sealed class PntsScan : PclScan
             {
                 if (propElem.ValueKind == JsonValueKind.Array)
                 {
-                    // One value per point; a channel of another length would be dropped unnoticed. With BATCH_ID the
-                    // table holds one value per batch, which is valid and not read as a channel
+                    // One value per point; a channel of another length would be dropped unnoticed
                     if (propElem.GetArrayLength() != pointCount)
-                    {
-                        if (perBatch) continue;
                         throw FormatError.Corrupted($"PNTS batch table '{name}' has {propElem.GetArrayLength()} values for {pointCount} points.");
-                    }
 
                     float[] values = new float[pointCount];
                     int i = 0;

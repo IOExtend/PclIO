@@ -169,7 +169,7 @@ public sealed class EptDocument : PclDocument
         {
             var root = doc.RootElement;
             // A property name that is not valid text would fail every lookup in its object
-            JsonValues.RequireValidNames(root, "EPT manifest");
+            JsonValues.RequireValidNames(jsonBytes, "EPT manifest");
             if (root.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("EPT manifest root must be a JSON object.");
 

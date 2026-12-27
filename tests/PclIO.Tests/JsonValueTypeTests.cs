@@ -826,6 +826,92 @@ public class JsonValueTypeTests
         }
     }
 
+    // A tile with these bytes added after its feature table binary, padded to eight bytes; their offset in that binary
+    private static (byte[] Tile, int Offset) AppendPntsFeatureBinary(byte[] pnts, byte[] bytes)
+    {
+        int ftJsonLength = BinaryPrimitives.ReadInt32LittleEndian(pnts.AsSpan(12));
+        int ftBinLength = BinaryPrimitives.ReadInt32LittleEndian(pnts.AsSpan(16));
+        int at = 28 + ftJsonLength + ftBinLength;
+        int padded = (bytes.Length + 7) / 8 * 8;
+        var result = new byte[pnts.Length + padded];
+        pnts.AsSpan(0, at).CopyTo(result);
+        bytes.CopyTo(result, at);
+        pnts.AsSpan(at).CopyTo(result.AsSpan(at + padded));
+        BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(8), result.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(16), ftBinLength + padded);
+        return (result, ftBinLength);
+    }
+
+    [Theory]
+    [InlineData("json", 2)]
+    [InlineData("binary", 2)]
+    [InlineData("vec2", 1)]
+    public void Pnts_With_Batch_Ids_Reads_No_Batch_Property_As_A_Point_Channel(string property, int batches)
+    {
+        // Reversed batch IDs stored on their own: a value per batch is not the value of the point at that place, so the
+        // table's properties, JSON or binary, of any type, are left unread and the points open
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts(
+            [new(1, 2, 3, Intensity: 0.5f), new(4, 5, 6, Intensity: 0.75f)], hasIntensity: true, intensityBinary: property != "json");
+        Assert.Equal([0.5f, 0.75f], PclFile.Open(dir.Write("plain.pnts", pnts)).ReadAllPoints().Select(point => point.Intensity!.Value));
+
+        var (tile, offset) = AppendPntsFeatureBinary(pnts, batches == 2 ? [1, 0] : [0, 0]);
+        tile = EditPntsFeatureTable(tile, json =>
+        {
+            json["BATCH_LENGTH"] = batches;
+            json["BATCH_ID"] = JsonNode.Parse($"{{\"byteOffset\":{offset},\"componentType\":\"UNSIGNED_BYTE\"}}");
+        });
+        if (property == "vec2") tile = EditPntsBatchTable(tile, json => json["Intensity"]!["type"] = "VEC2");
+        string path = dir.Write("batched.pnts", tile);
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+        {
+            var read = open().ReadAllPoints().ToList();
+            Assert.Equal([1.0, 4.0], read.Select(point => Math.Round(point.X, 4)));
+            Assert.All(read, point => Assert.Null(point.Intensity));
+        }
+    }
+
+    [Theory]
+    [InlineData("null", "1")]
+    [InlineData("[0]", "1")]
+    [InlineData("{\"componentType\":\"UNSIGNED_BYTE\"}", "1")]
+    [InlineData("{\"byteOffset\":0,\"componentType\":\"FLOAT\"}", "1")]
+    [InlineData("{\"byteOffset\":100000,\"componentType\":\"UNSIGNED_BYTE\"}", "1")]
+    [InlineData("{\"byteOffset\":0,\"componentType\":\"UNSIGNED_BYTE\"}", null)]
+    [InlineData("{\"byteOffset\":0,\"componentType\":\"UNSIGNED_BYTE\"}", "0")]
+    [InlineData("{\"byteOffset\":0,\"componentType\":\"UNSIGNED_BYTE\"}", "\"1\"")]
+    public void Pnts_Rejects_A_Batch_Id_Descriptor_Or_Batch_Length_That_Is_Not_Valid(string batchId, string? batchLength)
+    {
+        // A batch property of the wrong kind is corrupt in a tile without batches, and a damaged BATCH_ID does not make
+        // the tile one with batches
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts(
+            [new(1, 2, 3, Intensity: 0.5f), new(4, 5, 6, Intensity: 0.75f)], hasIntensity: true, intensityBinary: false);
+        byte[] edited = EditPntsBatchTable(pnts, json => json["Intensity"] = JsonNode.Parse("[\"object\"]"));
+        AssertCorruptThroughBothOpeners(dir.Write("plain.pnts", edited), p => Tiles3dDocument.Open(p));
+        edited = EditPntsFeatureTable(edited, json =>
+        {
+            json["BATCH_ID"] = JsonNode.Parse(batchId);
+            if (batchLength is not null) json["BATCH_LENGTH"] = JsonNode.Parse(batchLength);
+        });
+        AssertCorruptThroughBothOpeners(dir.Write("batched.pnts", edited), p => Tiles3dDocument.Open(p));
+    }
+
+    [Fact]
+    public void Ept_Reads_A_Manifest_With_A_Wide_Ignored_Object_Beside_The_Names_It_Checks()
+    {
+        // Many ordinary keys in a member the reader ignores are checked without being read one by one as text
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{ext}", data);
+        var wide = new JsonObject();
+        for (int i = 0; i < 20_000; i++) wide["key" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)] = i;
+        string path = dir.WriteText("ept.json", Edit(manifest, json => json["extra"] = wide));
+        Assert.Equal(1, Assert.Single(EptDocument.Open(path).ReadAllPoints()).X, 6);
+        Assert.Equal(1, Assert.Single(PclFile.Open(path).ReadAllPoints()).X, 6);
+    }
+
     // A tile whose bytes hold a 16-byte placeholder, replaced in place by a JSON name escape of the same length
     private static byte[] WithPlaceholder(byte[] bytes, string placeholder, string escape)
     {

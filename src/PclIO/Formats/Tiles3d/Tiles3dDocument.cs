@@ -208,7 +208,7 @@ public sealed class Tiles3dDocument : PclDocument
         using (doc)
         {
             var root = doc.RootElement;
-            JsonValues.RequireValidNames(root, "tileset.json");
+            JsonValues.RequireValidNames(jsonBytes, "tileset.json");
             if (root.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Tileset root must be a JSON object.");
 
@@ -360,7 +360,7 @@ public sealed class Tiles3dDocument : PclDocument
             {
                 byte[] nestedBytes = File.ReadAllBytes(targetPath);
                 using var nestedDoc = JsonDocument.Parse(nestedBytes);
-                JsonValues.RequireValidNames(nestedDoc.RootElement, "external tileset");
+                JsonValues.RequireValidNames(nestedBytes, "external tileset");
                 if (nestedDoc.RootElement.TryGetProperty("root", out var nestedRoot))
                 {
                     string nestedBaseDir = Path.GetDirectoryName(targetPath) ?? baseDir;

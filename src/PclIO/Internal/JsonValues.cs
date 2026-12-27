@@ -74,34 +74,27 @@ internal static class JsonValues
     public static string Text(JsonElement value, string source) =>
         value.ValueKind == JsonValueKind.String ? Decode(value, source) : throw Wrong(value, source, "a string");
 
-    /// <summary>Requires every property name in a JSON value, at any depth, to be valid text, since a lookup in an object
-    /// with an undecodable name throws <see cref="InvalidOperationException"/>.</summary>
-    public static void RequireValidNames(JsonElement value, string source)
+    /// <summary>Requires every property name in a parsed JSON document, given as its UTF-8 bytes, to be valid text, since a
+    /// lookup in an object with an undecodable name throws <see cref="InvalidOperationException"/>. The names are read
+    /// as tokens: a name with no escape is checked as UTF-8 where it stands and one with an escape is decoded, so the
+    /// walk allocates nothing for an ordinary name and holds nothing per value.</summary>
+    public static void RequireValidNames(ReadOnlySpan<byte> json, string source)
     {
-        // One element at a time, depth first: the walk holds no more than the nesting depth, which the parser bounds
-        if (value.ValueKind == JsonValueKind.Array)
+        if (json.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) json = json[3..];
+        var reader = new Utf8JsonReader(json);
+        try
         {
-            // The kind is checked inside the loop: a Where would allocate an iterator for every array on the way
-            foreach (var item in value.EnumerateArray())
+            while (reader.Read())
             {
-                if (item.ValueKind is JsonValueKind.Array or JsonValueKind.Object) RequireValidNames(item, source);
+                if (reader.TokenType != JsonTokenType.PropertyName) continue;
+                if (reader.ValueIsEscaped) _ = reader.GetString();
+                else if (!System.Text.Unicode.Utf8.IsValid(reader.ValueSpan))
+                    throw new InvalidOperationException();
             }
-            return;
         }
-
-        if (value.ValueKind != JsonValueKind.Object) return;
-        foreach (var property in value.EnumerateObject())
+        catch (InvalidOperationException)
         {
-            try
-            {
-                _ = property.Name;
-            }
-            catch (InvalidOperationException)
-            {
-                throw FormatError.Corrupted($"{source} has a property name that is not valid text.");
-            }
-
-            if (property.Value.ValueKind is JsonValueKind.Array or JsonValueKind.Object) RequireValidNames(property.Value, source);
+            throw FormatError.Corrupted($"{source} has a property name that is not valid text.");
         }
     }
 
