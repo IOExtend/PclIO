@@ -1263,7 +1263,10 @@ internal static class KindDetector
             stream.Position = 0;
             using var doc = JsonDocument.Parse(stream);
             var root = doc.RootElement;
-            return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("version", out _) &&
+            // A tileset that carries the same members, but whose prefix the 8 KiB probe could not parse, is still a tileset
+            return root.ValueKind == JsonValueKind.Object &&
+                !(root.TryGetProperty("asset", out _) && root.TryGetProperty("root", out _)) &&
+                root.TryGetProperty("version", out _) &&
                 root.TryGetProperty("points", out var points) && points.ValueKind == JsonValueKind.Number &&
                 root.TryGetProperty("attributes", out var attributes) && attributes.ValueKind == JsonValueKind.Array &&
                 !root.TryGetProperty("octreeDir", out _);
@@ -1444,8 +1447,17 @@ internal static class KindDetector
 
             if (reader.CurrentDepth == 1 && reader.TokenType == JsonTokenType.PropertyName)
             {
-                member = reader.ValueTextEquals("bounds") ? "bounds" : reader.ValueTextEquals("schema") ? "schema"
-                    : reader.ValueTextEquals("dataType") ? "dataType" : null;
+                try
+                {
+                    member = reader.ValueTextEquals("bounds") ? "bounds" : reader.ValueTextEquals("schema") ? "schema"
+                        : reader.ValueTextEquals("dataType") ? "dataType" : null;
+                }
+                catch (InvalidOperationException)
+                {
+                    // A name that is not valid text is none of these; the members around it are still read
+                    member = null;
+                }
+
                 continue;
             }
 

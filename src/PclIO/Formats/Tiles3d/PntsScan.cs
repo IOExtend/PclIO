@@ -368,8 +368,8 @@ public sealed class PntsScan : PclScan
             try
             {
                 using var btDoc = JsonDocument.Parse(btJsonBytes);
-                var btRoot = btDoc.RootElement;
-                if (btRoot.ValueKind == JsonValueKind.Object)
+                // A batch table is an object; one of another kind would drop its channels unnoticed
+                var btRoot = JsonValues.Object(btDoc.RootElement, "PNTS batch table");
                 {
                     intensityProp = FindBatchProperty(btRoot, pointCount, (int)btBinLen, ["Intensity", "intensity", "Intensity_"]);
                     classProp = FindBatchProperty(btRoot, pointCount, (int)btBinLen, ["Classification", "classification"]);

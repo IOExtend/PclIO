@@ -400,12 +400,16 @@ public sealed class Tiles3dDocument : PclDocument
 
     private static PclBounds ParseBoundingVolume(JsonElement tileElem)
     {
-        if (!tileElem.TryGetProperty("boundingVolume", out var bvElem) || bvElem.ValueKind != JsonValueKind.Object)
+        // A tile may have no bounding volume, or one of a form not read here (a region); a present volume is an object,
+        // and a box or sphere has its shape, so a damaged one is reported rather than read as no bounds
+        if (!JsonValues.TryObject(tileElem, "boundingVolume", "tileset.json boundingVolume", out var bvElem))
             return PclBounds.Empty;
 
         // Box: 12 numbers: center (3), half-axes (9)
-        if (bvElem.TryGetProperty("box", out var boxElem) && boxElem.ValueKind == JsonValueKind.Array && boxElem.GetArrayLength() == 12)
+        if (bvElem.TryGetProperty("box", out var boxElem))
         {
+            if (boxElem.ValueKind != JsonValueKind.Array || boxElem.GetArrayLength() != 12)
+                throw FormatError.Corrupted("tileset.json boundingVolume box must be an array of 12 numbers.");
             double[] b = new double[12];
             int i = 0;
             foreach (var item in boxElem.EnumerateArray()) b[i++] = JsonValues.Number(item, "tileset.json");
@@ -418,8 +422,10 @@ public sealed class Tiles3dDocument : PclDocument
         }
 
         // Sphere: 4 numbers: center (3), radius (1)
-        if (bvElem.TryGetProperty("sphere", out var sphereElem) && sphereElem.ValueKind == JsonValueKind.Array && sphereElem.GetArrayLength() == 4)
+        if (bvElem.TryGetProperty("sphere", out var sphereElem))
         {
+            if (sphereElem.ValueKind != JsonValueKind.Array || sphereElem.GetArrayLength() != 4)
+                throw FormatError.Corrupted("tileset.json boundingVolume sphere must be an array of 4 numbers.");
             double[] s = new double[4];
             int i = 0;
             foreach (var item in sphereElem.EnumerateArray()) s[i++] = JsonValues.Number(item, "tileset.json");

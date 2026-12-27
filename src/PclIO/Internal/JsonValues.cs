@@ -74,6 +74,37 @@ internal static class JsonValues
     public static string Text(JsonElement value, string source) =>
         value.ValueKind == JsonValueKind.String ? Decode(value, source) : throw Wrong(value, source, "a string");
 
+    /// <summary>Requires every property name in a JSON value, at any depth, to be valid text, since a lookup in an object
+    /// with an undecodable name throws <see cref="InvalidOperationException"/>.</summary>
+    public static void RequireValidNames(JsonElement value, string source)
+    {
+        var pending = new Stack<JsonElement>();
+        pending.Push(value);
+        while (pending.TryPop(out var element))
+        {
+            if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in element.EnumerateArray()) pending.Push(item);
+                continue;
+            }
+
+            if (element.ValueKind != JsonValueKind.Object) continue;
+            foreach (var property in element.EnumerateObject())
+            {
+                try
+                {
+                    _ = property.Name;
+                }
+                catch (InvalidOperationException)
+                {
+                    throw FormatError.Corrupted($"{source} has a property name that is not valid text.");
+                }
+
+                pending.Push(property.Value);
+            }
+        }
+    }
+
     /// <summary>A rejected text value as it may stand in a message: its first characters only, so a message does not grow
     /// with the value.</summary>
     public static string Preview(string value) => value.Length <= 32 ? value : value[..32] + "…";
