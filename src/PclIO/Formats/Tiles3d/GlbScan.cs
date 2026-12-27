@@ -207,24 +207,21 @@ public sealed class GlbScan : PclScan
         }
     }
 
-    // Decodes every property name of a JSON value, at any depth; one that is not valid text throws InvalidOperationException
+    // Decodes every property name of a JSON value, at any depth; one that is not valid text throws InvalidOperationException.
+    // Children are visited one at a time, so the walk holds no more than the nesting depth, which the parser bounds
     private static void RequireValidNames(JsonElement value)
     {
-        var pending = new Stack<JsonElement>();
-        pending.Push(value);
-        while (pending.TryPop(out var element))
+        if (value.ValueKind == JsonValueKind.Array)
         {
-            if (element.ValueKind == JsonValueKind.Array)
+            foreach (var item in value.EnumerateArray().Where(item => item.ValueKind is JsonValueKind.Array or JsonValueKind.Object))
+                RequireValidNames(item);
+        }
+        else if (value.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in value.EnumerateObject())
             {
-                foreach (var item in element.EnumerateArray()) pending.Push(item);
-            }
-            else if (element.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var property in element.EnumerateObject())
-                {
-                    _ = property.Name;
-                    pending.Push(property.Value);
-                }
+                _ = property.Name;
+                RequireValidNames(property.Value);
             }
         }
     }
@@ -234,6 +231,20 @@ public sealed class GlbScan : PclScan
     private static HashSet<int> SharedVertexViews(JsonElement meshes, JsonElement[] accessors)
     {
         var readers = new Dictionary<int, HashSet<int>>();
+        // Indices are read with the same integer rule as the accessors themselves, so "1e0" names accessor 1 here too
+        void Count(JsonElement attributes)
+        {
+            foreach (var attribute in attributes.EnumerateObject())
+            {
+                if (attribute.Value.ValueKind != JsonValueKind.Number || !TryGetIntegral(attribute.Value, out int index) ||
+                    index < 0 || index >= accessors.Length || accessors[index].ValueKind != JsonValueKind.Object ||
+                    !accessors[index].TryGetProperty("bufferView", out var view) || view.ValueKind != JsonValueKind.Number ||
+                    !TryGetIntegral(view, out int viewIndex)) continue;
+                if (!readers.TryGetValue(viewIndex, out var set)) readers[viewIndex] = set = [];
+                set.Add(index);
+            }
+        }
+
         foreach (var mesh in meshes.EnumerateArray())
         {
             if (mesh.ValueKind != JsonValueKind.Object || !mesh.TryGetProperty("primitives", out var primitives) ||
@@ -242,14 +253,12 @@ public sealed class GlbScan : PclScan
             {
                 if (primitive.ValueKind != JsonValueKind.Object || !primitive.TryGetProperty("attributes", out var attributes) ||
                     attributes.ValueKind != JsonValueKind.Object) continue;
-                foreach (var attribute in attributes.EnumerateObject())
+                Count(attributes);
+                // A morph target's attributes are vertex accessors too
+                if (primitive.TryGetProperty("targets", out var targets) && targets.ValueKind == JsonValueKind.Array)
                 {
-                    if (attribute.Value.ValueKind != JsonValueKind.Number || !attribute.Value.TryGetInt32(out int index) ||
-                        index < 0 || index >= accessors.Length || accessors[index].ValueKind != JsonValueKind.Object ||
-                        !accessors[index].TryGetProperty("bufferView", out var view) || view.ValueKind != JsonValueKind.Number ||
-                        !view.TryGetInt32(out int viewIndex)) continue;
-                    if (!readers.TryGetValue(viewIndex, out var set)) readers[viewIndex] = set = [];
-                    set.Add(index);
+                    foreach (var target in targets.EnumerateArray().Where(target => target.ValueKind == JsonValueKind.Object))
+                        Count(target);
                 }
             }
         }
@@ -292,11 +301,10 @@ public sealed class GlbScan : PclScan
                     throw FormatError.Corrupted("glTF 'nodes' must be an array.");
                 foreach (var node in nodesElem.EnumerateArray())
                 {
-                    if (TryIndex(RequireObject(node, "glTF node"), "mesh", meshesElem.GetArrayLength(), "node mesh", out int mIdx))
-                    {
-                        var t = ParseNodeTransform(node);
+                    // Every node's transform is checked, also a node with no mesh of its own, such as a parent
+                    var t = ParseNodeTransform(RequireObject(node, "glTF node"));
+                    if (TryIndex(node, "mesh", meshesElem.GetArrayLength(), "node mesh", out int mIdx))
                         meshTransforms[mIdx] = t;
-                    }
                 }
             }
 

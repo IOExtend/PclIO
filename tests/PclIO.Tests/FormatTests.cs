@@ -6814,9 +6814,10 @@ public sealed class FormatTests
     {
         using var dir = new TempDirectory();
         byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints([new(1, 2, 3)]);
-        // The file ends at its declared JSON chunk header, so only the length check stops the read before the chunk
+        // The file is the 12-byte header alone and declares as much, so only the minimum length stops the read; bytes past
+        // the declared length are left to their own tests
         BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(8), 12);
-        Assert.IsType<InvalidDataException>(Record.Exception(() => Tiles3dDocument.Open(dir.Write("short.glb", glb[..24]))));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => Tiles3dDocument.Open(dir.Write("short.glb", glb[..12]))));
     }
 
     [Theory]
@@ -7120,10 +7121,17 @@ public sealed class FormatTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Glb_Reads_Interleaved_Positions_And_Normals_Only_With_A_Stated_Stride(bool stride)
+    [InlineData(true, "plain")]
+    [InlineData(false, "plain")]
+    [InlineData(true, "exponentAttribute")]
+    [InlineData(false, "exponentAttribute")]
+    [InlineData(true, "decimalView")]
+    [InlineData(false, "decimalView")]
+    [InlineData(true, "morphTarget")]
+    [InlineData(false, "morphTarget")]
+    public void Glb_Reads_Interleaved_Positions_And_Normals_Only_With_A_Stated_Stride(bool stride, string spelling)
     {
+        // The second accessor is named as NORMAL, or as a morph target's POSITION delta, in any integer spelling
         // POSITION and NORMAL interleaved in one 48-byte view: the stride between elements is 24, not the element size
         float[] values = [1, 2, 3, 0, 1, 0, 4, 5, 6, 0, 0, 1];
         var bin = new byte[48];
@@ -7140,13 +7148,17 @@ public sealed class FormatTests
             var accessors = json["accessors"]!.AsArray();
             accessors.Add(new System.Text.Json.Nodes.JsonObject
             {
-                ["bufferView"] = view,
+                ["bufferView"] = spelling == "decimalView" ? System.Text.Json.Nodes.JsonNode.Parse($"{view}.0") : view,
                 ["byteOffset"] = 12,
                 ["componentType"] = 5126,
                 ["count"] = 2,
                 ["type"] = "VEC3",
             });
-            attributes["NORMAL"] = accessors.Count - 1;
+            int second = accessors.Count - 1;
+            if (spelling == "morphTarget")
+                json["meshes"]![0]!["primitives"]![0]!["targets"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["POSITION"] = second });
+            else
+                attributes["NORMAL"] = spelling == "exponentAttribute" ? System.Text.Json.Nodes.JsonNode.Parse($"{second}e0") : second;
             json["buffers"]![0]!["byteLength"] = 48;
         });
 
@@ -7157,9 +7169,29 @@ public sealed class FormatTests
             return;
         }
 
-        var read = Tiles3dDocument.Open(dir.Write("interleaved.glb", glb)).ReadAllPoints().ToList();
-        Assert.Equal((4.0, 5.0, 6.0), (read[1].X, read[1].Y, read[1].Z));
-        Assert.Equal(new PclVector3(0, 0, 1), read[1].Normal);
+        foreach (var read in new[]
+        {
+            Tiles3dDocument.Open(dir.Write("interleaved.glb", glb)).ReadAllPoints().ToList(),
+            PclFile.Open(dir.Write("interleaved_generic.glb", glb)).ReadAllPoints().ToList(),
+        })
+        {
+            Assert.Equal((4.0, 5.0, 6.0), (read[1].X, read[1].Y, read[1].Z));
+            if (spelling != "morphTarget") Assert.Equal(new PclVector3(0, 0, 1), read[1].Normal);
+        }
+    }
+
+    [Fact]
+    public void Glb_Rejects_A_Malformed_Transform_On_A_Node_Without_A_Mesh()
+    {
+        // A parent node with no mesh of its own and a translation that is not three numbers, above the point node
+        using var dir = new TempDirectory();
+        byte[] valid = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+            json["nodes"] = System.Text.Json.Nodes.JsonNode.Parse("[{\"children\":[1],\"translation\":[3,4,9]},{\"mesh\":0}]"));
+        Assert.Equal(2, Tiles3dDocument.Open(dir.Write("valid.glb", valid)).ReadAllPoints().Count());
+
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+            json["nodes"] = System.Text.Json.Nodes.JsonNode.Parse("[{\"children\":[1],\"translation\":[3,\"x\",9]},{\"mesh\":0}]"));
+        AssertGlbFails<InvalidDataException>(dir, glb);
     }
 
     [Theory]
@@ -7782,10 +7814,25 @@ public sealed class FormatTests
         byte[] dense = SyntheticFixtures.CreateSyntheticGlbPoints([new(1, 2, 3), new(40, 50, 60)]);
         Assert.Equal([1.0, 40.0], Tiles3dDocument.Open(dir.Write("dense.glb", dense)).ReadAllPoints().Select(p => Math.Round(p.X, 4)));
 
-        // The same replacement as a sparse substitution of vertex 1 is refused, not dropped
-        byte[] sparse = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
-            json["accessors"]![0]!["sparse"] = System.Text.Json.Nodes.JsonNode.Parse(
-                "{\"count\":1,\"indices\":{\"bufferView\":0,\"componentType\":5125},\"values\":{\"bufferView\":0}}"));
+        // The same replacement as a sparse substitution of vertex 1, with the index and the vector in views of their own,
+        // is refused, not dropped
+        var bin = new byte[40];
+        float[] dense1 = [1, 2, 3, 4, 5, 6];
+        for (int i = 0; i < dense1.Length; i++) BinaryPrimitives.WriteSingleLittleEndian(bin.AsSpan(4 * i), dense1[i]);
+        BinaryPrimitives.WriteUInt32LittleEndian(bin.AsSpan(24), 1);
+        float[] replacement = [40, 50, 60];
+        for (int i = 0; i < replacement.Length; i++) BinaryPrimitives.WriteSingleLittleEndian(bin.AsSpan(28 + 4 * i), replacement[i]);
+        byte[] sparse = GlbWithBin(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), bin, json =>
+        {
+            var views = json["bufferViews"]!.AsArray();
+            views.Add(new System.Text.Json.Nodes.JsonObject { ["buffer"] = 0, ["byteOffset"] = 24, ["byteLength"] = 4 });
+            views.Add(new System.Text.Json.Nodes.JsonObject { ["buffer"] = 0, ["byteOffset"] = 28, ["byteLength"] = 12 });
+            var position = json["accessors"]![0]!;
+            position["sparse"] = System.Text.Json.Nodes.JsonNode.Parse(
+                $"{{\"count\":1,\"indices\":{{\"bufferView\":{views.Count - 2},\"componentType\":5125}},\"values\":{{\"bufferView\":{views.Count - 1}}}}}");
+            position["max"] = System.Text.Json.Nodes.JsonNode.Parse("[40,50,60]");
+            json["buffers"]![0]!["byteLength"] = 40;
+        });
         AssertGlbFails<NotSupportedException>(dir, sparse);
     }
 
