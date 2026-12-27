@@ -133,9 +133,8 @@ internal static class SafePath
         string root = Path.GetPathRoot(fullDirectory) ?? "";
         int rootNames = Path.TrimEndingDirectorySeparator(root).Split(separator).Length;
         var spelled = new List<string>(Path.TrimEndingDirectorySeparator(fullDirectory).Split(separator));
-        foreach (string part in relative.Split(separator))
+        foreach (string part in relative.Split(separator).Where(part => part is not ("" or ".")))
         {
-            if (part is "" or ".") continue;
             if (part == "..")
             {
                 if (spelled.Count > rootNames) spelled.RemoveAt(spelled.Count - 1);
