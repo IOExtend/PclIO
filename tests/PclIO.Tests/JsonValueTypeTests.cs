@@ -950,14 +950,15 @@ public class JsonValueTypeTests
     [Theory]
     [InlineData("[[0.25,0.5],[0.75,1]]", true)]
     [InlineData("[[0.25,0.5,0,0],null]", true)]
+    [InlineData("[[1,2,3,4,5],[6,7,8,9,10]]", true)]
+    [InlineData("[[0.25,0.5],[0.75]]", true)]
+    [InlineData("[[0.25],[\"x\"]]", true)]
     [InlineData("[[0.25,0.5],0.75]", false)]
     [InlineData("[0.25,[0.75,1]]", false)]
-    [InlineData("[[0.25,0.5],[0.75]]", false)]
-    [InlineData("[[0.25],[0.75]]", false)]
-    [InlineData("[[0.25,\"x\"],[0.75,1]]", false)]
     public void Pnts_With_Batch_Ids_Leaves_Out_A_Vector_Stored_Inline_With_A_Warning(string intensity, bool reads)
     {
-        // A JSON batch property whose entries are vectors of one length is left out like a binary vector; a mix is corrupt
+        // A JSON batch property whose entries are all arrays is left out like a binary vector; arrays mixed with scalars
+        // are corrupt
         using var dir = new TempDirectory();
         string path = dir.Write("batched.pnts", ThreeBatchedPoints(json =>
         {
@@ -976,9 +977,27 @@ public class JsonValueTypeTests
             var read = doc.ReadAllPoints().ToList();
             Assert.All(read, point => Assert.Null(point.Intensity));
             Assert.Equal([(byte)5, (byte)2, (byte)5], read.Select(point => point.Classification!.Value));
-            Assert.Contains("VEC", Assert.Single(doc.Warnings), StringComparison.Ordinal);
+            Assert.Contains("arrays", Assert.Single(doc.Warnings), StringComparison.Ordinal);
             Assert.Equal(4.0, Math.Round(Assert.Single(doc.ReadAllPoints(new PclReadOptions { Classification = 2 })).X, 4));
         }
+    }
+
+    [Theory]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Pnts_Rejects_A_Binary_Class_That_Is_Infinite(double value)
+    {
+        using var dir = new TempDirectory();
+        byte[] binary = new byte[16];
+        BinaryPrimitives.WriteDoubleLittleEndian(binary, value);
+        BinaryPrimitives.WriteDoubleLittleEndian(binary.AsSpan(8), 5);
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3, Intensity: 0.5f), new(4, 5, 6, Intensity: 0.5f)], hasIntensity: true);
+        pnts = EditPntsBatchTable(ReplacePntsBatchBinary(pnts, binary), json =>
+        {
+            json.AsObject().Remove("Intensity");
+            json["Classification"] = JsonNode.Parse("{\"byteOffset\":0,\"componentType\":\"DOUBLE\"}");
+        });
+        AssertCorruptThroughBothOpeners(dir.Write("class.pnts", pnts), p => Tiles3dDocument.Open(p));
     }
 
     [Theory]

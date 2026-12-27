@@ -454,11 +454,11 @@ public sealed class PntsScan : PclScan
 
                     // A null is a batch or point without a value; a finite double can still overflow the float an
                     // intensity is stored as
-                    // Entries that are all arrays of the same length, 2 to 4 numbers each, are a vector stored inline: not read,
-                    // and left out with a warning like a binary one
-                    if (InlineVectorLength(propElem, name) is { } components)
+                    // Entries that are all arrays, of any length, are a value stored inline that is not a scalar: not read,
+                    // and left out with a warning like a binary vector
+                    if (HoldsArrays(propElem, name))
                     {
-                        warnings.Add($"PNTS batch table '{name}' of type VEC{components} was left out; only a SCALAR is read as a point channel.");
+                        warnings.Add($"PNTS batch table '{name}' holds arrays and was left out; only a SCALAR is read as a point channel.");
                         return null;
                     }
 
@@ -528,28 +528,21 @@ public sealed class PntsScan : PclScan
         return null;
     }
 
-    // The component count of a JSON batch property whose entries are all arrays of 2 to 4 numbers of one length (nulls
-    // aside), or null when its first entry is not an array; a mix, or arrays of another shape, is corrupt
-    private static int? InlineVectorLength(JsonElement property, string name)
+    // Whether a JSON batch property's entries are all arrays (nulls aside); false when its first entry is not an array,
+    // and corrupt when arrays and other values are mixed
+    private static bool HoldsArrays(JsonElement property, string name)
     {
-        int? components = null;
+        bool? arrays = null;
         foreach (var item in property.EnumerateArray())
         {
             if (item.ValueKind == JsonValueKind.Null) continue;
-            if (components is null)
-            {
-                if (item.ValueKind != JsonValueKind.Array) return null;
-                components = item.GetArrayLength();
-                if (components is < 2 or > 4)
-                    throw FormatError.Corrupted($"PNTS batch table '{name}' holds an array of {components} values, which is not a vector.");
-            }
-
-            if (item.ValueKind != JsonValueKind.Array || item.GetArrayLength() != components)
-                throw FormatError.Corrupted($"PNTS batch table '{name}' mixes vectors of {components} values with other entries.");
-            foreach (var value in item.EnumerateArray()) JsonValues.Number(value, "PNTS table");
+            arrays ??= item.ValueKind == JsonValueKind.Array;
+            if (!arrays.Value) return false;
+            if (item.ValueKind != JsonValueKind.Array)
+                throw FormatError.Corrupted($"PNTS batch table '{name}' mixes arrays with other entries.");
         }
 
-        return components;
+        return arrays == true;
     }
 
     /// <summary>
@@ -791,7 +784,11 @@ public sealed class PntsScan : PclScan
         // Classification: rounded and clamped to 0 to 255 before it is made an integer; NaN leaves the class unknown
         byte? classification = null;
         if (BatchValue(_classProp, btBin, valueIndex) is { } classValue && !double.IsNaN(classValue))
+        {
+            if (double.IsInfinity(classValue))
+                throw FormatError.Corrupted($"PNTS batch table '{_classProp!.Name}' holds a class that is not a finite number.");
             classification = (byte)Math.Clamp(Math.Round(classValue), 0, 255);
+        }
 
         point = new PclPoint(pos, color, intensity, normal, classification);
         return true;
