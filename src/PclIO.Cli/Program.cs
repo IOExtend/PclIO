@@ -523,6 +523,8 @@ public static class Program
 
         string input = ResolveInput(parsed.Positionals[0]);
         string output = FullPath(outputArg, "output");
+        if (format == "laz" && output.EndsWith(".copc.laz", StringComparison.OrdinalIgnoreCase))
+            throw Usage("this exporter writes LAZ, not COPC; use a .laz output name that does not end in .copc.laz");
 
         // Compare where the paths really lead, so links and junctions cannot hide that the output is the input.
         string inputId = ResolveIdentity(input);

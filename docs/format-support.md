@@ -48,7 +48,7 @@ links and junctions inside the folder are not resolved and count as part of it.
 
 The CLI writes LAS 1.2 point format 2 by default. Use `--las14` to write LAS 1.4 point format 7 (including RGB).
 `--format laz`, or an output ending in `.laz`, writes the same records LASzip compressed with `PclLazExporter`; everything
-in this section holds for LAZ too.
+in this section holds for LAZ too. The CLI rejects `.copc.laz` output names because it writes ordinary LAZ, not COPC.
 LAS 1.2 has a five-bit classification field; export rejects retained points with codes above 31 instead of
 turning them into different classes. LAS 1.4 retains the full 0–255 code. It writes the source's OGC WKT1 coordinate
 system (`LASF_Projection`, record 2112) and sets the WKT bit in Global Encoding. Export checks the WKT1 structure

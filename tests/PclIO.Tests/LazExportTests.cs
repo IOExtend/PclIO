@@ -162,6 +162,29 @@ public sealed class LazExportTests
         Assert.Equal(source2.ReadAllPoints().Select(p => p.Position), written.ReadAllPoints().Select(p => p.Position));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Cli_Laz_Export_Rejects_The_Reserved_Copc_Suffix(bool explicitFormat, bool existingOutput)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("input.las", SyntheticFixtures.CreateSyntheticLas());
+        string output = dir.PathOf(explicitFormat ? "output.CoPc.LaZ" : "output.copc.laz");
+        byte[] original = [1, 2, 3];
+        if (existingOutput) File.WriteAllBytes(output, original);
+
+        var args = new List<string> { "export", input, output };
+        if (explicitFormat) args.AddRange(["--format", "laz"]);
+        if (existingOutput) args.Add("--force");
+        using var stderr = new StringWriter();
+        Assert.Equal(CommandLine.Program.ExitUsage, CommandLine.Program.Run([.. args], TextWriter.Null, stderr));
+        Assert.Contains("LAZ, not COPC", stderr.ToString());
+        if (existingOutput) Assert.Equal(original, File.ReadAllBytes(output));
+        else Assert.False(File.Exists(output));
+    }
+
     [Fact]
     public void Laz_Without_Points_Reads_Back_Empty()
     {
