@@ -771,9 +771,8 @@ public sealed class GlbScan : PclScan
             primitives.ValueKind != JsonValueKind.Array) return 0;
         int? first = null;
         bool disagree = false, points = false;
-        foreach (var primitive in primitives.EnumerateArray())
+        foreach (var primitive in primitives.EnumerateArray().Where(primitive => primitive.ValueKind == JsonValueKind.Object))
         {
-            if (primitive.ValueKind != JsonValueKind.Object) continue;
             int count = primitive.TryGetProperty("targets", out var targets) && targets.ValueKind == JsonValueKind.Array ? targets.GetArrayLength() : 0;
             first ??= count;
             disagree |= count != first;
