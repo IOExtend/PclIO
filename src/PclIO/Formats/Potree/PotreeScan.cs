@@ -358,19 +358,24 @@ internal sealed class PotreeLayout
 
             if (item.ValueKind == JsonValueKind.String)
             {
-                name = item.GetString() ?? "";
+                name = JsonValues.Text(item, "Potree attribute name");
                 size = GetAttributeDefaultSize1x(name);
             }
             else if (item.ValueKind == JsonValueKind.Object)
             {
                 if (item.TryGetProperty("name", out var nElem))
-                    name = nElem.GetString() ?? "";
+                    name = JsonValues.Text(nElem, "Potree attribute name");
                 if (item.TryGetProperty("size", out var sElem))
-                    size = sElem.GetInt32();
+                    size = JsonValues.Int32(sElem, "Potree metadata");
                 else
                     size = GetAttributeDefaultSize1x(name);
                 if (item.TryGetProperty("type", out var tElem))
-                    type = tElem.GetString() ?? "";
+                    type = JsonValues.Text(tElem, "Potree attribute type");
+            }
+            else
+            {
+                // Every entry is a field of the record, so one of another kind would shorten the stride unnoticed
+                throw FormatError.Corrupted("Potree pointAttributes entries must be names or objects.");
             }
 
             string upper = name.ToUpperInvariant();
@@ -453,12 +458,13 @@ internal sealed class PotreeLayout
 
         foreach (var item in attrsElem.EnumerateArray())
         {
-            if (item.ValueKind != JsonValueKind.Object) continue;
+            // Every entry is a field of the record, so one of another kind would shorten the stride unnoticed
+            JsonValues.Object(item, "Potree attributes entry");
 
-            string name = item.TryGetProperty("name", out var nElem) ? (nElem.GetString() ?? "") : "";
-            int size = item.TryGetProperty("size", out var sElem) ? sElem.GetInt32() : 0;
-            string type = item.TryGetProperty("type", out var tElem) ? (tElem.GetString() ?? "") : "";
-            int numElements = item.TryGetProperty("numElements", out var neElem) ? neElem.GetInt32() : 1;
+            string name = item.TryGetProperty("name", out var nElem) ? JsonValues.Text(nElem, "Potree attribute name") : "";
+            int size = item.TryGetProperty("size", out var sElem) ? JsonValues.Int32(sElem, "Potree metadata") : 0;
+            string type = item.TryGetProperty("type", out var tElem) ? JsonValues.Text(tElem, "Potree attribute type") : "";
+            int numElements = item.TryGetProperty("numElements", out var neElem) ? JsonValues.Int32(neElem, "Potree metadata") : 1;
 
             string upper = name.ToUpperInvariant();
             if (upper is "POSITION" or "POSITION_CARTESIAN")

@@ -17,10 +17,12 @@ public sealed class InputHardeningTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
 
-    /// <summary>Runs the action on a pool thread and fails the test when it does not finish in time.</summary>
+    /// <summary>Runs the action on a thread of its own and fails the test when it does not finish in time. A pool thread
+    /// could wait behind the work of tests running in parallel on a busy runner, so the limit would time that wait as
+    /// well as the reader.</summary>
     private static T Bounded<T>(Func<T> action)
     {
-        var task = Task.Run(action);
+        var task = Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         if (!((IAsyncResult)task).AsyncWaitHandle.WaitOne(Limit))
             throw new TimeoutException($"The reader did not finish within {Limit.TotalSeconds} seconds.");
         return task.GetAwaiter().GetResult();

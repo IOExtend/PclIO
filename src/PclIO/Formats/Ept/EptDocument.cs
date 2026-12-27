@@ -168,21 +168,23 @@ public sealed class EptDocument : PclDocument
         using (doc)
         {
             var root = doc.RootElement;
+            // A property name that is not valid text would fail every lookup in its object
+            JsonValues.RequireValidNames(jsonBytes, "EPT manifest");
             if (root.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("EPT manifest root must be a JSON object.");
 
-            string version = root.TryGetProperty("version", out var vElem) ? (vElem.GetString() ?? "1.0.0") : "1.0.0";
+            string version = root.TryGetProperty("version", out var vElem) ? JsonValues.Text(vElem, "EPT manifest version") : "1.0.0";
 
             if (!root.TryGetProperty("dataType", out var dtElem) || dtElem.ValueKind != JsonValueKind.String)
                 throw FormatError.Corrupted("EPT manifest is missing 'dataType' property.");
-            string dataType = dtElem.GetString() ?? "laszip";
+            string dataType = JsonValues.String(dtElem, "EPT manifest") ?? "laszip";
 
             if (dataType is not ("laszip" or "binary" or "zstandard"))
-                throw FormatError.Unsupported($"EPT data type '{dataType}' is not supported; only 'laszip', 'binary', and 'zstandard' are read.");
+                throw FormatError.Unsupported($"EPT data type '{JsonValues.Preview(dataType)}' is not supported; only 'laszip', 'binary', and 'zstandard' are read.");
 
-            string hierarchyType = root.TryGetProperty("hierarchyType", out var htElem) ? (htElem.GetString() ?? "json") : "json";
-            long declaredPoints = root.TryGetProperty("points", out var pElem) ? pElem.GetInt64() : 0;
-            int span = root.TryGetProperty("span", out var spElem) ? spElem.GetInt32() : 256;
+            string hierarchyType = root.TryGetProperty("hierarchyType", out var htElem) ? JsonValues.Text(htElem, "EPT manifest hierarchyType") : "json";
+            long declaredPoints = root.TryGetProperty("points", out var pElem) ? JsonValues.Int64(pElem, "EPT manifest") : 0;
+            int span = root.TryGetProperty("span", out var spElem) ? JsonValues.Int32(spElem, "EPT manifest") : 256;
 
             if (!root.TryGetProperty("bounds", out var bElem) || bElem.ValueKind != JsonValueKind.Array || bElem.GetArrayLength() != 6)
                 throw FormatError.Corrupted("EPT manifest is missing 6-element 'bounds' array.");
@@ -201,25 +203,21 @@ public sealed class EptDocument : PclDocument
                 !double.IsFinite(bounds.Max.X) || !double.IsFinite(bounds.Max.Y) || !double.IsFinite(bounds.Max.Z))
                 throw FormatError.Corrupted("EPT bounding box coordinates must be finite.");
 
+            // A present boundsConforming becomes the scan bounds, so it is six finite numbers like bounds
             PclBounds boundsConforming = bounds;
-            if (root.TryGetProperty("boundsConforming", out var bcElem) && bcElem.ValueKind == JsonValueKind.Array && bcElem.GetArrayLength() == 6)
+            if (root.TryGetProperty("boundsConforming", out var bcElem))
             {
+                if (bcElem.ValueKind != JsonValueKind.Array || bcElem.GetArrayLength() != 6)
+                    throw FormatError.Corrupted("EPT 'boundsConforming' must be an array of 6 numbers.");
                 double[] bc = new double[6];
                 int bcIdx = 0;
-                bool valid = true;
                 foreach (var elem in bcElem.EnumerateArray())
                 {
-                    if (elem.ValueKind != JsonValueKind.Number || !elem.TryGetDouble(out bc[bcIdx++]))
-                    {
-                        valid = false;
-                        break;
-                    }
+                    bc[bcIdx++] = JsonValues.Number(elem, "EPT manifest");
                 }
-                if (valid)
-                {
-                    var cBounds = new PclBounds(new PclVector3(bc[0], bc[1], bc[2]), new PclVector3(bc[3], bc[4], bc[5]));
-                    if (!cBounds.IsEmpty) boundsConforming = cBounds;
-                }
+
+                var cBounds = new PclBounds(new PclVector3(bc[0], bc[1], bc[2]), new PclVector3(bc[3], bc[4], bc[5]));
+                if (!cBounds.IsEmpty) boundsConforming = cBounds;
             }
 
             if (!root.TryGetProperty("schema", out var sElem) || sElem.ValueKind != JsonValueKind.Array)
@@ -228,12 +226,13 @@ public sealed class EptDocument : PclDocument
             var schema = new List<EptDimension>();
             foreach (var dimElem in sElem.EnumerateArray())
             {
-                if (dimElem.ValueKind != JsonValueKind.Object) continue;
-                string name = dimElem.TryGetProperty("name", out var nElem) ? (nElem.GetString() ?? "") : "";
-                string type = dimElem.TryGetProperty("type", out var tElem) ? (tElem.GetString() ?? "unsigned") : "unsigned";
-                int size = dimElem.TryGetProperty("size", out var szElem) ? szElem.GetInt32() : 4;
-                double scale = dimElem.TryGetProperty("scale", out var scElem) ? scElem.GetDouble() : 1.0;
-                double offset = dimElem.TryGetProperty("offset", out var offElem) ? offElem.GetDouble() : 0.0;
+                // Every entry is a dimension of the record, so one of another kind would shorten the stride unnoticed
+                JsonValues.Object(dimElem, "EPT schema entry");
+                string name = dimElem.TryGetProperty("name", out var nElem) ? JsonValues.Text(nElem, "EPT dimension name") : "";
+                string type = dimElem.TryGetProperty("type", out var tElem) ? JsonValues.Text(tElem, "EPT dimension type") : "unsigned";
+                int size = dimElem.TryGetProperty("size", out var szElem) ? JsonValues.Int32(szElem, "EPT manifest") : 4;
+                double scale = dimElem.TryGetProperty("scale", out var scElem) ? JsonValues.Number(scElem, "EPT manifest") : 1.0;
+                double offset = dimElem.TryGetProperty("offset", out var offElem) ? JsonValues.Number(offElem, "EPT manifest") : 0.0;
                 if (!string.IsNullOrEmpty(name))
                     schema.Add(new EptDimension(name, type, size, scale, offset));
             }
@@ -249,13 +248,14 @@ public sealed class EptDocument : PclDocument
             if (root.TryGetProperty("srs", out var srsElem))
             {
                 if (srsElem.ValueKind == JsonValueKind.String)
-                    srs = srsElem.GetString();
+                    srs = JsonValues.String(srsElem, "EPT manifest");
                 else if (srsElem.ValueKind == JsonValueKind.Object)
                 {
-                    if (srsElem.TryGetProperty("wkt", out var wktElem) && wktElem.ValueKind == JsonValueKind.String)
-                        srs = wktElem.GetString();
-                    else if (srsElem.TryGetProperty("horizontal", out var hElem) && hElem.ValueKind == JsonValueKind.String)
-                        srs = hElem.GetString();
+                    // A present WKT is text, or null, which leaves the code; a value of another kind is corrupt
+                    if (srsElem.TryGetProperty("wkt", out var wktElem))
+                        srs = JsonValues.String(wktElem, "EPT manifest srs.wkt");
+                    if (srs is null && srsElem.TryGetProperty("horizontal", out var hElem) && hElem.ValueKind == JsonValueKind.String)
+                        srs = JsonValues.String(hElem, "EPT manifest");
                 }
             }
 

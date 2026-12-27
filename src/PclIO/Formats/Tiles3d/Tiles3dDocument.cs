@@ -173,7 +173,8 @@ public sealed class Tiles3dDocument : PclDocument
             path,
             fi.Length,
             "3D Tiles Point Cloud (PNTS)",
-            [scan]);
+            [scan],
+            warnings: scan.OpenWarnings);
     }
 
     private static Tiles3dDocument OpenGlbFile(string path)
@@ -208,19 +209,22 @@ public sealed class Tiles3dDocument : PclDocument
         using (doc)
         {
             var root = doc.RootElement;
+            JsonValues.RequireValidNames(jsonBytes, "tileset.json");
             if (root.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Tileset root must be a JSON object.");
 
             if (!root.TryGetProperty("asset", out var assetElem) || !root.TryGetProperty("root", out var rootTileElem))
                 throw FormatError.Corrupted("Tileset root must contain 'asset' and 'root' elements.");
+            JsonValues.Object(assetElem, "tileset.json asset");
+            JsonValues.Object(rootTileElem, "tileset.json root");
 
             string? version = null;
             if (assetElem.TryGetProperty("version", out var versionElem))
-                version = versionElem.GetString();
+                version = JsonValues.Text(versionElem, "tileset.json asset version");
 
             double? geometricError = null;
-            if (root.TryGetProperty("geometricError", out var geElem) && geElem.TryGetDouble(out double geVal))
-                geometricError = geVal;
+            if (root.TryGetProperty("geometricError", out var geElem))
+                geometricError = JsonValues.Number(geElem, "tileset.json geometricError");
 
             string baseDir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
             var scans = new List<PclScan>();
@@ -262,45 +266,46 @@ public sealed class Tiles3dDocument : PclDocument
         }
 
         double[] currentTransformColMajor = parentTransformColMajor;
-        if (tileElem.TryGetProperty("transform", out var transformElem) && transformElem.ValueKind == JsonValueKind.Array)
+        if (tileElem.TryGetProperty("transform", out var transformElem))
         {
-            if (transformElem.GetArrayLength() == 16)
+            // An absent transform inherits the parent's; a present one must be 16 numbers.
+            if (transformElem.ValueKind != JsonValueKind.Array || transformElem.GetArrayLength() != 16)
+                throw FormatError.Corrupted("tileset.json tile transform must be an array of 16 numbers.");
+
+            double[] localMat = new double[16];
+            int idx = 0;
+            foreach (var item in transformElem.EnumerateArray())
             {
-                double[] localMat = new double[16];
-                int idx = 0;
-                foreach (var item in transformElem.EnumerateArray())
-                {
-                    localMat[idx++] = item.GetDouble();
-                }
-                currentTransformColMajor = MultiplyColumnMajor4x4(parentTransformColMajor, localMat);
+                localMat[idx++] = JsonValues.Number(item, "tileset.json tile transform");
             }
+            currentTransformColMajor = MultiplyColumnMajor4x4(parentTransformColMajor, localMat);
         }
 
         // Bounding volume if present
         PclBounds tileBounds = ParseBoundingVolume(tileElem);
 
         // Check for content
-        if (tileElem.TryGetProperty("content", out var contentElem) && contentElem.ValueKind == JsonValueKind.Object)
+        // A tile may have no content, but a present content, or an entry of contents, must be an object
+        if (JsonValues.TryObject(tileElem, "content", "tileset.json content", out var contentElem))
         {
             ProcessTileContent(contentElem, rootDir, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
         }
-        else if (tileElem.TryGetProperty("contents", out var contentsElem) && contentsElem.ValueKind == JsonValueKind.Array)
+        else if (tileElem.TryGetProperty("contents", out var contentsElem))
         {
+            if (contentsElem.ValueKind != JsonValueKind.Array)
+                throw FormatError.Corrupted("tileset.json contents must be an array.");
             foreach (var item in contentsElem.EnumerateArray())
-            {
-                if (item.ValueKind == JsonValueKind.Object)
-                    ProcessTileContent(item, rootDir, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
-            }
+                ProcessTileContent(JsonValues.Object(item, "tileset.json contents entry"), rootDir, baseDir, currentTransformColMajor, tileBounds, scans, warnings, depth);
         }
 
-        // Process children
-        if (tileElem.TryGetProperty("children", out var childrenElem) && childrenElem.ValueKind == JsonValueKind.Array)
+        // Process children: a tile may have none, but present children are an array of tiles, so a subtree is never
+        // dropped unnoticed
+        if (tileElem.TryGetProperty("children", out var childrenElem))
         {
+            if (childrenElem.ValueKind != JsonValueKind.Array)
+                throw FormatError.Corrupted("tileset.json children must be an array.");
             foreach (var child in childrenElem.EnumerateArray())
-            {
-                if (child.ValueKind == JsonValueKind.Object)
-                    CollectTileScans(child, rootDir, baseDir, currentTransformColMajor, scans, warnings, depth + 1);
-            }
+                CollectTileScans(JsonValues.Object(child, "tileset.json child tile"), rootDir, baseDir, currentTransformColMajor, scans, warnings, depth + 1);
         }
     }
 
@@ -315,10 +320,11 @@ public sealed class Tiles3dDocument : PclDocument
         int depth)
     {
         string? uri = null;
+        // A present uri (or the legacy url) names the content; null does not, so it is no reason to drop the tile
         if (contentElem.TryGetProperty("uri", out var uriElem))
-            uri = uriElem.GetString();
+            uri = JsonValues.String(uriElem, "tileset.json") ?? throw FormatError.Corrupted("tileset.json content uri must be a string, not null.");
         else if (contentElem.TryGetProperty("url", out var urlElem))
-            uri = urlElem.GetString();
+            uri = JsonValues.String(urlElem, "tileset.json") ?? throw FormatError.Corrupted("tileset.json content url must be a string, not null.");
 
         if (string.IsNullOrEmpty(uri)) return;
 
@@ -355,6 +361,7 @@ public sealed class Tiles3dDocument : PclDocument
             string scanName = uri;
             var scan = PntsScan.FromFile(targetPath, scanId, scanName, pclTransform, declaredBounds.IsEmpty ? null : declaredBounds);
             scans.Add(scan);
+            warnings.AddRange(scan.OpenWarnings.Select(warning => $"'{uri}': {warning}"));
         }
         else if (ext == ".glb" || IsGlbSignature(targetPath))
         {
@@ -368,6 +375,7 @@ public sealed class Tiles3dDocument : PclDocument
             {
                 byte[] nestedBytes = File.ReadAllBytes(targetPath);
                 using var nestedDoc = JsonDocument.Parse(nestedBytes);
+                JsonValues.RequireValidNames(nestedBytes, "external tileset");
                 if (nestedDoc.RootElement.TryGetProperty("root", out var nestedRoot))
                 {
                     string nestedBaseDir = Path.GetDirectoryName(targetPath) ?? baseDir;
@@ -409,15 +417,19 @@ public sealed class Tiles3dDocument : PclDocument
 
     private static PclBounds ParseBoundingVolume(JsonElement tileElem)
     {
-        if (!tileElem.TryGetProperty("boundingVolume", out var bvElem) || bvElem.ValueKind != JsonValueKind.Object)
+        // A tile may have no bounding volume, or one of a form not read here (a region); a present volume is an object,
+        // and a box or sphere has its shape, so a damaged one is reported rather than read as no bounds
+        if (!JsonValues.TryObject(tileElem, "boundingVolume", "tileset.json boundingVolume", out var bvElem))
             return PclBounds.Empty;
 
         // Box: 12 numbers: center (3), half-axes (9)
-        if (bvElem.TryGetProperty("box", out var boxElem) && boxElem.ValueKind == JsonValueKind.Array && boxElem.GetArrayLength() == 12)
+        if (bvElem.TryGetProperty("box", out var boxElem))
         {
+            if (boxElem.ValueKind != JsonValueKind.Array || boxElem.GetArrayLength() != 12)
+                throw FormatError.Corrupted("tileset.json boundingVolume box must be an array of 12 numbers.");
             double[] b = new double[12];
             int i = 0;
-            foreach (var item in boxElem.EnumerateArray()) b[i++] = item.GetDouble();
+            foreach (var item in boxElem.EnumerateArray()) b[i++] = JsonValues.Number(item, "tileset.json");
 
             double cx = b[0], cy = b[1], cz = b[2];
             double rx = Math.Abs(b[3]) + Math.Abs(b[6]) + Math.Abs(b[9]);
@@ -427,11 +439,13 @@ public sealed class Tiles3dDocument : PclDocument
         }
 
         // Sphere: 4 numbers: center (3), radius (1)
-        if (bvElem.TryGetProperty("sphere", out var sphereElem) && sphereElem.ValueKind == JsonValueKind.Array && sphereElem.GetArrayLength() == 4)
+        if (bvElem.TryGetProperty("sphere", out var sphereElem))
         {
+            if (sphereElem.ValueKind != JsonValueKind.Array || sphereElem.GetArrayLength() != 4)
+                throw FormatError.Corrupted("tileset.json boundingVolume sphere must be an array of 4 numbers.");
             double[] s = new double[4];
             int i = 0;
-            foreach (var item in sphereElem.EnumerateArray()) s[i++] = item.GetDouble();
+            foreach (var item in sphereElem.EnumerateArray()) s[i++] = JsonValues.Number(item, "tileset.json");
             double cx = s[0], cy = s[1], cz = s[2], radius = s[3];
             return new PclBounds(new PclVector3(cx - radius, cy - radius, cz - radius), new PclVector3(cx + radius, cy + radius, cz + radius));
         }

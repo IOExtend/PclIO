@@ -40,6 +40,12 @@ public sealed class PntsScan : PclScan
     private readonly BatchProperty? _intensityProp;
     private readonly BatchProperty? _classProp;
 
+    // In a batched tile each point's BATCH_ID picks its value in the batch table: the IDs' offset in the feature table
+    // binary (or -1 for no batches), their size in bytes and the number of batches
+    private readonly int _batchIdOffset = -1;
+    private readonly int _batchIdSize;
+    private readonly long _batchLength;
+
     /// <inheritdoc />
     public override string Id { get; }
 
@@ -58,6 +64,9 @@ public sealed class PntsScan : PclScan
     /// <inheritdoc />
     public override bool HasIntensities => _intensityProp != null;
 
+    /// <summary>What opening the tile left out, such as a batch table channel of a type that is not read.</summary>
+    internal IReadOnlyList<string> OpenWarnings { get; }
+
     /// <summary>Relative-to-center offset vector defined in the feature table, or null.</summary>
     public PclVector3? RtcCenter => _rtcCenter;
 
@@ -73,7 +82,10 @@ public sealed class PntsScan : PclScan
         public bool IsBinary { get; init; }
         public int ByteOffset { get; init; }
         public string? ComponentType { get; init; }
-        public float[]? JsonArray { get; init; }
+        // JSON values: an intensity per entry with NaN for null (JSON holds no NaN), or a class already rounded and clamped
+        // to 0..255 with -1 for null
+        public float[]? JsonIntensities { get; init; }
+        public short[]? JsonClasses { get; init; }
     }
 
     private PntsScan(
@@ -90,8 +102,10 @@ public sealed class PntsScan : PclScan
         bool isQuantized, int posOffset, PclVector3 qOffset, PclVector3 qScale, PclVector3? rtcCenter,
         ColorFormat colorFormat, int colOffset, PclColor constantColor,
         NormalFormat normalFormat, int normOffset,
-        BatchProperty? intensityProp, BatchProperty? classProp)
+        BatchProperty? intensityProp, BatchProperty? classProp,
+        int batchIdOffset, int batchIdSize, long batchLength, List<string> warnings)
     {
+        OpenWarnings = warnings;
         _filePath = filePath;
         Id = id;
         Name = name;
@@ -123,6 +137,9 @@ public sealed class PntsScan : PclScan
 
         _intensityProp = intensityProp;
         _classProp = classProp;
+        _batchIdOffset = batchIdOffset;
+        _batchIdSize = batchIdSize;
+        _batchLength = batchLength;
 
         _properties["Format"] = "3D Tiles Point Cloud (.pnts)";
         _properties["PointsLength"] = pointCount.ToString(CultureInfo.InvariantCulture);
@@ -217,62 +234,80 @@ public sealed class PntsScan : PclScan
         NormalFormat normalFormat = NormalFormat.None;
         int normOffset = -1;
 
+        bool perBatch;
+        int batchOffset = -1;
+        string batchType = "UNSIGNED_SHORT";
+        long batchLength;
         using (ftDoc)
         {
+            // Inside the using, so a rejected table still returns the parser's buffer
+            JsonValues.RequireValidNames(ftJsonBytes, "PNTS feature table");
             var ftRoot = ftDoc.RootElement;
             if (ftRoot.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Feature table root must be a JSON object.");
 
-            if (!ftRoot.TryGetProperty("POINTS_LENGTH", out var plElem) || !plElem.TryGetInt64(out pointCount) || pointCount < 0)
+            if (!ftRoot.TryGetProperty("POINTS_LENGTH", out var plElem))
                 throw FormatError.Corrupted("Feature table is missing valid 'POINTS_LENGTH'.");
+            pointCount = ReadGlobalCount(stream, ftBinOffset, ftBinLen, plElem, "POINTS_LENGTH");
+            // With BATCH_ID the points are grouped into BATCH_LENGTH batches and the batch table holds a value per
+            // batch; the descriptor, the count and the IDs' place in the binary are checked, so a damaged one is corrupt
+            // A present BATCH_LENGTH is a valid count whether or not the tile is batched
+            bool hasBatchLength = ftRoot.TryGetProperty("BATCH_LENGTH", out var batchLengthElem);
+            batchLength = hasBatchLength ? ReadGlobalCount(stream, ftBinOffset, ftBinLen, batchLengthElem, "BATCH_LENGTH") : 0;
+            perBatch = ftRoot.TryGetProperty("BATCH_ID", out var batchIdElem);
+            if (perBatch)
+            {
+                var batchId = JsonValues.Object(batchIdElem, "PNTS BATCH_ID");
+                if (!batchId.TryGetProperty("byteOffset", out var batchOffsetElem))
+                    throw FormatError.Corrupted("PNTS BATCH_ID must have a byteOffset.");
+                batchOffset = JsonValues.Int32(batchOffsetElem, "PNTS BATCH_ID byteOffset");
+                if (batchOffset < 0)
+                    throw FormatError.Corrupted("PNTS BATCH_ID byteOffset must be zero or more.");
+                batchType = batchId.TryGetProperty("componentType", out var batchTypeElem)
+                    ? JsonValues.Text(batchTypeElem, "PNTS BATCH_ID componentType")
+                    : "UNSIGNED_SHORT";
+                if (batchType is not ("UNSIGNED_BYTE" or "UNSIGNED_SHORT" or "UNSIGNED_INT"))
+                    throw FormatError.Corrupted($"PNTS BATCH_ID componentType '{JsonValues.Preview(batchType)}' is not an unsigned integer type.");
+                if (batchOffset + pointCount * (long)GetComponentTypeSize(batchType) > ftBinLen)
+                    throw FormatError.Corrupted("PNTS BATCH_ID runs past the feature table binary.");
+                // Points need at least one batch; a tile without points may declare none
+                if (!hasBatchLength)
+                    throw FormatError.Corrupted("PNTS BATCH_ID needs a BATCH_LENGTH.");
+                if (batchLength == 0 && pointCount > 0)
+                    throw FormatError.Corrupted("PNTS BATCH_ID needs a BATCH_LENGTH of one or more for a tile with points.");
+            }
 
             if (pointCount > MaxPointsLimit)
                 throw FormatError.Corrupted($"Point count ({pointCount}) exceeds maximum limit of {MaxPointsLimit}.");
 
             // RTC_CENTER
-            if (ftRoot.TryGetProperty("RTC_CENTER", out var rtcElem) && rtcElem.ValueKind == JsonValueKind.Array && rtcElem.GetArrayLength() == 3)
-            {
-                double[] rtc = new double[3];
-                int i = 0;
-                foreach (var item in rtcElem.EnumerateArray()) rtc[i++] = item.GetDouble();
-                rtcCenter = new PclVector3(rtc[0], rtc[1], rtc[2]);
-            }
+            if (ftRoot.TryGetProperty("RTC_CENTER", out var rtcElem))
+                rtcCenter = ReadGlobalVector(stream, ftBinOffset, ftBinLen, rtcElem, "RTC_CENTER");
 
             // Positions: POSITION or POSITION_QUANTIZED
-            if (ftRoot.TryGetProperty("POSITION", out var posElem) && posElem.ValueKind == JsonValueKind.Object)
+            if (JsonValues.TryObject(ftRoot, "POSITION", "PNTS POSITION", out var posElem))
             {
-                if (!posElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out posOffset) || posOffset < 0)
+                if (!posElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out posOffset) || posOffset < 0)
                     throw FormatError.Corrupted("POSITION byteOffset is invalid.");
 
                 long requiredBytes = posOffset + pointCount * 12L;
                 if (requiredBytes > ftBinLen)
                     throw FormatError.Corrupted($"POSITION buffer ({requiredBytes} bytes) exceeds feature table binary length ({ftBinLen}).");
             }
-            else if (ftRoot.TryGetProperty("POSITION_QUANTIZED", out var pqElem) && pqElem.ValueKind == JsonValueKind.Object)
+            else if (JsonValues.TryObject(ftRoot, "POSITION_QUANTIZED", "PNTS POSITION_QUANTIZED", out var pqElem))
             {
                 isQuantized = true;
-                if (!pqElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out posOffset) || posOffset < 0)
+                if (!pqElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out posOffset) || posOffset < 0)
                     throw FormatError.Corrupted("POSITION_QUANTIZED byteOffset is invalid.");
 
                 long requiredBytes = posOffset + pointCount * 6L;
                 if (requiredBytes > ftBinLen)
                     throw FormatError.Corrupted($"POSITION_QUANTIZED buffer ({requiredBytes} bytes) exceeds feature table binary length ({ftBinLen}).");
 
-                if (!ftRoot.TryGetProperty("QUANTIZED_VOLUME_OFFSET", out var qvoElem) || qvoElem.ValueKind != JsonValueKind.Array || qvoElem.GetArrayLength() != 3 ||
-                    !ftRoot.TryGetProperty("QUANTIZED_VOLUME_SCALE", out var qvsElem) || qvsElem.ValueKind != JsonValueKind.Array || qvsElem.GetArrayLength() != 3)
-                {
+                if (!ftRoot.TryGetProperty("QUANTIZED_VOLUME_OFFSET", out var qvoElem) || !ftRoot.TryGetProperty("QUANTIZED_VOLUME_SCALE", out var qvsElem))
                     throw FormatError.Corrupted("POSITION_QUANTIZED requires QUANTIZED_VOLUME_OFFSET and QUANTIZED_VOLUME_SCALE.");
-                }
-
-                double[] qvo = new double[3];
-                int idx = 0;
-                foreach (var item in qvoElem.EnumerateArray()) qvo[idx++] = item.GetDouble();
-                qOffset = new PclVector3(qvo[0], qvo[1], qvo[2]);
-
-                double[] qvs = new double[3];
-                idx = 0;
-                foreach (var item in qvsElem.EnumerateArray()) qvs[idx++] = item.GetDouble();
-                qScale = new PclVector3(qvs[0], qvs[1], qvs[2]);
+                qOffset = ReadGlobalVector(stream, ftBinOffset, ftBinLen, qvoElem, "QUANTIZED_VOLUME_OFFSET");
+                qScale = ReadGlobalVector(stream, ftBinOffset, ftBinLen, qvsElem, "QUANTIZED_VOLUME_SCALE");
             }
             else if (pointCount > 0)
             {
@@ -280,52 +315,66 @@ public sealed class PntsScan : PclScan
             }
 
             // Colors: RGBA, RGB, RGB565, CONSTANT_RGBA
-            if (ftRoot.TryGetProperty("RGBA", out var rgbaElem) && rgbaElem.ValueKind == JsonValueKind.Object)
+            if (JsonValues.TryObject(ftRoot, "RGBA", "PNTS RGBA", out var rgbaElem))
             {
                 colorFormat = ColorFormat.Rgba;
-                if (!rgbaElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out colOffset) || colOffset < 0)
+                if (!rgbaElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out colOffset) || colOffset < 0)
                     throw FormatError.Corrupted("RGBA byteOffset is invalid.");
                 if (colOffset + pointCount * 4L > ftBinLen)
                     throw FormatError.Corrupted("RGBA buffer exceeds feature table binary length.");
             }
-            else if (ftRoot.TryGetProperty("RGB", out var rgbElem) && rgbElem.ValueKind == JsonValueKind.Object)
+            else if (JsonValues.TryObject(ftRoot, "RGB", "PNTS RGB", out var rgbElem))
             {
                 colorFormat = ColorFormat.Rgb;
-                if (!rgbElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out colOffset) || colOffset < 0)
+                if (!rgbElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out colOffset) || colOffset < 0)
                     throw FormatError.Corrupted("RGB byteOffset is invalid.");
                 if (colOffset + pointCount * 3L > ftBinLen)
                     throw FormatError.Corrupted("RGB buffer exceeds feature table binary length.");
             }
-            else if (ftRoot.TryGetProperty("RGB565", out var rgb565Elem) && rgb565Elem.ValueKind == JsonValueKind.Object)
+            else if (JsonValues.TryObject(ftRoot, "RGB565", "PNTS RGB565", out var rgb565Elem))
             {
                 colorFormat = ColorFormat.Rgb565;
-                if (!rgb565Elem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out colOffset) || colOffset < 0)
+                if (!rgb565Elem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out colOffset) || colOffset < 0)
                     throw FormatError.Corrupted("RGB565 byteOffset is invalid.");
                 if (colOffset + pointCount * 2L > ftBinLen)
                     throw FormatError.Corrupted("RGB565 buffer exceeds feature table binary length.");
             }
-            else if (ftRoot.TryGetProperty("CONSTANT_RGBA", out var crgbaElem) && crgbaElem.ValueKind == JsonValueKind.Array && crgbaElem.GetArrayLength() == 4)
+            else if (ftRoot.TryGetProperty("CONSTANT_RGBA", out var crgbaElem))
             {
-                colorFormat = ColorFormat.ConstantRgba;
                 byte[] rgba = new byte[4];
-                int idx = 0;
-                foreach (var item in crgbaElem.EnumerateArray()) rgba[idx++] = (byte)item.GetInt32();
+                if (crgbaElem.ValueKind == JsonValueKind.Object)
+                {
+                    // A reference into the feature table binary: four unsigned bytes
+                    if (!crgbaElem.TryGetProperty("byteOffset", out var rgbaOffsetElem) || !JsonValues.TryInt32(rgbaOffsetElem, out int rgbaOffset) ||
+                        rgbaOffset < 0 || rgbaOffset + 4L > ftBinLen)
+                        throw FormatError.Corrupted("PNTS CONSTANT_RGBA byteOffset must leave 4 bytes in the feature table binary.");
+                    ReadFeatureBinary(stream, ftBinOffset + rgbaOffset, rgba);
+                }
+                else
+                {
+                    if (crgbaElem.ValueKind != JsonValueKind.Array || crgbaElem.GetArrayLength() != 4)
+                        throw FormatError.Corrupted("PNTS CONSTANT_RGBA must be an array of four integers from 0 to 255 or a reference into the feature table binary.");
+                    int idx = 0;
+                    foreach (var item in crgbaElem.EnumerateArray()) rgba[idx++] = JsonValues.Byte(item, "PNTS table");
+                }
+
+                colorFormat = ColorFormat.ConstantRgba;
                 constantColor = new PclColor(rgba[0], rgba[1], rgba[2], rgba[3]);
             }
 
             // Normals: NORMAL, NORMAL_OCT16P
-            if (ftRoot.TryGetProperty("NORMAL", out var normElem) && normElem.ValueKind == JsonValueKind.Object)
+            if (JsonValues.TryObject(ftRoot, "NORMAL", "PNTS NORMAL", out var normElem))
             {
                 normalFormat = NormalFormat.Vec3Float;
-                if (!normElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out normOffset) || normOffset < 0)
+                if (!normElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out normOffset) || normOffset < 0)
                     throw FormatError.Corrupted("NORMAL byteOffset is invalid.");
                 if (normOffset + pointCount * 12L > ftBinLen)
                     throw FormatError.Corrupted("NORMAL buffer exceeds feature table binary length.");
             }
-            else if (ftRoot.TryGetProperty("NORMAL_OCT16P", out var octElem) && octElem.ValueKind == JsonValueKind.Object)
+            else if (JsonValues.TryObject(ftRoot, "NORMAL_OCT16P", "PNTS NORMAL_OCT16P", out var octElem))
             {
                 normalFormat = NormalFormat.Oct16p;
-                if (!octElem.TryGetProperty("byteOffset", out var boElem) || !boElem.TryGetInt32(out normOffset) || normOffset < 0)
+                if (!octElem.TryGetProperty("byteOffset", out var boElem) || !JsonValues.TryInt32(boElem, out normOffset) || normOffset < 0)
                     throw FormatError.Corrupted("NORMAL_OCT16P byteOffset is invalid.");
                 if (normOffset + pointCount * 2L > ftBinLen)
                     throw FormatError.Corrupted("NORMAL_OCT16P buffer exceeds feature table binary length.");
@@ -335,6 +384,7 @@ public sealed class PntsScan : PclScan
         // Parse Batch Table if present
         BatchProperty? intensityProp = null;
         BatchProperty? classProp = null;
+        var warnings = new List<string>();
         if (btJsonLen > 0)
         {
             byte[] btJsonBytes = new byte[btJsonLen];
@@ -344,12 +394,13 @@ public sealed class PntsScan : PclScan
             try
             {
                 using var btDoc = JsonDocument.Parse(btJsonBytes);
-                var btRoot = btDoc.RootElement;
-                if (btRoot.ValueKind == JsonValueKind.Object)
-                {
-                    intensityProp = FindBatchProperty(btRoot, pointCount, (int)btBinLen, ["Intensity", "intensity", "Intensity_"]);
-                    classProp = FindBatchProperty(btRoot, pointCount, (int)btBinLen, ["Classification", "classification"]);
-                }
+                JsonValues.RequireValidNames(btJsonBytes, "PNTS batch table");
+                // A batch table is an object; one of another kind would drop its channels unnoticed
+                var btRoot = JsonValues.Object(btDoc.RootElement, "PNTS batch table");
+                // A batched tile's table holds a value per batch, which each point's BATCH_ID picks
+                long values = perBatch ? batchLength : pointCount;
+                intensityProp = FindBatchProperty(btRoot, values, (int)btBinLen, ["Intensity", "intensity", "Intensity_"], isClass: false, warnings);
+                classProp = FindBatchProperty(btRoot, values, (int)btBinLen, ["Classification", "classification"], isClass: true, warnings);
             }
             catch (JsonException ex)
             {
@@ -383,10 +434,12 @@ public sealed class PntsScan : PclScan
             isQuantized, posOffset, qOffset, qScale, rtcCenter,
             colorFormat, colOffset, constantColor,
             normalFormat, normOffset,
-            intensityProp, classProp);
+            intensityProp, classProp,
+            perBatch ? batchOffset : -1, perBatch ? GetComponentTypeSize(batchType) : 0, batchLength, warnings);
     }
 
-    private static BatchProperty? FindBatchProperty(JsonElement root, long pointCount, int btBinLen, string[] candidateNames)
+    private static BatchProperty? FindBatchProperty(JsonElement root, long count, int btBinLen, string[] candidateNames, bool isClass,
+        List<string> warnings)
     {
         foreach (string name in candidateNames)
         {
@@ -394,36 +447,161 @@ public sealed class PntsScan : PclScan
             {
                 if (propElem.ValueKind == JsonValueKind.Array)
                 {
-                    if (propElem.GetArrayLength() != pointCount) continue;
-                    float[] values = new float[pointCount];
+                    // One value per point, or per batch in a batched tile; a channel of another length would be dropped
+                    // unnoticed
+                    if (propElem.GetArrayLength() != count)
+                        throw FormatError.Corrupted($"PNTS batch table '{name}' has {propElem.GetArrayLength()} values for {count} points or batches.");
+
+                    // A null is a batch or point without a value; a finite double can still overflow the float an
+                    // intensity is stored as
+                    // Entries that are all arrays, of any length, are a value stored inline that is not a scalar: not read,
+                    // and left out with a warning like a binary vector
+                    if (HoldsArrays(propElem, name))
+                    {
+                        warnings.Add($"PNTS batch table '{name}' holds arrays and was left out; only a SCALAR is read as a point channel.");
+                        return null;
+                    }
+
+                    float[]? intensities = isClass ? null : new float[count];
+                    short[]? classes = isClass ? new short[count] : null;
                     int i = 0;
                     foreach (var item in propElem.EnumerateArray())
                     {
-                        values[i++] = (float)item.GetDouble();
+                        double? value = item.ValueKind == JsonValueKind.Null ? null : JsonValues.Number(item, "PNTS table");
+                        // An intensity is stored as a 32-bit float; a class is rounded and clamped from the number itself
+                        if (!isClass && value is { } number && !float.IsFinite((float)number))
+                            throw FormatError.Corrupted($"PNTS batch table '{name}' holds a value too large for a 32-bit float.");
+                        if (classes is not null) classes[i++] = value is { } c ? (short)Math.Clamp(Math.Round(c), 0, 255) : (short)-1;
+                        else intensities![i++] = value is { } v ? (float)v : float.NaN;
                     }
-                    return new BatchProperty { Name = name, IsBinary = false, JsonArray = values };
+                    return new BatchProperty { Name = name, IsBinary = false, JsonIntensities = intensities, JsonClasses = classes };
                 }
 
-                if (propElem.ValueKind == JsonValueKind.Object &&
-                    propElem.TryGetProperty("byteOffset", out var boElem) && boElem.TryGetInt32(out int byteOffset) && byteOffset >= 0 &&
-                    propElem.TryGetProperty("componentType", out var ctElem))
+                // A property is a list of values or a reference into the binary body; any other kind would drop the
+                // channel unnoticed
+                if (propElem.ValueKind != JsonValueKind.Object)
+                    throw FormatError.Corrupted($"PNTS batch table '{name}' must be an array or an object.");
+
+                // A reference needs a byte offset of zero or more and a known component type, and must fit the batch table
+                // binary; any other is corrupt, not a reason to drop the channel unnoticed
                 {
-                    string? compType = ctElem.GetString();
+                    if (!propElem.TryGetProperty("byteOffset", out var boElem))
+                        throw FormatError.Corrupted($"PNTS batch table '{name}' has no byteOffset.");
+                    int byteOffset = JsonValues.Int32(boElem, "PNTS batch table byteOffset");
+                    if (byteOffset < 0)
+                        throw FormatError.Corrupted($"PNTS batch table '{name}' has a negative byteOffset.");
+                    if (!propElem.TryGetProperty("componentType", out var ctElem))
+                        throw FormatError.Corrupted($"PNTS batch table '{name}' has no componentType.");
+                    string compType = JsonValues.Text(ctElem, "PNTS batch table componentType");
                     int compBytes = GetComponentTypeSize(compType);
-                    if (compBytes > 0 && byteOffset + pointCount * (long)compBytes <= btBinLen)
+                    if (compBytes == 0)
+                        throw FormatError.Corrupted($"PNTS batch table '{name}' has componentType '{JsonValues.Preview(compType)}', which is not a component type.");
+                    // A present type says how many components each point holds; only a scalar is a channel read here, and
+                    // a valid vector is left out with a warning, so the points and the other channels still open
+                    if (propElem.TryGetProperty("type", out var typeElem))
                     {
-                        return new BatchProperty
+                        string type = JsonValues.Text(typeElem, "PNTS batch table type");
+                        if (type is "VEC2" or "VEC3" or "VEC4")
                         {
-                            Name = name,
-                            IsBinary = true,
-                            ByteOffset = byteOffset,
-                            ComponentType = compType
-                        };
+                            int components = type[3] - '0';
+                            if (byteOffset + count * (long)compBytes * components > btBinLen)
+                                throw FormatError.Corrupted($"PNTS batch table '{name}' of type {type} runs past the batch table binary.");
+                            warnings.Add($"PNTS batch table '{name}' of type {type} was left out; only a SCALAR is read as a point channel.");
+                            return null;
+                        }
+
+                        if (type != "SCALAR")
+                            throw FormatError.Corrupted($"PNTS batch table '{name}' has type '{JsonValues.Preview(type)}', which is not a batch table type.");
                     }
+                    if (byteOffset + count * (long)compBytes > btBinLen)
+                        throw FormatError.Corrupted($"PNTS batch table '{name}' runs past the batch table binary.");
+                    return new BatchProperty
+                    {
+                        Name = name,
+                        IsBinary = true,
+                        ByteOffset = byteOffset,
+                        ComponentType = compType
+                    };
                 }
             }
         }
         return null;
+    }
+
+    // Whether a JSON batch property's entries are all arrays (nulls aside); false when its first entry is not an array,
+    // and corrupt when arrays and other values are mixed
+    private static bool HoldsArrays(JsonElement property, string name)
+    {
+        bool? arrays = null;
+        foreach (var item in property.EnumerateArray().Where(item => item.ValueKind != JsonValueKind.Null))
+        {
+            arrays ??= item.ValueKind == JsonValueKind.Array;
+            if (!arrays.Value) return false;
+            if (item.ValueKind != JsonValueKind.Array)
+                throw FormatError.Corrupted($"PNTS batch table '{name}' mixes arrays with other entries.");
+        }
+
+        return arrays == true;
+    }
+
+    /// <summary>
+    /// Reads a 3D Tiles global vector (RTC_CENTER, QUANTIZED_VOLUME_OFFSET, QUANTIZED_VOLUME_SCALE): an array of three
+    /// numbers, or a reference to three float32 values, four-byte aligned, in the feature table binary.
+    /// </summary>
+    private static PclVector3 ReadGlobalVector(Stream stream, long ftBinOffset, long ftBinLen, JsonElement element, string name)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            if (!element.TryGetProperty("byteOffset", out var offsetElem) || !JsonValues.TryInt32(offsetElem, out int offset) ||
+                offset < 0 || offset % 4 != 0 || offset + 12L > ftBinLen)
+                throw FormatError.Corrupted($"PNTS {name} byteOffset must be a multiple of 4 that leaves 12 bytes in the feature table binary.");
+            Span<byte> bytes = stackalloc byte[12];
+            ReadFeatureBinary(stream, ftBinOffset + offset, bytes);
+            float x = BinaryPrimitives.ReadSingleLittleEndian(bytes), y = BinaryPrimitives.ReadSingleLittleEndian(bytes[4..]),
+                z = BinaryPrimitives.ReadSingleLittleEndian(bytes[8..]);
+            if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
+                throw FormatError.Corrupted($"PNTS {name} holds a value that is not a finite number.");
+            return new PclVector3(x, y, z);
+        }
+
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() != 3)
+            throw FormatError.Corrupted($"PNTS {name} must be an array of 3 numbers or a reference into the feature table binary.");
+        return new PclVector3(JsonValues.Number(element[0], "PNTS table"), JsonValues.Number(element[1], "PNTS table"),
+            JsonValues.Number(element[2], "PNTS table"));
+    }
+
+    /// <summary>
+    /// Reads a 3D Tiles global count (POINTS_LENGTH, BATCH_LENGTH): a number, an array of one number or a reference to
+    /// a uint32 in the feature table binary, in every form a whole number from 0 to <see cref="uint.MaxValue"/>.
+    /// </summary>
+    private static long ReadGlobalCount(Stream stream, long ftBinOffset, long ftBinLen, JsonElement element, string name)
+    {
+        long count = -1;
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            if (!element.TryGetProperty("byteOffset", out var offsetElem) || !JsonValues.TryInt32(offsetElem, out int offset) ||
+                offset < 0 || offset % 4 != 0 || offset + 4L > ftBinLen)
+                throw FormatError.Corrupted($"PNTS {name} byteOffset must be a multiple of 4 that leaves 4 bytes in the feature table binary.");
+            Span<byte> bytes = stackalloc byte[4];
+            ReadFeatureBinary(stream, ftBinOffset + offset, bytes);
+            return BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+        }
+
+        bool read = element.ValueKind == JsonValueKind.Array
+            ? element.GetArrayLength() == 1 && JsonValues.TryInt64(element[0], out count)
+            : JsonValues.TryInt64(element, out count);
+        if (!read || count < 0 || count > uint.MaxValue)
+            throw FormatError.Corrupted($"PNTS {name} must be a whole number from 0 to {uint.MaxValue}, an array of one, or a uint32 in the feature table binary.");
+        return count;
+    }
+
+    // Bytes of the feature table binary at a position in the file, read without moving the stream
+    private static void ReadFeatureBinary(Stream stream, long position, Span<byte> destination)
+    {
+        long saved = stream.Position;
+        stream.Position = position;
+        stream.ReadExactly(destination);
+        stream.Position = saved;
     }
 
     private static int GetComponentTypeSize(string? componentType) => componentType switch
@@ -577,36 +755,55 @@ public sealed class PntsScan : PclScan
                 }
         }
 
-        // Intensity
-        float? intensity = null;
-        if (_intensityProp != null)
+        // The batch table holds a value per point, or per batch, which the point's BATCH_ID picks
+        long valueIndex = index;
+        if (_batchIdOffset >= 0)
         {
-            if (_intensityProp.IsBinary)
-                intensity = ReadBatchScalarFloat(_intensityProp, btBin, index);
-            else if (_intensityProp.JsonArray != null && index < _intensityProp.JsonArray.Length)
-                intensity = _intensityProp.JsonArray[index];
+            int idOffset = _batchIdOffset + (int)(index * _batchIdSize);
+            valueIndex = _batchIdSize switch
+            {
+                1 => ftBin[idOffset],
+                2 => BinaryPrimitives.ReadUInt16LittleEndian(ftBin.Slice(idOffset, 2)),
+                _ => BinaryPrimitives.ReadUInt32LittleEndian(ftBin.Slice(idOffset, 4)),
+            };
+            if (valueIndex >= _batchLength)
+                throw FormatError.Corrupted($"PNTS point {index} has BATCH_ID {valueIndex}, but the tile has {_batchLength} batches.");
         }
 
-        // Classification
-        byte? classification = null;
-        if (_classProp != null)
+        // Intensity: NaN is a missing value, as a JSON null is; an infinity, or a value the 32-bit float it is stored as
+        // cannot hold, is corrupt
+        float? intensity = null;
+        if (BatchValue(_intensityProp, btBin, valueIndex) is { } intensityValue && !double.IsNaN(intensityValue))
         {
-            if (_classProp.IsBinary)
-            {
-                float val = ReadBatchScalarFloat(_classProp, btBin, index);
-                classification = (byte)Math.Clamp((int)Math.Round(val), 0, 255);
-            }
-            else if (_classProp.JsonArray != null && index < _classProp.JsonArray.Length)
-            {
-                classification = (byte)Math.Clamp((int)Math.Round(_classProp.JsonArray[index]), 0, 255);
-            }
+            intensity = (float)intensityValue;
+            if (!float.IsFinite(intensity.Value))
+                throw FormatError.Corrupted($"PNTS batch table '{_intensityProp!.Name}' holds an intensity that is not a finite 32-bit float.");
+        }
+
+        // Classification: rounded and clamped to 0 to 255 before it is made an integer; NaN leaves the class unknown
+        byte? classification = null;
+        if (BatchValue(_classProp, btBin, valueIndex) is { } classValue && !double.IsNaN(classValue))
+        {
+            if (double.IsInfinity(classValue))
+                throw FormatError.Corrupted($"PNTS batch table '{_classProp!.Name}' holds a class that is not a finite number.");
+            classification = (byte)Math.Clamp(Math.Round(classValue), 0, 255);
         }
 
         point = new PclPoint(pos, color, intensity, normal, classification);
         return true;
     }
 
-    private static float ReadBatchScalarFloat(BatchProperty prop, ReadOnlySpan<byte> btBin, long index)
+    // A point's value of a batch table channel, without narrowing; null where the channel is absent or the value is null
+    private static double? BatchValue(BatchProperty? prop, ReadOnlySpan<byte> btBin, long index)
+    {
+        if (prop is null) return null;
+        if (prop.IsBinary) return ReadBatchScalar(prop, btBin, index);
+        if (prop.JsonIntensities is { } intensities)
+            return index < intensities.Length && !float.IsNaN(intensities[index]) ? intensities[index] : null;
+        return prop.JsonClasses is { } classes && index < classes.Length && classes[index] >= 0 ? classes[index] : null;
+    }
+
+    private static double ReadBatchScalar(BatchProperty prop, ReadOnlySpan<byte> btBin, long index)
     {
         return prop.ComponentType switch
         {
@@ -617,8 +814,8 @@ public sealed class PntsScan : PclScan
             "INT" => BinaryPrimitives.ReadInt32LittleEndian(btBin.Slice(prop.ByteOffset + (int)(index * 4), 4)),
             "UNSIGNED_INT" => BinaryPrimitives.ReadUInt32LittleEndian(btBin.Slice(prop.ByteOffset + (int)(index * 4), 4)),
             "FLOAT" => BinaryPrimitives.ReadSingleLittleEndian(btBin.Slice(prop.ByteOffset + (int)(index * 4), 4)),
-            "DOUBLE" => (float)BinaryPrimitives.ReadDoubleLittleEndian(btBin.Slice(prop.ByteOffset + (int)(index * 8), 8)),
-            _ => 0f
+            "DOUBLE" => BinaryPrimitives.ReadDoubleLittleEndian(btBin.Slice(prop.ByteOffset + (int)(index * 8), 8)),
+            _ => 0
         };
     }
 

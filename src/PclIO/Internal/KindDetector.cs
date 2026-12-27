@@ -64,7 +64,8 @@ internal static class KindDetector
             if (File.Exists(eptPath))
             {
                 using var s = File.OpenRead(eptPath);
-                if (IsEptJsonHeader(s, 0, "ept.json"))
+                // Members past the 64 KiB the probe reads are found in the whole document
+                if (IsEptJsonHeader(s, 0, "ept.json") || HasEptManifestLayout(eptPath, canonical: true))
                     return PclFileKind.Ept;
             }
 
@@ -78,7 +79,7 @@ internal static class KindDetector
         if (filename == "ept.json")
         {
             using var s = File.OpenRead(path);
-            return IsEptJsonHeader(s, 0, "ept.json") ? PclFileKind.Ept : PclFileKind.Unknown;
+            return IsEptJsonHeader(s, 0, "ept.json") || HasEptManifestLayout(path, canonical: true) ? PclFileKind.Ept : PclFileKind.Unknown;
         }
 
         string ext = path.EndsWith(".copc.laz", StringComparison.OrdinalIgnoreCase)
@@ -89,7 +90,7 @@ internal static class KindDetector
             string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
             for (int depth = 0; depth < 5 && dir != null; depth++)
             {
-                if (IsPotreeManifest(Path.Combine(dir, "cloud.js")) || IsPotreeManifest(Path.Combine(dir, "metadata.json")))
+                if (IsPotreeManifest(Path.Join(dir, "cloud.js")) || IsPotreeManifest(Path.Join(dir, "metadata.json")))
                     return PclFileKind.Potree;
                 string? parent = Path.GetDirectoryName(dir);
                 if (parent == dir) break;
@@ -98,7 +99,30 @@ internal static class KindDetector
         }
 
         using var stream = File.OpenRead(path);
-        return Detect(stream, ext);
+        var kind = Detect(stream, ext);
+
+        // A Potree 2.x manifest whose version is malformed still has the 2.x layout; let its reader report the version.
+        // Every other detector comes first, so a file with a signature of its own, or a manifest of another format,
+        // keeps its kind, and only the dataset's own data files lead to such a manifest.
+        // An EPT manifest whose members come after the 64 KiB the probe reads is told by the whole document
+        if (kind == PclFileKind.Unknown && ext == ".json" && HasEptManifestLayout(path))
+            return PclFileKind.Ept;
+        if (kind == PclFileKind.Unknown && filename == "metadata.json" && HasPotree2ManifestLayout(path))
+            return PclFileKind.Potree;
+        if (kind == PclFileKind.Unknown && IsPotree2DataFile(path))
+        {
+            string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            for (int depth = 0; depth < 5 && dir != null; depth++)
+            {
+                if (HasPotree2ManifestLayout(Path.Join(dir, "metadata.json")))
+                    return PclFileKind.Potree;
+                string? parent = Path.GetDirectoryName(dir);
+                if (parent == dir) break;
+                dir = parent;
+            }
+        }
+
+        return kind;
     }
 
     public static PclFileKind Detect(Stream stream, string? extension = null)
@@ -1226,8 +1250,8 @@ internal static class KindDetector
             using var doc = JsonDocument.Parse(buf.AsMemory(start, got - start));
             var root = doc.RootElement;
             return root.ValueKind == JsonValueKind.Object &&
-                   root.TryGetProperty("asset", out _) &&
-                   root.TryGetProperty("root", out _);
+                   TryGetMember(root, "asset", out _) &&
+                   TryGetMember(root, "root", out _);
         }
         catch
         {
@@ -1245,6 +1269,114 @@ internal static class KindDetector
         using var stream = File.OpenRead(path);
         return stream.Length <= MaxPotreeManifestBytes &&
             IsPotreeJsonHeader(stream, 0, Path.GetExtension(path), MaxPotreeManifestBytes);
+    }
+
+    private static string? DecodeOrNull(JsonElement value)
+    {
+        try
+        {
+            return value.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether a file is one of the data files of a Potree 2.x dataset, octree.bin or hierarchy.bin. Only these
+    /// lead to a metadata.json whose version is malformed, so another .bin beside such a manifest keeps its own kind.</summary>
+    internal static bool IsPotree2DataFile(string path) =>
+        Path.GetFileName(path).ToLowerInvariant() is "octree.bin" or "hierarchy.bin";
+
+    /// <summary>A metadata.json with the Potree 2.x layout whatever its version says: a version, a numeric point count, an
+    /// array of attributes, and no octreeDir, that no detector takes for another format. Its reader then reports a
+    /// version that is not a 2.x string.</summary>
+    internal static bool HasPotree2ManifestLayout(string path)
+    {
+        if (!File.Exists(path)) return false;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            if (stream.Length > MaxPotreeManifestBytes) return false;
+            if (Detect(stream, ".json") is not (PclFileKind.Unknown or PclFileKind.Potree)) return false;
+            stream.Position = 0;
+            using var doc = JsonDocument.Parse(stream);
+            var root = doc.RootElement;
+            // A tileset or an EPT manifest that carries the same members, but whose prefix the probe could not judge, is
+            // still a manifest of its own format
+            return root.ValueKind == JsonValueKind.Object &&
+                !(TryGetMember(root, "asset", out _) && TryGetMember(root, "root", out _)) &&
+                !(TryGetMember(root, "bounds", out _) && TryGetMember(root, "schema", out _) && TryGetMember(root, "dataType", out _)) &&
+                TryGetMember(root, "version", out _) &&
+                TryGetMember(root, "points", out var points) && points.ValueKind == JsonValueKind.Number &&
+                TryGetMember(root, "attributes", out var attributes) && attributes.ValueKind == JsonValueKind.Array &&
+                !TryGetMember(root, "octreeDir", out _);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>A JSON file whose whole document is an EPT manifest by its members, bounds of six elements, a schema array
+    /// and a data type the reader reads, where no detector took it for another format. A file named ept.json
+    /// (<paramref name="canonical"/>) is the manifest when it has all three members and two of them have their shape, so
+    /// the reader reports one damaged member, as the probe of its first 64 KiB does.</summary>
+    internal static bool HasEptManifestLayout(string path, bool canonical = false)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            if (stream.Length > MaxPotreeManifestBytes) return false;
+            if (!canonical && Detect(stream, ".json") != PclFileKind.Unknown) return false;
+            stream.Position = 0;
+            using var doc = JsonDocument.Parse(stream);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            bool hasBounds = TryGetMember(root, "bounds", out var bounds);
+            bool hasSchema = TryGetMember(root, "schema", out var schema);
+            bool hasDataType = TryGetMember(root, "dataType", out var dataType);
+            bool boundsShaped = hasBounds && bounds.ValueKind == JsonValueKind.Array && bounds.GetArrayLength() == 6;
+            bool schemaShaped = hasSchema && schema.ValueKind == JsonValueKind.Array;
+            bool dataTypeShaped = hasDataType && dataType.ValueKind == JsonValueKind.String;
+            if (!canonical)
+                return boundsShaped && schemaShaped && dataTypeShaped && DecodeOrNull(dataType) is "laszip" or "binary" or "zstandard";
+            int shaped = (boundsShaped ? 1 : 0) + (schemaShaped ? 1 : 0) + (dataTypeShaped ? 1 : 0);
+            return hasBounds && hasSchema && hasDataType && shaped >= 2;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>A member of a JSON object looked up past names that are not valid text, which a detector cannot read and
+    /// which are never the names it looks for; of repeated members the last counts, as with
+    /// <see cref="JsonElement.TryGetProperty(string, out JsonElement)"/>. The format's reader reports such a name.</summary>
+    private static bool TryGetMember(JsonElement obj, string name, out JsonElement value)
+    {
+        value = default;
+        bool found = false;
+        foreach (var property in obj.EnumerateObject())
+        {
+            bool match;
+            try
+            {
+                match = property.NameEquals(name);
+            }
+            catch (InvalidOperationException)
+            {
+                continue;
+            }
+
+            if (match)
+            {
+                value = property.Value;
+                found = true;
+            }
+        }
+
+        return found;
     }
 
     // Potree manifest: cloud.js (1.x) or metadata.json (2.x)
@@ -1278,25 +1410,26 @@ internal static class KindDetector
             if (root.ValueKind != JsonValueKind.Object)
                 return false;
 
-            // Potree 1.x (cloud.js)
-            if (root.TryGetProperty("octreeDir", out _) &&
-                (root.TryGetProperty("pointAttributes", out _) || root.TryGetProperty("hierarchyStepSize", out _) || root.TryGetProperty("spacing", out _)))
+            // Potree 1.x (cloud.js). Members are looked up past a name that is not valid text, which the reader reports
+            if (TryGetMember(root, "octreeDir", out _) &&
+                (TryGetMember(root, "pointAttributes", out _) || TryGetMember(root, "hierarchyStepSize", out _) || TryGetMember(root, "spacing", out _)))
             {
                 return true;
             }
 
-            // Potree 2.x (metadata.json)
-            if (root.TryGetProperty("version", out var verElem) && verElem.ValueKind == JsonValueKind.String &&
-                verElem.GetString() is { } v && v.StartsWith("2.") &&
-                root.TryGetProperty("points", out _) &&
-                (root.TryGetProperty("hierarchy", out _) || root.TryGetProperty("attributes", out _)))
+            // Potree 2.x (metadata.json). A version that is not valid text is no evidence; such a manifest is found
+            // only from itself or its own data files, through its layout
+            if (TryGetMember(root, "version", out var verElem) && verElem.ValueKind == JsonValueKind.String &&
+                DecodeOrNull(verElem) is { } v && v.StartsWith("2.") &&
+                TryGetMember(root, "points", out _) &&
+                (TryGetMember(root, "hierarchy", out _) || TryGetMember(root, "attributes", out _)))
             {
                 return true;
             }
 
             return false;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return false;
         }
@@ -1346,6 +1479,7 @@ internal static class KindDetector
         if (extension != null && extension != ".json" && !extension.EndsWith("ept.json", StringComparison.OrdinalIgnoreCase))
             return false;
 
+        bool canonical = extension != null && extension.EndsWith("ept.json", StringComparison.OrdinalIgnoreCase);
         long length = stream.CanSeek ? stream.Length : long.MaxValue;
         if (length - origin < 10) return false;
 
@@ -1366,25 +1500,17 @@ internal static class KindDetector
             if (start >= got || buf[start] != (byte)'{')
                 return false;
 
-            if (length - origin <= toRead)
-            {
-                using var doc = JsonDocument.Parse(buf.AsMemory(start, got - start));
-                var root = doc.RootElement;
-                if (root.ValueKind != JsonValueKind.Object) return false;
+            // The manifest's top-level members, read from the whole file or from its first 64 KiB, so text inside a value is
+            // never taken for a member
+            var members = EptMembers(buf.AsSpan(start, got - start), isFinalBlock: length - origin <= toRead, keepOnError: canonical);
+            bool boundsShaped = members.BoundsElements is 6 || (members.BoundsElements is null && members.BoundsIsArray);
+            bool supported = members.DataType is "laszip" or "binary" or "zstandard";
+            if (!canonical) return boundsShaped && members.SchemaIsArray && supported;
 
-                return root.TryGetProperty("bounds", out var bElem) && bElem.ValueKind == JsonValueKind.Array && bElem.GetArrayLength() == 6 &&
-                       root.TryGetProperty("dataType", out var dtElem) && dtElem.ValueKind == JsonValueKind.String &&
-                       dtElem.GetString() is "laszip" or "binary" or "zstandard" &&
-                       root.TryGetProperty("schema", out var sElem) && sElem.ValueKind == JsonValueKind.Array;
-            }
-            else
-            {
-                string text = Encoding.UTF8.GetString(buf, start, got - start);
-                return text.Contains("\"bounds\"") &&
-                       text.Contains("\"dataType\"") &&
-                       (text.Contains("\"laszip\"") || text.Contains("\"binary\"") || text.Contains("\"zstandard\"")) &&
-                       text.Contains("\"schema\"");
-            }
+            // A file named ept.json is the manifest when it has all three members and at least two of them have their
+            // shape, so one damaged member, or an unknown data type, is left to the reader to report
+            int shaped = (boundsShaped ? 1 : 0) + (members.SchemaIsArray ? 1 : 0) + (members.DataTypeIsString ? 1 : 0);
+            return members.HasBounds && members.HasSchema && members.HasDataType && shaped >= 2;
         }
         catch
         {
@@ -1393,6 +1519,99 @@ internal static class KindDetector
         finally
         {
             stream.Position = origin;
+        }
+    }
+
+    private sealed record EptManifestMembers(
+        bool HasBounds, bool BoundsIsArray, int? BoundsElements, bool HasSchema, bool SchemaIsArray, bool HasDataType,
+        bool DataTypeIsString, string? DataType);
+
+    /// <summary>What the top-level members bounds, schema and dataType of a JSON object are, as far as the bytes go: the
+    /// number of bounds elements only once its array has ended. With <paramref name="keepOnError"/>, a syntax error ends
+    /// the reading with the members seen before it, so the reader can report the error; otherwise it throws.</summary>
+    private static EptManifestMembers EptMembers(ReadOnlySpan<byte> json, bool isFinalBlock, bool keepOnError)
+    {
+        var reader = new Utf8JsonReader(json, isFinalBlock, default);
+        bool hasBounds = false, boundsArray = false, hasSchema = false, schemaArray = false, hasDataType = false, dataTypeString = false;
+        int? boundsElements = null;
+        string? dataType = null;
+        string? member = null;
+        int counted = -1;
+        while (Next(ref reader))
+        {
+            if (counted >= 0)
+            {
+                // Inside the bounds array: its elements are the tokens one level down, and it ends one level up
+                if (reader.CurrentDepth == 1 && reader.TokenType == JsonTokenType.EndArray) { boundsElements = counted; counted = -1; }
+                else if (reader.CurrentDepth == 2 && reader.TokenType is not (JsonTokenType.EndArray or JsonTokenType.EndObject)) counted++;
+                continue;
+            }
+
+            if (reader.CurrentDepth == 1 && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                try
+                {
+                    member = reader.ValueTextEquals("bounds") ? "bounds" : reader.ValueTextEquals("schema") ? "schema"
+                        : reader.ValueTextEquals("dataType") ? "dataType" : null;
+                }
+                catch (InvalidOperationException)
+                {
+                    // A name that is not valid text is none of these; the members around it are still read
+                    member = null;
+                }
+
+                continue;
+            }
+
+            if (reader.CurrentDepth != 1 || member is null)
+            {
+                member = reader.CurrentDepth == 1 ? null : member;
+                continue;
+            }
+
+            switch (member)
+            {
+                case "bounds":
+                    hasBounds = true;
+                    boundsArray = reader.TokenType == JsonTokenType.StartArray;
+                    if (boundsArray) counted = 0;
+                    break;
+                case "schema":
+                    hasSchema = true;
+                    schemaArray = reader.TokenType == JsonTokenType.StartArray;
+                    break;
+                case "dataType":
+                    hasDataType = true;
+                    dataTypeString = reader.TokenType == JsonTokenType.String;
+                    if (dataTypeString)
+                    {
+                        try
+                        {
+                            dataType = reader.GetString();
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            // Not valid text: still a string, which the reader reports
+                        }
+                    }
+                    break;
+            }
+
+            member = null;
+        }
+
+        return new EptManifestMembers(hasBounds, boundsArray, boundsElements, hasSchema, schemaArray, hasDataType, dataTypeString, dataType);
+
+        bool Next(ref Utf8JsonReader r)
+        {
+            try
+            {
+                return r.Read();
+            }
+            catch (JsonException) when (keepOnError)
+            {
+                return false;
+            }
         }
     }
 

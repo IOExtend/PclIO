@@ -32,7 +32,7 @@ internal sealed class PotreeBrotliLayout
                 || !sizeValue.TryGetInt32(out int size) || size <= 0)
                 throw FormatError.Corrupted("Potree Brotli attribute metadata is incomplete.");
 
-            string name = nameValue.GetString()!.ToUpperInvariant();
+            string name = JsonValues.String(nameValue, "Potree Brotli attribute name")!.ToUpperInvariant();
 
             // The shared record parser reads these two fields as well, so a supplied value must have the type it expects.
             string? type = null;
@@ -40,7 +40,7 @@ internal sealed class PotreeBrotliLayout
             {
                 if (typeValue.ValueKind != JsonValueKind.String)
                     throw FormatError.Corrupted($"Potree Brotli attribute '{name}' must declare 'type' as a string.");
-                type = typeValue.GetString();
+                type = JsonValues.String(typeValue, $"Potree Brotli attribute '{name}' type");
             }
 
             int? elementCount = null;
