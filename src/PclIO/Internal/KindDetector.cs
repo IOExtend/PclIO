@@ -1145,7 +1145,9 @@ internal static class KindDetector
                 }
                 catch (InvalidOperationException)
                 {
-                    // Another name of the object could not be decoded: look at each name on its own, passing over those
+                    // Another name of the object could not be decoded: look at each name on its own, passing over those,
+                    // and keep the last match, as the lookup does
+                    bool found = false;
                     foreach (var property in element.EnumerateObject())
                     {
                         try
@@ -1158,10 +1160,10 @@ internal static class KindDetector
                         }
 
                         value = property.Value;
-                        return true;
+                        found = true;
                     }
 
-                    return false;
+                    return found;
                 }
             }
 

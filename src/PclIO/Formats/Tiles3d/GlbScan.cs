@@ -422,10 +422,11 @@ public sealed class GlbScan : PclScan
         int componentSize = GetComponentSize(compType);
         if (accOffset % componentSize != 0 || totalOffset % componentSize != 0)
             throw FormatError.Corrupted($"glTF accessor data starts at byte {totalOffset}, which is not a multiple of its {componentSize}-byte component.");
-        // Every accessor read here is a vertex attribute, whose elements start on multiples of 4 bytes: its offsets and its
-        // stride, given or implied by tight packing, are multiples of 4
-        if (accOffset % 4 != 0 || totalOffset % 4 != 0 || stride % 4 != 0)
-            throw FormatError.Corrupted($"glTF vertex attribute data at byte {totalOffset} with a {stride}-byte stride is not aligned to 4 bytes.");
+        // Every accessor read here is a vertex attribute, whose elements start on multiples of 4 bytes within its view: its
+        // offset in the view and its stride, given or implied by tight packing, are multiples of 4 (the view itself may
+        // start anywhere its components fit)
+        if (accOffset % 4 != 0 || stride % 4 != 0)
+            throw FormatError.Corrupted($"glTF vertex attribute at byte {accOffset} of its view with a {stride}-byte stride is not aligned to 4 bytes.");
         if (count > 0 && accOffset + (count - 1) * (long)stride + elementSize > bvLength)
             throw FormatError.Corrupted("Accessor data range extends beyond its bufferView.");
 

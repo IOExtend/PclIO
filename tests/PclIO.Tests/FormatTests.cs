@@ -6966,6 +6966,69 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData(5121, 1, true)]
+    [InlineData(5123, 2, true)]
+    [InlineData(5123, 1, false)]
+    public void Glb_Reads_A_Colour_View_That_Starts_Off_Four_Bytes_Where_Its_Components_Fit(int componentType, int gap, bool reads)
+    {
+        // RGBA colours in a view that starts after the positions and a gap: alignment to four bytes is within the view,
+        // so the view may start anywhere its components start on a multiple of their size
+        var points = new PntsSamplePoint[] { new(1, 2, 3, Color: new PclColor(255, 0, 0, 255)), new(4, 5, 6, Color: new PclColor(0, 255, 0, 255)) };
+        byte[] glb = SyntheticFixtures.CreateSyntheticGlbPoints(points, hasColors: true, colorComponentType: componentType, colorHasAlpha: true);
+        int jsonEnd = 20 + (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12));
+        int binLength = (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(jsonEnd));
+        byte[] old = glb.AsSpan(jsonEnd + 8, binLength).ToArray();
+        byte[] bin = [.. old[..24], .. new byte[gap], .. old[24..]];
+        byte[] edited = GlbWithBin(glb, bin, json =>
+        {
+            var attributes = json["meshes"]![0]!["primitives"]![0]!["attributes"]!;
+            var accessor = json["accessors"]![(int)attributes["COLOR_0"]!]!;
+            json["bufferViews"]![(int)accessor["bufferView"]!]!["byteOffset"] = 24 + gap;
+            json["buffers"]![0]!["byteLength"] = bin.Length;
+        });
+
+        using var dir = new TempDirectory();
+        if (!reads)
+        {
+            AssertGlbFails<InvalidDataException>(dir, edited);
+            return;
+        }
+
+        foreach (PclDocument doc in new PclDocument[] { Tiles3dDocument.Open(dir.Write("offset.glb", edited)), PclFile.Open(dir.Write("offset_generic.glb", edited)) })
+        {
+            var read = doc.ReadAllPoints().ToList();
+            Assert.Equal(new PclColor(255, 0, 0, 255), read[0].Color);
+            Assert.Equal(new PclColor(0, 255, 0, 255), read[1].Color);
+            Assert.Equal(4.0, read[1].X, 4);
+        }
+    }
+
+    [Theory]
+    [InlineData("mode4,mode0", true)]
+    [InlineData("mode0,mode4", false)]
+    public void Glb_Detects_A_Repeated_Mode_By_Its_Last_Value_Beside_A_Name_That_Is_Not_Valid_Text(string order, bool points)
+    {
+        // Two mode properties, then a name that cannot be decoded: the last mode counts, as it does in the reader
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var prim = json["meshes"]![0]!["primitives"]![0]!.AsObject();
+            prim.Remove("mode");
+            prim["MODES"] = 1;
+            prim["NAME"] = 1;
+        });
+        string text = System.Text.Encoding.UTF8.GetString(glb, 20, (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12)));
+        string modes = order == "mode4,mode0" ? "\"mode\":4,\"mode\":0" : "\"mode\":0,\"mode\":4";
+        foreach (bool damaged in new[] { true, false })
+        {
+            string json = text.Replace("\"MODES\":1", modes, StringComparison.Ordinal)
+                .Replace("\"NAME\"", damaged ? "\"\\udc00aaaa\"" : "\"\\u0041aaaa\"", StringComparison.Ordinal);
+            byte[] edited = ReplaceGlbJsonText(glb, json);
+            Assert.Equal(points ? PclFileKind.Tiles3d : PclFileKind.Unknown, PclFile.DetectKind(dir.Write("kind.glb", edited)));
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void Glb_Detects_Points_Whatever_Side_Of_The_Meshes_A_Root_Name_That_Is_Not_Valid_Text_Is(bool nameFirst)
