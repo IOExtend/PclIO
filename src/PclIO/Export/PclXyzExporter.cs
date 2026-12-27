@@ -32,6 +32,8 @@ public static class PclXyzExporter
         ArgumentNullException.ThrowIfNull(writer);
         options ??= PclReadOptions.Default;
 
+        Span<char> row = stackalloc char[ExportValues.FixedCoordinateRowCapacity];
+        bool writeSpan = ExportValues.SupportsSpanRows(writer);
         long written = 0;
         skippedPoints = 0;
         foreach (var pt in doc.ReadAllPoints(options))
@@ -43,15 +45,17 @@ public static class PclXyzExporter
             }
 
             var (x, y, z) = (pt.Position.X, pt.Position.Y, pt.Position.Z);
-            string line;
+            bool formatted;
+            int length;
             if (pt.Color is { } c)
-                line = string.Create(CultureInfo.InvariantCulture, $"{x:F4} {y:F4} {z:F4} {c.R} {c.G} {c.B}\n");
+                formatted = row.TryWrite(CultureInfo.InvariantCulture, $"{x:F4} {y:F4} {z:F4} {c.R} {c.G} {c.B}\n", out length);
             else if (ExportValues.Intensity01(pt.Intensity) is { } intensity)
-                line = string.Create(CultureInfo.InvariantCulture, $"{x:F4} {y:F4} {z:F4} {intensity:F3}\n");
+                formatted = row.TryWrite(CultureInfo.InvariantCulture, $"{x:F4} {y:F4} {z:F4} {intensity:F3}\n", out length);
             else
-                line = string.Create(CultureInfo.InvariantCulture, $"{x:F4} {y:F4} {z:F4}\n");
+                formatted = row.TryWrite(CultureInfo.InvariantCulture, $"{x:F4} {y:F4} {z:F4}\n", out length);
 
-            writer.Write(line);
+            if (!formatted) throw new InvalidOperationException("XYZ row exceeds formatting buffer.");
+            ExportValues.WriteRow(writer, row[..length], writeSpan);
             written++;
         }
 
