@@ -40,7 +40,8 @@ Paths read from a file, such as the scans of a ReCap project, the contents of a 
 Potree 1.x `cloud.js`, are resolved from the folder of the file that names them and only followed inside the folder of the
 file that was opened: an absolute path, or one that leaves that folder with `..`, is rejected (a tileset skips the content
 with a warning). So an external tileset in a subfolder may name a sibling folder of the same dataset, except under a tileset
-opened by a verbatim Windows path (`\\?\`), where `..` is not resolved and such a sibling is reported as missing content. The check is lexical, so symbolic
+opened by a verbatim Windows path (`\\?\`), where `.` and `..` are not resolved and such a sibling is reported as missing content; for the same reason a Potree 1.x
+`octreeDir` of `.` or `./` finds no octree under a `cloud.js` opened that way. The check is lexical, so symbolic
 links and junctions inside the folder are not resolved and count as part of it.
 
 ### LAS export

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using PclIO.Formats.Potree;
 using PclIO.Formats.Tiles3d;
@@ -357,6 +358,40 @@ public sealed class DatasetFolderTests
                 Assert.Contains(doc.Warnings, w => w.Contains("inside the tileset folder", StringComparison.Ordinal));
             }
         }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetShortPathNameW")]
+    private static extern uint GetShortPathName(string longPath, char[] shortPath, uint length);
+
+    // The 8.3 short name Windows gives an existing entry, or null where the volume makes none
+    private static string? ShortName(string path)
+    {
+        var buffer = new char[1024];
+        uint length = GetShortPathName(path, buffer, (uint)buffer.Length);
+        if (length == 0 || length >= buffer.Length) return null;
+        string name = Path.GetFileName(new string(buffer, 0, (int)length));
+        return name.Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase) ? null : name;
+    }
+
+    [Fact]
+    public void Tileset_And_Potree1x_Read_On_Windows_An_Entry_By_Its_Short_Name()
+    {
+        // An 8.3 alias that the file system made for an in-folder tile and an octree folder opens the same entry
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        string tile = Path.GetFullPath(dir.Write("set/LongTileName.pnts", SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)])));
+        string octree = Path.GetFullPath(WritePotreeOctrees(dir, "LongOctreeFolder", ("LongOctreeFolder", 1)));
+        string? shortTile = ShortName(tile);
+        string? shortOctree = ShortName(Path.Join(Path.GetDirectoryName(octree), "LongOctreeFolder"));
+        if (shortTile is null || shortOctree is null) return; // this volume makes no short names
+
+        AssertReadsX(dir.WriteText("set/tileset.json", Tileset("LongTileName.pnts")), 1, p => Tiles3dDocument.Open(p));
+        AssertReadsX(dir.WriteText("set/tileset.json", Tileset(shortTile)), 1, p => Tiles3dDocument.Open(p));
+        AssertReadsX(octree, 1, p => PotreeDocument.Open(p));
+        File.WriteAllText(octree, File.ReadAllText(octree).Replace(
+            "\"octreeDir\": \"LongOctreeFolder\"", $"\"octreeDir\": {JsonSerializer.Serialize(shortOctree)}", StringComparison.Ordinal));
+        Assert.Contains(shortOctree, File.ReadAllText(octree), StringComparison.Ordinal);
+        AssertReadsX(octree, 1, p => PotreeDocument.Open(p));
     }
 
     [Fact]
