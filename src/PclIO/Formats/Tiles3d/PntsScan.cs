@@ -197,7 +197,6 @@ public sealed class PntsScan : PclScan
         try
         {
             ftDoc = JsonDocument.Parse(ftJsonBytes);
-            JsonValues.RequireValidNames(ftDoc.RootElement, "PNTS feature table");
         }
         catch (JsonException ex)
         {
@@ -220,6 +219,8 @@ public sealed class PntsScan : PclScan
 
         using (ftDoc)
         {
+            // Inside the using, so a rejected table still returns the parser's buffer
+            JsonValues.RequireValidNames(ftDoc.RootElement, "PNTS feature table");
             var ftRoot = ftDoc.RootElement;
             if (ftRoot.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Feature table root must be a JSON object.");
@@ -420,7 +421,9 @@ public sealed class PntsScan : PclScan
             {
                 if (propElem.ValueKind == JsonValueKind.Array)
                 {
-                    if (propElem.GetArrayLength() != pointCount) continue;
+                    // One value per point; a channel of another length would be dropped unnoticed
+                    if (propElem.GetArrayLength() != pointCount)
+                        throw FormatError.Corrupted($"PNTS batch table '{name}' has {propElem.GetArrayLength()} values for {pointCount} points.");
                     float[] values = new float[pointCount];
                     int i = 0;
                     foreach (var item in propElem.EnumerateArray())

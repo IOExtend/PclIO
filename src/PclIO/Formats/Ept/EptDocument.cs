@@ -251,9 +251,10 @@ public sealed class EptDocument : PclDocument
                     srs = JsonValues.String(srsElem, "EPT manifest");
                 else if (srsElem.ValueKind == JsonValueKind.Object)
                 {
-                    if (srsElem.TryGetProperty("wkt", out var wktElem) && wktElem.ValueKind == JsonValueKind.String)
-                        srs = JsonValues.String(wktElem, "EPT manifest");
-                    else if (srsElem.TryGetProperty("horizontal", out var hElem) && hElem.ValueKind == JsonValueKind.String)
+                    // A present WKT is text, or null, which leaves the code; a value of another kind is corrupt
+                    if (srsElem.TryGetProperty("wkt", out var wktElem))
+                        srs = JsonValues.String(wktElem, "EPT manifest srs.wkt");
+                    if (srs is null && srsElem.TryGetProperty("horizontal", out var hElem) && hElem.ValueKind == JsonValueKind.String)
                         srs = JsonValues.String(hElem, "EPT manifest");
                 }
             }

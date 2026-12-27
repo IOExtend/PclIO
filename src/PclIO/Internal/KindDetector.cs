@@ -64,7 +64,8 @@ internal static class KindDetector
             if (File.Exists(eptPath))
             {
                 using var s = File.OpenRead(eptPath);
-                if (IsEptJsonHeader(s, 0, "ept.json"))
+                // Members past the 64 KiB the probe reads are found in the whole document
+                if (IsEptJsonHeader(s, 0, "ept.json") || HasEptManifestLayout(eptPath, canonical: true))
                     return PclFileKind.Ept;
             }
 
@@ -78,7 +79,7 @@ internal static class KindDetector
         if (filename == "ept.json")
         {
             using var s = File.OpenRead(path);
-            return IsEptJsonHeader(s, 0, "ept.json") ? PclFileKind.Ept : PclFileKind.Unknown;
+            return IsEptJsonHeader(s, 0, "ept.json") || HasEptManifestLayout(path, canonical: true) ? PclFileKind.Ept : PclFileKind.Unknown;
         }
 
         string ext = path.EndsWith(".copc.laz", StringComparison.OrdinalIgnoreCase)
@@ -1214,8 +1215,8 @@ internal static class KindDetector
             using var doc = JsonDocument.Parse(buf.AsMemory(start, got - start));
             var root = doc.RootElement;
             return root.ValueKind == JsonValueKind.Object &&
-                   root.TryGetProperty("asset", out _) &&
-                   root.TryGetProperty("root", out _);
+                   TryGetMember(root, "asset", out _) &&
+                   TryGetMember(root, "root", out _);
         }
         catch
         {
@@ -1269,12 +1270,12 @@ internal static class KindDetector
             // A tileset or an EPT manifest that carries the same members, but whose prefix the probe could not judge, is
             // still a manifest of its own format
             return root.ValueKind == JsonValueKind.Object &&
-                !(root.TryGetProperty("asset", out _) && root.TryGetProperty("root", out _)) &&
-                !(root.TryGetProperty("bounds", out _) && root.TryGetProperty("schema", out _) && root.TryGetProperty("dataType", out _)) &&
-                root.TryGetProperty("version", out _) &&
-                root.TryGetProperty("points", out var points) && points.ValueKind == JsonValueKind.Number &&
-                root.TryGetProperty("attributes", out var attributes) && attributes.ValueKind == JsonValueKind.Array &&
-                !root.TryGetProperty("octreeDir", out _);
+                !(TryGetMember(root, "asset", out _) && TryGetMember(root, "root", out _)) &&
+                !(TryGetMember(root, "bounds", out _) && TryGetMember(root, "schema", out _) && TryGetMember(root, "dataType", out _)) &&
+                TryGetMember(root, "version", out _) &&
+                TryGetMember(root, "points", out var points) && points.ValueKind == JsonValueKind.Number &&
+                TryGetMember(root, "attributes", out var attributes) && attributes.ValueKind == JsonValueKind.Array &&
+                !TryGetMember(root, "octreeDir", out _);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -1283,27 +1284,64 @@ internal static class KindDetector
     }
 
     /// <summary>A JSON file whose whole document is an EPT manifest by its members, bounds of six elements, a schema array
-    /// and a data type the reader reads, where no detector took it for another format.</summary>
-    internal static bool HasEptManifestLayout(string path)
+    /// and a data type the reader reads, where no detector took it for another format. A file named ept.json
+    /// (<paramref name="canonical"/>) is the manifest when it has all three members and two of them have their shape, so
+    /// the reader reports one damaged member, as the probe of its first 64 KiB does.</summary>
+    internal static bool HasEptManifestLayout(string path, bool canonical = false)
     {
         try
         {
             using var stream = File.OpenRead(path);
             if (stream.Length > MaxPotreeManifestBytes) return false;
-            if (Detect(stream, ".json") != PclFileKind.Unknown) return false;
+            if (!canonical && Detect(stream, ".json") != PclFileKind.Unknown) return false;
             stream.Position = 0;
             using var doc = JsonDocument.Parse(stream);
             var root = doc.RootElement;
-            return root.ValueKind == JsonValueKind.Object &&
-                root.TryGetProperty("bounds", out var bounds) && bounds.ValueKind == JsonValueKind.Array && bounds.GetArrayLength() == 6 &&
-                root.TryGetProperty("schema", out var schema) && schema.ValueKind == JsonValueKind.Array &&
-                root.TryGetProperty("dataType", out var dataType) && dataType.ValueKind == JsonValueKind.String &&
-                DecodeOrNull(dataType) is "laszip" or "binary" or "zstandard";
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            bool hasBounds = TryGetMember(root, "bounds", out var bounds);
+            bool hasSchema = TryGetMember(root, "schema", out var schema);
+            bool hasDataType = TryGetMember(root, "dataType", out var dataType);
+            bool boundsShaped = hasBounds && bounds.ValueKind == JsonValueKind.Array && bounds.GetArrayLength() == 6;
+            bool schemaShaped = hasSchema && schema.ValueKind == JsonValueKind.Array;
+            bool dataTypeShaped = hasDataType && dataType.ValueKind == JsonValueKind.String;
+            if (!canonical)
+                return boundsShaped && schemaShaped && dataTypeShaped && DecodeOrNull(dataType) is "laszip" or "binary" or "zstandard";
+            int shaped = (boundsShaped ? 1 : 0) + (schemaShaped ? 1 : 0) + (dataTypeShaped ? 1 : 0);
+            return hasBounds && hasSchema && hasDataType && shaped >= 2;
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             return false;
         }
+    }
+
+    /// <summary>A member of a JSON object looked up past names that are not valid text, which a detector cannot read and
+    /// which are never the names it looks for; of repeated members the last counts, as with
+    /// <see cref="JsonElement.TryGetProperty(string, out JsonElement)"/>. The format's reader reports such a name.</summary>
+    private static bool TryGetMember(JsonElement obj, string name, out JsonElement value)
+    {
+        value = default;
+        bool found = false;
+        foreach (var property in obj.EnumerateObject())
+        {
+            bool match;
+            try
+            {
+                match = property.NameEquals(name);
+            }
+            catch (InvalidOperationException)
+            {
+                continue;
+            }
+
+            if (match)
+            {
+                value = property.Value;
+                found = true;
+            }
+        }
+
+        return found;
     }
 
     // Potree manifest: cloud.js (1.x) or metadata.json (2.x)
@@ -1337,26 +1375,26 @@ internal static class KindDetector
             if (root.ValueKind != JsonValueKind.Object)
                 return false;
 
-            // Potree 1.x (cloud.js)
-            if (root.TryGetProperty("octreeDir", out _) &&
-                (root.TryGetProperty("pointAttributes", out _) || root.TryGetProperty("hierarchyStepSize", out _) || root.TryGetProperty("spacing", out _)))
+            // Potree 1.x (cloud.js). Members are looked up past a name that is not valid text, which the reader reports
+            if (TryGetMember(root, "octreeDir", out _) &&
+                (TryGetMember(root, "pointAttributes", out _) || TryGetMember(root, "hierarchyStepSize", out _) || TryGetMember(root, "spacing", out _)))
             {
                 return true;
             }
 
             // Potree 2.x (metadata.json). A version that is not valid text is no evidence; such a manifest is found
             // only from itself or its own data files, through its layout
-            if (root.TryGetProperty("version", out var verElem) && verElem.ValueKind == JsonValueKind.String &&
+            if (TryGetMember(root, "version", out var verElem) && verElem.ValueKind == JsonValueKind.String &&
                 DecodeOrNull(verElem) is { } v && v.StartsWith("2.") &&
-                root.TryGetProperty("points", out _) &&
-                (root.TryGetProperty("hierarchy", out _) || root.TryGetProperty("attributes", out _)))
+                TryGetMember(root, "points", out _) &&
+                (TryGetMember(root, "hierarchy", out _) || TryGetMember(root, "attributes", out _)))
             {
                 return true;
             }
 
             return false;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return false;
         }

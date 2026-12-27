@@ -675,6 +675,134 @@ public class JsonValueTypeTests
             Assert.Equal(1, Assert.Single(open(path).ReadAllPoints()).X, 6);
     }
 
+    [Fact]
+    public void A_Long_Ept_Manifest_Named_Ept_Json_Is_Read_From_The_File_And_Its_Folder()
+    {
+        // Its members come after the 64 KiB the probe reads, behind a catalog that names them: the whole document tells
+        // it as EPT under its canonical name too, and with one damaged member it is still EPT, for the reader to report
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+        dir.WriteText("ds/ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ds/ept-data/0-0-0-0.{ext}", data);
+        string Padded(Action<JsonObject>? damage = null)
+        {
+            var padded = new JsonObject
+            {
+                ["catalog"] = new JsonObject { ["bounds"] = 1, ["schema"] = 1, ["dataType"] = "binary" },
+                ["description"] = new string('d', 70_000),
+            };
+            foreach (var (key, value) in JsonNode.Parse(manifest)!.AsObject().ToList())
+                padded[key] = value?.DeepClone();
+            damage?.Invoke(padded);
+            return padded.ToJsonString();
+        }
+
+        string path = dir.WriteText("ds/ept.json", Padded());
+        string folder = Path.GetDirectoryName(path)!;
+        Assert.Equal(PclFileKind.Ept, PclFile.DetectKind(path));
+        Assert.Equal(PclFileKind.Ept, PclFile.DetectKind(folder));
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => EptDocument.Open(path), () => PclFile.Open(path), () => PclFile.Open(folder) })
+            Assert.Equal(1, Assert.Single(open().ReadAllPoints()).X, 6);
+
+        dir.WriteText("ds/ept.json", Padded(json => json["dataType"] = 5));
+        Assert.Equal(PclFileKind.Ept, PclFile.DetectKind(path));
+        AssertCorruptThroughBothOpeners(path, p => EptDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("\\uD800nameSuffix", false)]
+    [InlineData("\\uD83D\\uDE00name", true)]
+    public void Potree2_And_Ept_Manifests_With_A_Property_Name_That_Is_Not_Valid_Text_Are_Detected_And_Reported(string escape, bool reads)
+    {
+        // An extra top-level name: detection looks past it, and the reader reports it as corrupt
+        const string placeholder = "zzzzzzzzzzzzzzzz";
+        using var dir = new TempDirectory();
+        var (metadata, record) = SyntheticFixtures.CreateSyntheticPotree2x([new(42, 43, 44)], PclVector3.One, PclVector3.Zero);
+        string bin = dir.Write("potree/octree.bin", record);
+        string meta = dir.Write("potree/metadata.json",
+            WithPlaceholder(Encoding.UTF8.GetBytes(Edit(metadata, json => json[placeholder] = 0)), placeholder, escape));
+        foreach (string path in new[] { meta, bin })
+        {
+            if (reads)
+            {
+                Assert.Equal(42, Assert.Single(PotreeDocument.Open(path).ReadAllPoints()).X, 6);
+                Assert.Equal(42, Assert.Single(PclFile.Open(path).ReadAllPoints()).X, 6);
+            }
+            else
+            {
+                AssertCorruptThroughBothOpeners(path, p => PotreeDocument.Open(p));
+            }
+        }
+
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+        dir.WriteText("ept/ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept/ept-data/0-0-0-0.{ext}", data);
+        string ept = dir.Write("ept/cloud.json",
+            WithPlaceholder(Encoding.UTF8.GetBytes(Edit(manifest, json => json[placeholder] = 0)), placeholder, escape));
+        if (reads)
+        {
+            Assert.Equal(1, Assert.Single(EptDocument.Open(ept).ReadAllPoints()).X, 6);
+            Assert.Equal(1, Assert.Single(PclFile.Open(ept).ReadAllPoints()).X, 6);
+        }
+        else
+        {
+            AssertCorruptThroughBothOpeners(ept, p => EptDocument.Open(p));
+        }
+    }
+
+    [Theory]
+    [InlineData("{}", false)]
+    [InlineData("1", false)]
+    [InlineData("null", true)]
+    [InlineData("\"WKT\"", true)]
+    public void Ept_Rejects_A_Present_Wkt_That_Is_Not_Text(string wkt, bool reads)
+    {
+        using var dir = new TempDirectory();
+        var (manifest, hierarchy, data, ext) = SyntheticFixtures.CreateSyntheticEpt([new(1, 2, 3)], dataType: "binary");
+        dir.WriteText("ept-hierarchy/0-0-0-0.json", hierarchy);
+        dir.Write($"ept-data/0-0-0-0.{ext}", data);
+        string path = dir.WriteText("ept.json", Edit(manifest, json =>
+            json["srs"] = JsonNode.Parse($"{{\"wkt\":{wkt},\"horizontal\":\"32632\"}}")));
+        if (!reads)
+        {
+            AssertCorruptThroughBothOpeners(path, p => EptDocument.Open(p));
+            return;
+        }
+
+        var document = EptDocument.Open(path);
+        // A null WKT leaves the horizontal code
+        Assert.Equal(wkt == "null" ? "32632" : "WKT", document.Srs);
+        Assert.Single(document.ReadAllPoints());
+    }
+
+    [Theory]
+    [InlineData("[0.5,0.75]", true)]
+    [InlineData("[0.5]", false)]
+    [InlineData("[0.5,0.75,1]", false)]
+    [InlineData(null, true)]
+    public void Pnts_Rejects_A_Json_Batch_Array_With_Another_Length_Than_The_Point_Count(string? values, bool reads)
+    {
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts(
+            [new(1, 2, 3, Intensity: 0.5f), new(4, 5, 6, Intensity: 0.75f)], hasIntensity: true, intensityBinary: false);
+        byte[] edited = EditPntsBatchTable(pnts, json =>
+        {
+            if (values is null) json.AsObject().Remove("Intensity");
+            else json["Intensity"] = JsonNode.Parse(values);
+        });
+        string path = dir.Write("tile.pnts", edited);
+        if (!reads)
+        {
+            AssertCorruptThroughBothOpeners(path, p => Tiles3dDocument.Open(p));
+            return;
+        }
+
+        var read = PclFile.Open(path).ReadAllPoints().ToList();
+        Assert.Equal(2, read.Count);
+        if (values is null) Assert.All(read, point => Assert.Null(point.Intensity));
+        else Assert.Equal([0.5f, 0.75f], read.Select(point => point.Intensity!.Value));
+    }
+
     // A tile whose bytes hold a 16-byte placeholder, replaced in place by a JSON name escape of the same length
     private static byte[] WithPlaceholder(byte[] bytes, string placeholder, string escape)
     {

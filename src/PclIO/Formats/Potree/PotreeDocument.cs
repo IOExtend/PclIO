@@ -216,6 +216,8 @@ public sealed class PotreeDocument : PclDocument
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Potree manifest root must be a JSON object.");
+            // Every name is decoded before any lookup, so one that is not valid text is corrupt wherever it stands
+            JsonValues.RequireValidNames(root, "Potree manifest");
 
             string version = root.TryGetProperty("version", out var vElem) ? JsonValues.Text(vElem, "Potree metadata version") : "1.0";
             string octreeDir = root.TryGetProperty("octreeDir", out var odElem) ? JsonValues.Text(odElem, "Potree metadata octreeDir") : "data";
@@ -343,6 +345,8 @@ public sealed class PotreeDocument : PclDocument
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 throw FormatError.Corrupted("Potree metadata root must be a JSON object.");
+            // Every name is decoded before any lookup, so one that is not valid text is corrupt wherever it stands
+            JsonValues.RequireValidNames(root, "Potree metadata");
 
             // An absent version is taken for 2.0; a present one must be a 2.x string, and a null is corrupt
             string version = "2.0";
