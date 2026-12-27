@@ -259,18 +259,49 @@ public sealed class DatasetFolderTests
     }
 
     [Theory]
-    [InlineData("octree ")]
-    [InlineData("octree.")]
-    [InlineData("sub /octree")]
-    public void Potree1x_RefusesOnWindowsAnOctreeFolderNameThatWindowsWouldChange(string octreeDir)
+    [InlineData("octree ", "octree", false)]
+    [InlineData("octree.", "octree", false)]
+    [InlineData("sub /octree", "sub/octree", false)]
+    [InlineData("octree ", "octree", true)]
+    [InlineData("sub./octree", "sub/octree", true)]
+    public void Potree1x_ReadsOnWindowsAnOctreeFolderWhoseNameEndsInASpaceOrADot(string octreeDir, string sibling, bool verbatim)
     {
-        // Windows drops the trailing space or dot, so the name would open the sibling folder without them
+        // Windows keeps such a folder name when a file inside it is opened, so the named folder is read and not the
+        // sibling without the space or dot, also with the manifest opened by a verbatim path
         if (!OperatingSystem.IsWindows()) return;
         using var dir = new TempDirectory();
-        string sibling = octreeDir.Replace(" ", "", StringComparison.Ordinal).Replace("octree.", "octree", StringComparison.Ordinal);
-        string path = WritePotreeOctrees(dir, octreeDir, (sibling, 9));
-        foreach (Func<string, PclDocument> open in new Func<string, PclDocument>[] { p => PotreeDocument.Open(p), p => PclFile.Open(p) })
-            Assert.IsType<InvalidDataException>(Record.Exception(() => open(path).ReadAllPoints().ToList()));
+        string path = WritePotreeOctrees(dir, octreeDir, (octreeDir, 1), (sibling, 9));
+        AssertReadsX(verbatim ? @"\\?\" + path : path, 1, p => PotreeDocument.Open(p));
+    }
+
+    [Fact]
+    public void Tileset_ReadsOnWindowsATileInAFolderWhoseNameEndsInASpace()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        dir.Write("set/sub /a.pnts", SyntheticFixtures.CreateSyntheticPnts([new(1, 2, 3)]));
+        dir.Write("set/sub/a.pnts", SyntheticFixtures.CreateSyntheticPnts([new(9, 2, 3)]));
+        AssertReadsX(dir.WriteText("set/tileset.json", Tileset("sub /a.pnts")), 1, p => Tiles3dDocument.Open(p));
+    }
+
+    [Theory]
+    [InlineData("a.pnts ")]
+    [InlineData("a.pnts.")]
+    public void Tileset_DoesNotReadOnWindowsATileWhoseOwnNameWindowsWouldChange(string uri)
+    {
+        // Windows drops the space or dot that ends the file's own name, so the path would read the sibling without them
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        dir.Write("set/a.pnts", SyntheticFixtures.CreateSyntheticPnts([new(9, 2, 3)]));
+        string path = dir.WriteText("set/tileset.json", Tileset(uri));
+        foreach (PclDocument doc in new PclDocument[] { Tiles3dDocument.Open(path), PclFile.Open(path) })
+        {
+            using (doc)
+            {
+                Assert.Empty(doc.ReadAllPoints());
+                Assert.Contains(doc.Warnings, w => w.Contains("inside the tileset folder", StringComparison.Ordinal));
+            }
+        }
     }
 
     [Fact]
