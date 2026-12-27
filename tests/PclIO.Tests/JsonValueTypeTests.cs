@@ -803,6 +803,29 @@ public class JsonValueTypeTests
         else Assert.Equal([0.5f, 0.75f], read.Select(point => point.Intensity!.Value));
     }
 
+    [Fact]
+    public void Pnts_With_Batch_Ids_Opens_With_A_Json_Batch_Array_That_Has_A_Value_Per_Batch()
+    {
+        // With BATCH_ID the batch table holds BATCH_LENGTH values, not one per point: valid, and not a point channel
+        using var dir = new TempDirectory();
+        byte[] pnts = SyntheticFixtures.CreateSyntheticPnts(
+            [new(1, 2, 3, Intensity: 0.5f), new(4, 5, 6, Intensity: 0.75f)], hasIntensity: true, intensityBinary: false);
+        byte[] edited = EditPntsBatchTable(pnts, json => json["Intensity"] = JsonNode.Parse("[0.5]"));
+        edited = EditPntsFeatureTable(edited, json =>
+        {
+            json["BATCH_LENGTH"] = 1;
+            json["BATCH_ID"] = JsonNode.Parse("{\"byteOffset\":0,\"componentType\":\"UNSIGNED_BYTE\"}");
+        });
+        string path = dir.Write("tile.pnts", edited);
+
+        foreach (Func<PclDocument> open in new Func<PclDocument>[] { () => Tiles3dDocument.Open(path), () => PclFile.Open(path) })
+        {
+            var read = open().ReadAllPoints().ToList();
+            Assert.Equal(2, read.Count);
+            Assert.All(read, point => Assert.Null(point.Intensity));
+        }
+    }
+
     // A tile whose bytes hold a 16-byte placeholder, replaced in place by a JSON name escape of the same length
     private static byte[] WithPlaceholder(byte[] bytes, string placeholder, string escape)
     {
