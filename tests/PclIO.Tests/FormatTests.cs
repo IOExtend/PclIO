@@ -7129,9 +7129,13 @@ public sealed class FormatTests
     [InlineData(false, "decimalView")]
     [InlineData(true, "morphTarget")]
     [InlineData(false, "morphTarget")]
+    [InlineData(true, "zeroWeightMorph")]
+    [InlineData(true, "weightedMorph")]
+    [InlineData(true, "nodeWeightedMorph")]
     public void Glb_Reads_Interleaved_Positions_And_Normals_Only_With_A_Stated_Stride(bool stride, string spelling)
     {
-        // The second accessor is named as NORMAL, or as a morph target's POSITION delta, in any integer spelling
+        // The second accessor is named as NORMAL, or as a morph target's POSITION delta, in any integer spelling; a
+        // target with a stored nonzero weight, on the mesh or on its node, would move the points and is refused
         // POSITION and NORMAL interleaved in one 48-byte view: the stride between elements is 24, not the element size
         float[] values = [1, 2, 3, 0, 1, 0, 4, 5, 6, 0, 0, 1];
         var bin = new byte[48];
@@ -7155,8 +7159,20 @@ public sealed class FormatTests
                 ["type"] = "VEC3",
             });
             int second = accessors.Count - 1;
-            if (spelling == "morphTarget")
+            if (spelling.EndsWith("Morph", StringComparison.Ordinal) || spelling == "morphTarget")
+            {
+                // A morph POSITION accessor states its bounds, as glTF requires
+                accessors[second]!["min"] = System.Text.Json.Nodes.JsonNode.Parse("[0,0,0]");
+                accessors[second]!["max"] = System.Text.Json.Nodes.JsonNode.Parse("[0,1,1]");
                 json["meshes"]![0]!["primitives"]![0]!["targets"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["POSITION"] = second });
+                if (spelling == "zeroWeightMorph") json["meshes"]![0]!["weights"] = System.Text.Json.Nodes.JsonNode.Parse("[0]");
+                if (spelling == "weightedMorph") json["meshes"]![0]!["weights"] = System.Text.Json.Nodes.JsonNode.Parse("[1]");
+                if (spelling == "nodeWeightedMorph")
+                {
+                    json["meshes"]![0]!["weights"] = System.Text.Json.Nodes.JsonNode.Parse("[0]");
+                    json["nodes"] = System.Text.Json.Nodes.JsonNode.Parse("[{\"mesh\":0,\"weights\":[1]}]");
+                }
+            }
             else
                 attributes["NORMAL"] = spelling == "exponentAttribute" ? System.Text.Json.Nodes.JsonNode.Parse($"{second}e0") : second;
             json["buffers"]![0]!["byteLength"] = 48;
@@ -7169,6 +7185,12 @@ public sealed class FormatTests
             return;
         }
 
+        if (spelling is "weightedMorph" or "nodeWeightedMorph")
+        {
+            AssertGlbFails<NotSupportedException>(dir, glb);
+            return;
+        }
+
         foreach (var read in new[]
         {
             Tiles3dDocument.Open(dir.Write("interleaved.glb", glb)).ReadAllPoints().ToList(),
@@ -7176,8 +7198,95 @@ public sealed class FormatTests
         })
         {
             Assert.Equal((4.0, 5.0, 6.0), (read[1].X, read[1].Y, read[1].Z));
-            if (spelling != "morphTarget") Assert.Equal(new PclVector3(0, 0, 1), read[1].Normal);
+            if (!spelling.Contains("orph", StringComparison.Ordinal)) Assert.Equal(new PclVector3(0, 0, 1), read[1].Normal);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Glb_Counts_A_Repeated_Attribute_Name_By_Its_Last_Value(bool repeated)
+    {
+        // Accessor 1 reads the same unstrided view as POSITION; named first by a repeated POSITION, it is not the one
+        // read, so the view is read by one accessor and the file opens as it does with the name given once
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+            json["accessors"]!.AsArray().Add(json["accessors"]![0]!.DeepClone()));
+        string text = System.Text.Encoding.UTF8.GetString(glb, 20, (int)BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12)));
+        Assert.Contains("\"POSITION\":0", text, StringComparison.Ordinal);
+        if (repeated) glb = ReplaceGlbJsonText(glb, text.Replace("\"POSITION\":0", "\"POSITION\":1,\"POSITION\":0", StringComparison.Ordinal));
+        using var dir = new TempDirectory();
+        Assert.Equal([1.0, 4.0], Tiles3dDocument.Open(dir.Write("typed.glb", glb)).ReadAllPoints().Select(p => Math.Round(p.X, 4)));
+        Assert.Equal([1.0, 4.0], PclFile.Open(dir.Write("generic.glb", glb)).ReadAllPoints().Select(p => Math.Round(p.X, 4)));
+    }
+
+    [Theory]
+    [InlineData("[1,2,3]", "[4,5,6]", true)]
+    [InlineData("[1,2,3]", null, false)]
+    [InlineData(null, "[4,5,6]", false)]
+    [InlineData("[1,2,3]", "[0,5,6]", false)]
+    public void Glb_Rejects_Position_Bounds_That_Are_Missing_Or_Inverted(string? min, string? max, bool reads)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var accessor = json["accessors"]![0]!.AsObject();
+            accessor.Remove("min");
+            accessor.Remove("max");
+            if (min is not null) accessor["min"] = System.Text.Json.Nodes.JsonNode.Parse(min);
+            if (max is not null) accessor["max"] = System.Text.Json.Nodes.JsonNode.Parse(max);
+        });
+        if (reads) Assert.Equal(2, Tiles3dDocument.Open(dir.Write("bounded.glb", glb)).ReadAllPoints().Count());
+        else AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Theory]
+    [InlineData("{\"rotation\":[0,0,0.7071068,0.7071068]}", true)]
+    [InlineData("{\"rotation\":[0,0,0.5,0.5]}", false)]
+    [InlineData("{\"matrix\":[1,0,0,0, 0,1,0,0, 0,0,1,0, 10,0,0,1]}", true)]
+    [InlineData("{\"matrix\":[1,0,0,1, 0,1,0,0, 0,0,1,0, 10,0,0,1]}", false)]
+    [InlineData("{\"matrix\":[1,0,0,0, 0,1,0,0, 0,0,1,0, 10,0,0,2]}", false)]
+    public void Glb_Rejects_A_Node_Rotation_That_Is_Not_Unit_Or_A_Matrix_That_Is_Not_Affine(string transform, bool reads)
+    {
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var node = System.Text.Json.Nodes.JsonNode.Parse(transform)!.AsObject();
+            node["mesh"] = 0;
+            json["nodes"] = new System.Text.Json.Nodes.JsonArray(node);
+        });
+        if (reads) Assert.Equal(2, Tiles3dDocument.Open(dir.Write("placed.glb", glb)).ReadAllPoints().Count());
+        else AssertGlbFails<InvalidDataException>(dir, glb);
+    }
+
+    [Theory]
+    [InlineData("TEXCOORD_0", 2, true)]
+    [InlineData("TEXCOORD_0", 1, false)]
+    [InlineData("_CUSTOM", 3, false)]
+    [InlineData("target", 1, false)]
+    public void Glb_Rejects_A_Declared_Attribute_Whose_Count_Is_Not_The_Point_Count(string name, int count, bool reads)
+    {
+        // An attribute the reader does not decode, in a view of its own, or a morph target's, still has one element per point
+        using var dir = new TempDirectory();
+        byte[] glb = EditGlbJson(SyntheticFixtures.CreateSyntheticGlbPoints(TwoGlbPoints), json =>
+        {
+            var views = json["bufferViews"]!.AsArray();
+            views.Add(new System.Text.Json.Nodes.JsonObject { ["buffer"] = 0, ["byteOffset"] = 0, ["byteLength"] = 24 });
+            var accessors = json["accessors"]!.AsArray();
+            accessors.Add(new System.Text.Json.Nodes.JsonObject
+            {
+                ["bufferView"] = views.Count - 1,
+                ["componentType"] = 5126,
+                ["count"] = count,
+                ["type"] = name == "target" ? "VEC3" : "VEC2",
+            });
+            var primitive = json["meshes"]![0]!["primitives"]![0]!;
+            if (name == "target")
+                primitive["targets"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["POSITION"] = accessors.Count - 1 });
+            else
+                primitive["attributes"]![name] = accessors.Count - 1;
+        });
+        if (reads) Assert.Equal(2, Tiles3dDocument.Open(dir.Write("attributes.glb", glb)).ReadAllPoints().Count());
+        else AssertGlbFails<InvalidDataException>(dir, glb);
     }
 
     [Fact]
@@ -7610,8 +7719,9 @@ public sealed class FormatTests
         {
             var accessor = json["accessors"]![0]!;
             accessor["count"] = 1;
-            accessor.AsObject().Remove("min");
-            accessor.AsObject().Remove("max");
+            // The bounds of the one point read four bytes in, (2, 3, 4)
+            accessor["min"] = System.Text.Json.Nodes.JsonNode.Parse("[2,3,4]");
+            accessor["max"] = System.Text.Json.Nodes.JsonNode.Parse("[2,3,4]");
             if (where == "accessor")
             {
                 accessor["byteOffset"] = offset;

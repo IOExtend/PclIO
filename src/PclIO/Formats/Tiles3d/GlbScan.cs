@@ -196,7 +196,7 @@ public sealed class GlbScan : PclScan
             {
                 // Every name is decoded first, so one that is not valid text is refused wherever it stands, not only
                 // where a lookup happens to decode it
-                RequireValidNames(doc.RootElement);
+                RequireValidNames(jsonBytes);
                 return ReadScans(doc.RootElement, filePath, binChunkOffset, binChunkLen, binTail, parentTransform, scanIdPrefix);
             }
             catch (InvalidOperationException)
@@ -207,26 +207,25 @@ public sealed class GlbScan : PclScan
         }
     }
 
-    // Decodes every property name of a JSON value, at any depth; one that is not valid text throws InvalidOperationException.
-    // Children are visited one at a time, so the walk holds no more than the nesting depth, which the parser bounds
-    private static void RequireValidNames(JsonElement value)
+    // Decodes every escaped property name of a JSON chunk whose UTF-8 is already checked; one that is not valid text, such
+    // as a lone surrogate escape, throws InvalidOperationException. A name with no escape is valid as it stands, so it is
+    // not decoded, and the token walk allocates nothing per name or per value
+    private static void RequireValidNames(ReadOnlySpan<byte> json)
     {
-        if (value.ValueKind == JsonValueKind.Array)
+        if (json.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) json = json[3..];
+        var reader = new Utf8JsonReader(json);
+        while (reader.Read())
         {
-            // The kind is checked inside the loop: a Where would allocate an iterator for every array on the way
-            foreach (var item in value.EnumerateArray())
-            {
-                if (item.ValueKind is JsonValueKind.Array or JsonValueKind.Object) RequireValidNames(item);
-            }
+            if (reader.TokenType == JsonTokenType.PropertyName && reader.ValueIsEscaped) _ = reader.GetString();
         }
-        else if (value.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var property in value.EnumerateObject())
-            {
-                _ = property.Name;
-                RequireValidNames(property.Value);
-            }
-        }
+    }
+
+    // The members of a JSON object by name, of repeated names the last, as glTF reads them
+    private static Dictionary<string, JsonElement> LastMembers(JsonElement obj)
+    {
+        var members = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var member in obj.EnumerateObject()) members[member.Name] = member.Value;
+        return members;
     }
 
     // The bufferViews that two or more distinct vertex accessors read, which glTF requires to state their byteStride:
@@ -237,7 +236,8 @@ public sealed class GlbScan : PclScan
         // Indices are read with the same integer rule as the accessors themselves, so "1e0" names accessor 1 here too
         void Count(JsonElement attributes)
         {
-            foreach (var attribute in attributes.EnumerateObject())
+            // Each semantic names the accessor of its last value, so a repeated name counts once
+            foreach (var attribute in LastMembers(attributes))
             {
                 if (attribute.Value.ValueKind != JsonValueKind.Number || !TryGetIntegral(attribute.Value, out int index) ||
                     index < 0 || index >= accessors.Length || accessors[index].ValueKind != JsonValueKind.Object ||
@@ -298,6 +298,8 @@ public sealed class GlbScan : PclScan
 
             // Build node transform mapping: meshIndex -> PclTransform
             var meshTransforms = new Dictionary<int, PclTransform>();
+            // For each mesh: whether a node that names it states nonzero weights of its own, and whether one uses the mesh's
+            var meshWeightUse = new Dictionary<int, (bool NodeWeighted, bool MeshWeightsUsed)>();
             if (root.TryGetProperty("nodes", out var nodesElem))
             {
                 if (nodesElem.ValueKind != JsonValueKind.Array)
@@ -306,8 +308,16 @@ public sealed class GlbScan : PclScan
                 {
                     // Every node's transform is checked, also a node with no mesh of its own, such as a parent
                     var t = ParseNodeTransform(RequireObject(node, "glTF node"));
+                    bool weighted = HasNonZeroWeight(node);
                     if (TryIndex(node, "mesh", meshesElem.GetArrayLength(), "node mesh", out int mIdx))
+                    {
                         meshTransforms[mIdx] = t;
+                        // A node's weights take the place of its mesh's; a node with none uses the mesh's own
+                        var use = meshWeightUse.GetValueOrDefault(mIdx);
+                        meshWeightUse[mIdx] = node.TryGetProperty("weights", out _)
+                            ? use with { NodeWeighted = use.NodeWeighted || weighted }
+                            : use with { MeshWeightsUsed = true };
+                    }
                 }
             }
 
@@ -361,10 +371,12 @@ public sealed class GlbScan : PclScan
                         var posAcc = accessors[posAccIdx];
                         double[]? min = JsonVector(posAcc, "min", 3, "POSITION accessor min");
                         double[]? max = JsonVector(posAcc, "max", 3, "POSITION accessor max");
-                        if (min is not null && max is not null)
-                        {
-                            bounds = new PclBounds(new PclVector3(min[0], min[1], min[2]), new PclVector3(max[0], max[1], max[2]));
-                        }
+                        // glTF requires both bounds of POSITION, each no greater than the other's matching component
+                        if (min is null || max is null)
+                            throw FormatError.Corrupted("glTF POSITION accessor must have both min and max.");
+                        if (min[0] > max[0] || min[1] > max[1] || min[2] > max[2])
+                            throw FormatError.Corrupted("glTF POSITION accessor min is greater than its max.");
+                        bounds = new PclBounds(new PclVector3(min[0], min[1], min[2]), new PclVector3(max[0], max[1], max[2]));
 
                         // Optional COLOR_0
                         AccessorDesc? colDesc = null;
@@ -403,6 +415,46 @@ public sealed class GlbScan : PclScan
                                 throw FormatError.Unsupported("glTF intensity accessor must be a SCALAR of FLOAT, UNSIGNED_BYTE or UNSIGNED_SHORT.");
                             RequireCount(intDesc, posDesc, "intensity");
                         }
+
+                        // Every other declared attribute, and each morph target's, has one element per point too; their data
+                        // is not read, so only the accessor and its count are checked
+                        string intensityName = attrs.TryGetProperty("_INTENSITY", out _) ? "_INTENSITY" : "INTENSITY";
+                        var counted = new List<(string Name, JsonElement Value)>();
+                        foreach (var (name, value) in LastMembers(attrs))
+                        {
+                            if (name is not ("POSITION" or "COLOR_0" or "NORMAL") && name != intensityName) counted.Add((name, value));
+                        }
+
+                        bool hasTargets = false;
+                        if (prim.TryGetProperty("targets", out var targets))
+                        {
+                            if (targets.ValueKind != JsonValueKind.Array)
+                                throw FormatError.Corrupted("glTF primitive 'targets' must be an array.");
+                            foreach (var target in targets.EnumerateArray())
+                            {
+                                hasTargets = true;
+                                foreach (var (name, value) in LastMembers(RequireObject(target, "glTF morph target")))
+                                    counted.Add(("morph target " + name, value));
+                            }
+                        }
+
+                        foreach (var (name, value) in counted)
+                        {
+                            if (!TryGetIntegral(value, out int index) || index < 0 || index >= accessors.Length)
+                                throw FormatError.Corrupted($"glTF {name} accessor index is not an accessor.");
+                            var accessor = RequireObject(accessors[index], "glTF accessor");
+                            if (JsonInt(accessor, "count", -1) != posDesc.Count)
+                                throw FormatError.Corrupted($"glTF {name} accessor does not have one element for each of the {posDesc.Count} positions.");
+                        }
+
+                        // Morph targets move the points by their weights; only the base shape is read, so a shape whose
+                        // stored weights move it is refused rather than read unmoved
+                        bool meshWeighted = HasNonZeroWeight(mesh);
+                        bool weightedMorph = meshWeightUse.TryGetValue(meshIndex, out var weightUse)
+                            ? weightUse.NodeWeighted || (weightUse.MeshWeightsUsed && meshWeighted)
+                            : meshWeighted;
+                        if (hasTargets && weightedMorph)
+                            throw FormatError.Unsupported("glTF point primitives with weighted morph targets are not supported.");
 
                         // Transform
                         PclTransform scanTransform = PclTransform.Identity;
@@ -672,6 +724,18 @@ public sealed class GlbScan : PclScan
         _ => 1
     };
 
+    // Whether a mesh or node states a morph weight other than zero; weights that are not an array of finite numbers are corrupt
+    private static bool HasNonZeroWeight(JsonElement owner)
+    {
+        if (!owner.TryGetProperty("weights", out var weights)) return false;
+        if (weights.ValueKind != JsonValueKind.Array)
+            throw FormatError.Corrupted("glTF 'weights' must be an array of numbers.");
+        bool nonZero = false;
+        foreach (var weight in weights.EnumerateArray())
+            nonZero |= JsonNumber(weight, "weights") != 0;
+        return nonZero;
+    }
+
     private static PclTransform ParseNodeTransform(JsonElement node)
     {
         if (JsonVector(node, "matrix", 16, "node matrix") is { } colMajor)
@@ -679,6 +743,10 @@ public sealed class GlbScan : PclScan
             // A node holds a matrix or local translation, rotation and scale, not both
             if (node.TryGetProperty("translation", out _) || node.TryGetProperty("rotation", out _) || node.TryGetProperty("scale", out _))
                 throw FormatError.Corrupted("glTF node has both a matrix and a translation, rotation or scale.");
+            // A node matrix is affine: its last row, the fourth element of each column, is (0, 0, 0, 1); a perspective term
+            // would be dropped
+            if (colMajor[3] != 0 || colMajor[7] != 0 || colMajor[11] != 0 || colMajor[15] != 1)
+                throw FormatError.Corrupted("glTF node matrix is not affine: its last row must be (0, 0, 0, 1).");
             double[] rowMajor = Tiles3dDocument.ColumnMajorToRowMajor(colMajor);
             return new PclTransform { Matrix4x4 = rowMajor };
         }
@@ -700,7 +768,8 @@ public sealed class GlbScan : PclScan
         {
             // glTF uses a unit quaternion (X,Y,Z,W) and applies scale, rotation, then translation.
             double norm = Math.Sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-            if (!(norm > 0) || !double.IsFinite(norm))
+            // A stored rotation is a unit quaternion; a small difference from rounding is normalized, a larger one is corrupt
+            if (!double.IsFinite(norm) || Math.Abs(norm - 1) > 1e-3)
                 throw FormatError.Corrupted("glTF node rotation must be a unit quaternion.");
             double x = q[0] / norm, y = q[1] / norm, z = q[2] / norm, w = q[3] / norm;
 
