@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PclLazExporter` and the CLI format `laz` (or an output ending in `.laz`) write LASzip compressed LAS with an encoder of PclIO's own, no LASzip needed (#49). The records are those of `PclLasExporter` with the same `PclLasOptions`: LAS 1.2 point format 2 with the pointwise chunked compressor (POINT10 and RGB12 items), LAS 1.4 point formats 6 to 8 with the layered chunked compressor (Point14, RGB14 and RGBNIR14, version 3), in chunks of 50,000 points. `--las14` writes format 7 as for LAS. The output stream does not need to be seekable; then the chunk table offset is stored at the end of the file, as LASzip does for streams.
 - Read supported Brotli-compressed point nodes in Potree 2.x datasets.
 
 ### Changed
