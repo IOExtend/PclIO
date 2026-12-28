@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - LAS 1.4 export writes the source WKT coordinate system as an OGC WKT record with the WKT global encoding bit
   and fails when no usable WKT is available.
 - LAS 1.4 export translates legacy Model Key-Point and Overlap classes to the Key-Point and Overlap flags.
+- Format ASCII PCD points in a reusable row buffer, preserving the selected precision and output bytes.
 
 ## [0.1.4] - 2026-12-19
 
