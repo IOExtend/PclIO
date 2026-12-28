@@ -67,14 +67,23 @@ public sealed class E57StructureTests
         Assert.Same(original, buffer);
     }
 
-    [Fact]
-    public void Different_Packet_Sizes_And_Index_Packets_Preserve_All_Point_Channels()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Different_Packet_Sizes_And_NonData_Packets_Preserve_All_Point_Channels(bool indexPacket)
     {
         var points = E57Spec.DefaultPoints(3518);
+        byte[] nonData = indexPacket ? E57Spec.RawPacket(0, 32) : E57Spec.RawPacket(2, 4);
+        if (indexPacket)
+        {
+            // A level-zero entry points to the first data packet (48-byte file + 32-byte section header).
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(nonData.AsSpan(4), 1);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(nonData.AsSpan(24), 80);
+        }
         byte[] packets =
         [
             .. E57Spec.DataPacket(points.Take(3000).ToArray()),
-            .. E57Spec.RawPacket(2, 4),
+            .. nonData,
             .. E57Spec.DataPacket(points.Skip(3000).Take(1).ToArray()),
             .. E57Spec.DataPacket(points.Skip(3001).Take(512).ToArray()),
             .. E57Spec.DataPacket(points.Skip(3513).ToArray()),
