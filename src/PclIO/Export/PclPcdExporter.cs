@@ -130,6 +130,8 @@ public static class PclPcdExporter
         long written = 0, skippedAgain = 0;
         bool seenColor = false, seenIntensity = false, seenNormal = false;
         Span<byte> record = stackalloc byte[56];
+        // Six round-trip doubles, one float, one uint and separators fit in a row.
+        Span<char> row = stackalloc char[256];
         foreach (PclPoint point in doc.ReadAllPoints(options))
         {
             if (!ExportValues.IsFinite(point.Position)) { skippedAgain++; continue; }
@@ -147,15 +149,13 @@ public static class PclPcdExporter
 
             if (text != null)
             {
-                WriteAsciiVector(text, position, doublePrecision);
-                if (color) text.Write(string.Create(CultureInfo.InvariantCulture, $" {packedColor}"));
-                if (intensity) text.Write(string.Create(CultureInfo.InvariantCulture, $" {i:R}"));
-                if (normals)
-                {
-                    text.Write(' ');
-                    WriteAsciiVector(text, n, doublePrecision);
-                }
-                text.Write('\n');
+                int length = 0;
+                AppendAsciiVector(row, ref length, position, doublePrecision);
+                if (color) Append(row, ref length, packedColor);
+                if (intensity) Append(row, ref length, i, "R");
+                if (normals) AppendAsciiVector(row, ref length, n, doublePrecision);
+                row[length++] = '\n';
+                text.Write(row[..length]);
             }
             else
             {
@@ -200,13 +200,30 @@ public static class PclPcdExporter
         return rounded;
     }
 
-    private static void WriteAsciiVector(StreamWriter text, PclVector3 vector, bool doublePrecision)
+    private static void AppendAsciiVector(Span<char> row, ref int length, PclVector3 vector, bool doublePrecision)
     {
         // Format at the declared field width, not the widened in-memory width.
         if (doublePrecision)
-            text.Write(string.Create(CultureInfo.InvariantCulture, $"{vector.X:R} {vector.Y:R} {vector.Z:R}"));
+        {
+            Append(row, ref length, vector.X, "R");
+            Append(row, ref length, vector.Y, "R");
+            Append(row, ref length, vector.Z, "R");
+        }
         else
-            text.Write(string.Create(CultureInfo.InvariantCulture, $"{(float)vector.X:R} {(float)vector.Y:R} {(float)vector.Z:R}"));
+        {
+            Append(row, ref length, (float)vector.X, "R");
+            Append(row, ref length, (float)vector.Y, "R");
+            Append(row, ref length, (float)vector.Z, "R");
+        }
+    }
+
+    private static void Append<T>(Span<char> row, ref int length, T value, ReadOnlySpan<char> format = default)
+        where T : ISpanFormattable
+    {
+        if (length != 0) row[length++] = ' ';
+        if (!value.TryFormat(row[length..], out int written, format, CultureInfo.InvariantCulture))
+            throw new InvalidOperationException("The ASCII PCD point exceeds the formatting buffer.");
+        length += written;
     }
 
     private static void WriteVector(Span<byte> record, PclVector3 value, bool doublePrecision)

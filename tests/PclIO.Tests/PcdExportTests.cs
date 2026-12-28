@@ -166,6 +166,43 @@ public sealed class PcdExportTests
             Assert.Single(read.ReadAllPoints()));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AsciiRowsPreserveRoundTripFormattingAndChannelDefaults(bool doublePrecision, bool rgba)
+    {
+        double max = doublePrecision ? double.MaxValue : float.MaxValue;
+        double min = doublePrecision ? double.Epsilon : float.Epsilon;
+        var first = new PclPoint(new(-max, min, -0.0), new PclColor(255, 255, 255, 255),
+            float.MinValue, new(max, -min, -0.0));
+        var second = new PclPoint(new(0.1, -0.2, 3), Intensity: float.NaN,
+            Normal: new(double.NaN, 1, 2));
+        using var doc = FakeDocument.Of(first, second, new PclPoint(new(double.NaN, 0, 0)));
+        using var output = new NonSeekableOutput();
+
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("tr-TR");
+            Assert.Equal(2, PclPcdExporter.Export(doc, output, null, PclPcdEncoding.Ascii,
+                doublePrecision, rgba, out long skipped));
+            Assert.Equal(1, skipped);
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
+
+        string Format(double v) => doublePrecision
+            ? v.ToString("R", CultureInfo.InvariantCulture)
+            : ((float)v).ToString("R", CultureInfo.InvariantCulture);
+        string color = rgba ? "4294967295" : "16777215";
+        string intensity = float.MinValue.ToString("R", CultureInfo.InvariantCulture);
+        string expected = $"DATA ascii\n{Format(-max)} {Format(min)} -0 {color} {intensity} {Format(max)} {Format(-min)} -0\n"
+            + $"{Format(0.1)} {Format(-0.2)} 3 {color} 0 0 0 0\n";
+        Assert.EndsWith(expected, Encoding.ASCII.GetString(output.ToArray()), StringComparison.Ordinal);
+        Assert.True(output.CanWrite);
+    }
+
     [Fact]
     public void SourceChangingItsChannelsBetweenPassesFails()
     {
