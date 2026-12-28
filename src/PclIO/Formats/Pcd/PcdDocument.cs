@@ -372,7 +372,6 @@ public sealed class PcdScan : PclScan
     private readonly int _normalX;
     private readonly int _normalY;
     private readonly int _normalZ;
-    private readonly int[] _starts;
 
     internal PcdScan(string id, string name, long pointCount, string filePath, PcdDocument.PcdHeader header)
     {
@@ -393,14 +392,6 @@ public sealed class PcdScan : PclScan
         HasColors = _rgb >= 0;
         HasIntensities = _intensity >= 0;
         HasNormals = _normalX >= 0 && _normalY >= 0 && _normalZ >= 0;
-
-        _starts = new int[header.Fields.Length];
-        int total = 0;
-        for (int i = 0; i < _starts.Length; i++)
-        {
-            _starts[i] = total;
-            total += header.Fields[i].Count;
-        }
     }
 
     private int Find(string name)
@@ -634,25 +625,39 @@ public sealed class PcdScan : PclScan
     // Parses one ASCII line with exactly one value per field element.
     private PclPoint ParseAsciiPoint(string line, out bool valid)
     {
-        string[] tokens = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-        double[] numbers = new double[tokens.Length];
-        int t = 0;
-        foreach (var field in _header.Fields)
+        // One value per field is enough to assemble the point. Still parse every
+        // declared element, including ignored descriptors and padding, for validation.
+        Span<double> numbers = stackalloc double[_header.Fields.Length];
+        ReadOnlySpan<char> remaining = line;
+        for (int f = 0; f < _header.Fields.Length; f++)
         {
+            var field = _header.Fields[f];
             for (int c = 0; c < field.Count; c++)
             {
-                if (t >= tokens.Length) throw FormatError.Corrupted("PCD point line holds the wrong number of values.");
-                numbers[t] = ParseNumber(tokens[t], field);
-                t++;
+                remaining = SkipSeparators(remaining);
+                if (remaining.IsEmpty) throw FormatError.Corrupted("PCD point line holds the wrong number of values.");
+                int length = remaining.IndexOfAny(' ', '\t');
+                if (length < 0) length = remaining.Length;
+                double value = ParseNumber(remaining[..length], field);
+                if (c == 0) numbers[f] = value;
+                remaining = remaining[length..];
             }
         }
 
-        if (t != tokens.Length) throw FormatError.Corrupted("PCD point line holds the wrong number of values.");
-        uint colorBits = _rgb >= 0 ? ColorBits(numbers[_starts[_rgb]], _header.Fields[_rgb]) : 0;
+        if (!SkipSeparators(remaining).IsEmpty)
+            throw FormatError.Corrupted("PCD point line holds the wrong number of values.");
+        uint colorBits = _rgb >= 0 ? ColorBits(numbers[_rgb], _header.Fields[_rgb]) : 0;
         return AssemblePoint(numbers, colorBits, out valid);
     }
 
-    private static double ParseNumber(string token, PcdDocument.PcdField field)
+    private static ReadOnlySpan<char> SkipSeparators(ReadOnlySpan<char> text)
+    {
+        int i = 0;
+        while (i < text.Length && text[i] is ' ' or '\t') i++;
+        return text[i..];
+    }
+
+    private static double ParseNumber(ReadOnlySpan<char> token, PcdDocument.PcdField field)
     {
         if (field.Type == 'F')
         {
@@ -667,7 +672,7 @@ public sealed class PcdScan : PclScan
                 if (!float.TryParse(token, style, culture, out float single))
                     throw FormatError.Corrupted($"PCD value '{token}' is not a number.");
                 if (float.IsInfinity(single) &&
-                    !token.AsSpan().TrimStart('+').TrimStart('-').Equals(
+                    !token.TrimStart('+').TrimStart('-').Equals(
                         culture.NumberFormat.PositiveInfinitySymbol, StringComparison.OrdinalIgnoreCase))
                     throw FormatError.Corrupted($"PCD value '{token}' does not fit a float.");
                 return single;
@@ -700,7 +705,9 @@ public sealed class PcdScan : PclScan
     // Reads one binary record: the fields in declared order, COUNT elements each.
     private PclPoint ParseBinaryPoint(ReadOnlySpan<byte> record, out bool valid)
     {
-        double[] numbers = new double[_starts[^1] + _header.Fields[^1].Count];
+        // The header caps the field count at 1024. The point model uses only the
+        // first element of each field, regardless of the declared descriptor length.
+        Span<double> numbers = stackalloc double[_header.Fields.Length];
         uint colorBits = 0;
         for (int f = 0; f < _header.Fields.Length; f++)
         {
@@ -711,9 +718,7 @@ public sealed class PcdScan : PclScan
                 colorBits = Bytes.ReadUInt32LE(record[field.Offset..]);
                 continue;
             }
-            var bytes = record.Slice(field.Offset, field.Bytes);
-            for (int c = 0; c < field.Count; c++)
-                numbers[_starts[f] + c] = ReadValue(bytes.Slice(c * field.Size, field.Size), field);
+            numbers[f] = ReadValue(record.Slice(field.Offset, field.Size), field);
         }
 
         return AssemblePoint(numbers, colorBits, out valid);
@@ -738,12 +743,12 @@ public sealed class PcdScan : PclScan
         };
 
     // Builds a point from the flat values: x, y and z decide validity, the rest fills the channels.
-    private PclPoint AssemblePoint(double[] numbers, uint colorBits, out bool valid)
+    private PclPoint AssemblePoint(ReadOnlySpan<double> numbers, uint colorBits, out bool valid)
     {
         valid = true;
-        double x = numbers[_starts[_x]];
-        double y = numbers[_starts[_y]];
-        double z = numbers[_starts[_z]];
+        double x = numbers[_x];
+        double y = numbers[_y];
+        double z = numbers[_z];
         if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
         {
             valid = false;
@@ -757,12 +762,12 @@ public sealed class PcdScan : PclScan
                 _hasAlpha ? (byte)(colorBits >> 24) : (byte)255);
         }
 
-        float? intensity = _intensity >= 0 ? (float)numbers[_starts[_intensity]] : null;
+        float? intensity = _intensity >= 0 ? (float)numbers[_intensity] : null;
 
         PclVector3? normal = null;
         if (HasNormals)
         {
-            var n = new PclVector3(numbers[_starts[_normalX]], numbers[_starts[_normalY]], numbers[_starts[_normalZ]]);
+            var n = new PclVector3(numbers[_normalX], numbers[_normalY], numbers[_normalZ]);
             if (double.IsFinite(n.X) && double.IsFinite(n.Y) && double.IsFinite(n.Z)) normal = n;
         }
 
