@@ -73,6 +73,10 @@ public sealed class LazLayeredTests
 
     [Theory]
     [InlineData(false, 7)]
+    [InlineData(false, 5)]
+    [InlineData(false, 3)]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
     [InlineData(true, 7)]
     [InlineData(true, 5)]
     public void Chunk_Table_Point_Count_Must_Match_Header(bool variable, int headerCount)
@@ -84,6 +88,60 @@ public sealed class LazLayeredTests
         string path = dir.Write("wrong-count.laz", file);
 
         Assert.Throws<InvalidDataException>(() => LazDocument.Open(path));
+        string output = dir.PathOf("wrong-count.xyz");
+        using var stderr = new StringWriter();
+        Assert.Equal(CommandLine.Program.ExitFormatError,
+            CommandLine.Program.Run(["export", path, output], TextWriter.Null, stderr));
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void Layered_Chunk_Count_Must_Fit_Within_The_Chunk()
+    {
+        using var dir = new TempDirectory();
+        var records = Records(7, 0, 3, seed: 7);
+        byte[] file = LazLayeredWriter.BuildFile(7, 0, records, [3], variable: false, fixedChunkSize: 3);
+        int pointDataOffset = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(96));
+        int shortChunkSize = LazLayeredWriter.BaseRecordLength(7) + 3;
+        int tableOffset = pointDataOffset + 8 + shortChunkSize;
+        BinaryPrimitives.WriteInt64LittleEndian(file.AsSpan(pointDataOffset), tableOffset);
+        file = [.. file[..tableOffset], .. LazLayeredWriter.CompressChunkTable([(3, shortChunkSize)], variable: false)];
+
+        Assert.Throws<InvalidDataException>(() => LazDocument.Open(dir.Write("short-prefix.laz", file)));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Empty_Layered_File_With_Chunk_Table_Is_Read(bool variable, bool chunkTableOffsetAtEnd)
+    {
+        using var dir = new TempDirectory();
+        byte[] file = LazLayeredWriter.BuildFile(7, 0, [], [], variable, fixedChunkSize: 3);
+        if (chunkTableOffsetAtEnd)
+        {
+            int pointDataOffset = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(96));
+            byte[] tableOffset = file.AsSpan(pointDataOffset, 8).ToArray();
+            BinaryPrimitives.WriteInt64LittleEndian(file.AsSpan(pointDataOffset), -1);
+            file = [.. file, .. tableOffset];
+        }
+
+        using var doc = LazDocument.Open(dir.Write("empty.laz", file));
+        Assert.Equal(0, doc.Scans[0].PointCount);
+        Assert.Empty(doc.Scans[0].ReadPoints());
+    }
+
+    [Fact]
+    public void Empty_Layered_File_Without_Point_Data_Is_Read()
+    {
+        using var dir = new TempDirectory();
+        byte[] file = LazLayeredWriter.BuildFile(7, 0, [], [], variable: true);
+        int pointDataOffset = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(96));
+
+        using var doc = LazDocument.Open(dir.Write("empty-without-table.laz", file[..pointDataOffset]));
+        Assert.Equal(0, doc.Scans[0].PointCount);
+        Assert.Empty(doc.Scans[0].ReadPoints());
     }
 
     [Fact]
@@ -408,7 +466,7 @@ public sealed class LazLayeredTests
     [Theory]
     [InlineData(1)]
     [InlineData(50)]
-    public void Damaged_Chunk_In_A_File_Throws_InvalidDataException_When_Read(int pointCount)
+    public void Damaged_Chunk_Point_Count_In_A_File_Throws_InvalidDataException_At_Open(int pointCount)
     {
         using var dir = new TempDirectory();
         var records = Records(7, 0, pointCount, seed: 2);
@@ -418,8 +476,7 @@ public sealed class LazLayeredTests
         BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(chunkStart + 36), (uint)(pointCount + 1)); // declared point count
         string path = dir.Write("damaged.laz", file);
 
-        using var doc = LazDocument.Open(path);
-        Assert.Throws<InvalidDataException>(() => doc.Scans[0].ReadPoints().ToList());
+        Assert.Throws<InvalidDataException>(() => LazDocument.Open(path));
     }
 
     [Theory]
