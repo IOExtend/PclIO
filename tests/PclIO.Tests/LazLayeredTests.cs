@@ -95,6 +95,36 @@ public sealed class LazLayeredTests
         Assert.False(File.Exists(output));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Layered_Chunk_With_Seed_Cannot_Declare_Zero_Points(bool variable)
+    {
+        using var dir = new TempDirectory();
+        var records = Records(7, 0, 6, seed: 7);
+        byte[] file = LazLayeredWriter.BuildFile(7, 0, records, [3, 3], variable, fixedChunkSize: 3);
+        int pointDataOffset = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(96));
+        int tableOffset = checked((int)BinaryPrimitives.ReadInt64LittleEndian(file.AsSpan(pointDataOffset)));
+        int firstChunkSize = LazLayeredWriter.CompressChunk(7, 0, records.Take(3).ToList()).Length;
+        int secondChunkSize = tableOffset - pointDataOffset - 8 - firstChunkSize;
+
+        // Leave both compressed chunks intact except for the second chunk's count word. Both the table
+        // and the header now describe only the first three points, but the second seed still exists.
+        BinaryPrimitives.WriteUInt64LittleEndian(file.AsSpan(247), 3);
+        int secondCount = pointDataOffset + 8 + firstChunkSize + LazLayeredWriter.BaseRecordLength(7);
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(secondCount), 0);
+        if (variable)
+            file = [.. file[..tableOffset], .. LazLayeredWriter.CompressChunkTable([(3, firstChunkSize), (0, secondChunkSize)], variable: true)];
+
+        string path = dir.Write("zero-layered-count.laz", file);
+        Assert.Throws<InvalidDataException>(() => LazDocument.Open(path));
+        string output = dir.PathOf("zero-layered-count.xyz");
+        using var stderr = new StringWriter();
+        Assert.Equal(CommandLine.Program.ExitFormatError,
+            CommandLine.Program.Run(["export", path, output], TextWriter.Null, stderr));
+        Assert.False(File.Exists(output));
+    }
+
     [Fact]
     public void Layered_Chunk_Count_Must_Fit_Within_The_Chunk()
     {
