@@ -114,9 +114,11 @@ internal static class LaszipChunkTable
                 throw FormatError.Corrupted($"LAZ chunk {i} has {chunkPts} points but no bytes.");
 
             // Layered chunks store an independent point count immediately after their seed record.
-            // Read only that word, including for byte-bearing chunks assigned zero points by the LAS header.
+            // A byte-bearing layered chunk contains a seed, so it cannot represent zero points.
             if (layered && byteSize != 0)
             {
+                if (chunkPts == 0)
+                    throw FormatError.Corrupted($"LAZ chunk {i} contains a point seed but is assigned no points.");
                 if (byteSize < (long)recordLength + countBytes.Length)
                     throw FormatError.Truncated($"LAZ chunk {i} point count");
                 fs.Position = currentOffset + recordLength;
