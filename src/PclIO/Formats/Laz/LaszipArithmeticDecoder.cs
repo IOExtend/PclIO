@@ -161,7 +161,8 @@ internal sealed class LaszipArithmeticDecoder
         bool oneByte = _length > (1u << 25);
         uint termination = oneByte ? 1u << 24 : 1u << 23;
         uint discarded = oneByte ? 1u << 24 : 1u << 16;
-        if (_ptr != _end - 1 || _value > termination || _value <= termination - discarded)
+        if (_ptr != _end - 1 || _value > termination || _value <= termination - discarded ||
+            _data[_end - 1] != 0 || _data[_end - 2] != 0 || (oneByte && _data[_end - 3] != 0))
             throw FormatError.Corrupted("LAZ pointwise arithmetic stream does not terminate at the declared point count.");
     }
 
