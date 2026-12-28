@@ -51,6 +51,70 @@ public sealed class E57StructureTests
     }
 
     [Fact]
+    public void Packet_Buffer_Is_Reused_And_Not_Grown_For_An_Impossible_Range()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.Write("packet-buffer.e57", new E57Spec().Build());
+        using var reader = new E57StreamReader(path, E57StreamReader.FixedPageSize);
+        byte[] buffer = [];
+        reader.ReadPacket(0, 1021, ref buffer);
+        Assert.Equal(reader.ReadLogical(0, 1021), buffer.AsSpan(0, 1021).ToArray());
+        byte[] original = buffer;
+        reader.ReadPacket(1019, 4, ref buffer);
+        Assert.Same(original, buffer);
+        Assert.Equal(reader.ReadLogical(1019, 4), buffer.AsSpan(0, 4).ToArray());
+        Assert.Throws<InvalidDataException>(() => reader.ReadPacket(ulong.MaxValue, 65536, ref buffer));
+        Assert.Same(original, buffer);
+    }
+
+    [Fact]
+    public void Different_Packet_Sizes_And_Index_Packets_Preserve_All_Point_Channels()
+    {
+        var points = E57Spec.DefaultPoints(3518);
+        byte[] packets =
+        [
+            .. E57Spec.DataPacket(points.Take(3000).ToArray()),
+            .. E57Spec.RawPacket(2, 4),
+            .. E57Spec.DataPacket(points.Skip(3000).Take(1).ToArray()),
+            .. E57Spec.DataPacket(points.Skip(3001).Take(512).ToArray()),
+            .. E57Spec.DataPacket(points.Skip(3513).ToArray()),
+        ];
+        var spec = new E57Spec { Points = [], RecordCount = points.Count, RawPackets = packets };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("varying-packets.e57", spec.Build()));
+        var scan = Scan(doc);
+        var result = scan.ReadRecords(NoTransform).ToList();
+        Assert.Equal(points.Count, result.Count);
+        for (int i = 0; i < result.Count; i++)
+        {
+            var expected = points[i];
+            var actual = result[i].Point;
+            Assert.Equal(new PclVector3(expected.X, expected.Y, expected.Z), actual.Position);
+            Assert.Equal(new PclColor(expected.R, expected.G, expected.B), actual.Color);
+            Assert.Equal(expected.Intensity / 255.0f, actual.Intensity);
+            Assert.Equal((ulong)i, actual.Index);
+        }
+        var stepped = scan.ReadPoints(NoTransform with { SubsampleStep = 17 }).ToList();
+        Assert.Equal(result.Where((_, i) => i % 17 == 0).Select((r, i) => r.Point with { Index = (ulong)i }), stepped);
+    }
+
+    [Fact]
+    public void Short_Packet_After_Large_Packet_Does_Not_Read_Past_Its_Declared_Length()
+    {
+        var points = E57Spec.DefaultPoints(1000);
+        byte[] shortPacket = E57Spec.DataPacket(E57Spec.DefaultPoints(1));
+        // The shorter packet's first stream length no longer fits its physical packet.
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(shortPacket.AsSpan(6), 200);
+        byte[] packets = [.. E57Spec.DataPacket(points), .. shortPacket];
+        var spec = new E57Spec { Points = [], RecordCount = points.Count + 1, RawPackets = packets };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("short-packet.e57", spec.Build()));
+        var scan = Scan(doc);
+        Assert.Equal(points.Count, scan.ReadPoints(NoTransform with { MaxPoints = points.Count }).Count());
+        Assert.Throws<InvalidDataException>(() => scan.ReadPoints(NoTransform).ToList());
+    }
+
+    [Fact]
     public void An_Integer_Field_With_Equal_Limits_Takes_No_Bits()
     {
         const string prototype = """
