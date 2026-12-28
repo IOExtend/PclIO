@@ -178,7 +178,7 @@ public sealed class LazDocument : PclDocument
         LaszipChunk[] chunks;
         if (lazParams.Compressor is 2 or 3 && (pointCount > 0 || pointDataOffset < chunkDataEnd))
         {
-            chunks = LaszipChunkTable.Read(fs, pointDataOffset, lazParams.ChunkSize, pointCount, chunkDataEnd, layered?.RecordLength);
+            chunks = LaszipChunkTable.Read(fs, pointDataOffset, lazParams.ChunkSize, pointCount, chunkDataEnd, recordLength, layered is not null);
         }
         else
         {
