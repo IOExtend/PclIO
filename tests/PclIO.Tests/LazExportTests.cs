@@ -170,6 +170,24 @@ public sealed class LazExportTests
         Assert.False(File.Exists(output));
     }
 
+    [Fact]
+    public void Laz_Pointwise_Arithmetic_Termination_Requires_Zero_Lookahead()
+    {
+        var encoder = new LaszipArithmeticEncoder();
+        encoder.WriteBits(3, 2);
+        encoder.Done();
+        byte[] bytes = encoder.Bytes.ToArray();
+        var good = new LaszipArithmeticDecoder(bytes);
+        Assert.Equal(2u, good.ReadBits(3));
+        good.ValidatePointwiseEnd();
+
+        // The changed low bit still lies in the final arithmetic interval, but is not valid padding.
+        bytes[^1] = 1;
+        var bad = new LaszipArithmeticDecoder(bytes);
+        Assert.Equal(2u, bad.ReadBits(3));
+        Assert.Throws<InvalidDataException>(bad.ValidatePointwiseEnd);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(4)]
