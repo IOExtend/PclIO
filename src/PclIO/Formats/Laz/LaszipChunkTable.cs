@@ -128,10 +128,17 @@ internal static class LaszipChunkTable
                     throw FormatError.Corrupted($"LAZ chunk {i} declares {storedCount} points but the chunk table assigns {chunkPts}.");
             }
 
-            // A pointwise chunk with a complete raw seed cannot represent zero points.
-            // Allow writers' empty trailing chunks that contain no seed.
-            if (!layered && chunkPts == 0 && byteSize >= recordLength)
-                throw FormatError.Corrupted($"LAZ chunk {i} contains a point seed but is assigned no points.");
+            // A pointwise chunk with no points consists either of no bytes or the four-byte
+            // termination of an untouched arithmetic encoder. A short raw seed is not empty.
+            if (!layered && chunkPts == 0 && byteSize != 0)
+            {
+                if (byteSize != countBytes.Length)
+                    throw FormatError.Corrupted($"LAZ chunk {i} contains data but is assigned no points.");
+                fs.Position = currentOffset;
+                fs.ReadExactly(countBytes);
+                if (!countBytes.SequenceEqual("\x01\0\0\0"u8))
+                    throw FormatError.Corrupted($"LAZ chunk {i} has an invalid empty arithmetic ending.");
+            }
 
             chunks[i] = new LaszipChunk(currentOffset, byteSize, chunkPts);
             currentOffset += byteSize;
