@@ -153,6 +153,18 @@ internal sealed class LaszipArithmeticDecoder
         return (upperInt << 16) | lowerInt;
     }
 
+    /// <summary>Checks the pointwise stream's final arithmetic interval and four-byte lookahead.</summary>
+    public void ValidatePointwiseEnd()
+    {
+        // Termination rounds the chosen code down to one or two bytes and appends zero
+        // lookahead bytes. The discarded low bits make an interval, not an exact value.
+        bool oneByte = _length > (1u << 25);
+        uint termination = oneByte ? 1u << 24 : 1u << 23;
+        uint discarded = oneByte ? 1u << 24 : 1u << 16;
+        if (_ptr != _end - 1 || _value > termination || _value <= termination - discarded)
+            throw FormatError.Corrupted("LAZ pointwise arithmetic stream does not terminate at the declared point count.");
+    }
+
     private void Renorm()
     {
         do
