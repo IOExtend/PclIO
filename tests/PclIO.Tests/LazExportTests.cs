@@ -147,6 +147,30 @@ public sealed class LazExportTests
     }
 
     [Theory]
+    [InlineData(50_001, 50_002)]
+    [InlineData(50_003, 50_002)]
+    [InlineData(50_002, 50_001)]
+    [InlineData(50_002, 50_003)]
+    public void Laz_Pointwise_Rejects_Wrong_Final_Count_During_Full_Read(int actualCount, int declaredCount)
+    {
+        var points = Enumerable.Range(0, actualCount)
+            .Select(i => new PclPoint(new PclVector3(i * 0.01, 0, 0))).ToArray();
+        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length);
+        byte[] file = Write(doc, new PclLasOptions { Version = LasVersion.V12, PointFormat = 2 }, compressed: true);
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(107), (uint)declaredCount);
+        using var dir = new TempDirectory();
+        string path = dir.Write("wrong-final-count.laz", file);
+        using var laz = LazDocument.Open(path);
+        Assert.Equal(declaredCount, laz.TotalPointCount);
+        Assert.Equal(5, laz.ReadAllPoints(new PclReadOptions { MaxPoints = 5 }).Count());
+        Assert.Throws<InvalidDataException>(() => laz.ReadAllPoints().ToList());
+        string output = dir.PathOf("wrong-final-count.xyz");
+        Assert.Equal(CommandLine.Program.ExitFormatError,
+            CommandLine.Program.Run(["export", path, output], TextWriter.Null, TextWriter.Null));
+        Assert.False(File.Exists(output));
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(4)]
     public void Laz_Pointwise_Empty_Trailing_Chunk_Without_Seed_Is_Accepted(int byteCount)
