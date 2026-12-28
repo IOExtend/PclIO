@@ -10,7 +10,7 @@ internal static class LaszipChunkTable
 {
     private const int MaxChunks = 10_000_000;
 
-    public static LaszipChunk[] Read(FileStream fs, long pointDataOffset, uint declaredChunkSize, long pointCount, long pointDataEnd)
+    public static LaszipChunk[] Read(FileStream fs, long pointDataOffset, uint declaredChunkSize, long pointCount, long pointDataEnd, int? layeredRecordLength)
     {
         if (pointDataOffset + 8 > pointDataEnd)
             throw FormatError.Truncated("offset to LASzip chunk table");
@@ -84,6 +84,7 @@ internal static class LaszipChunkTable
         var chunks = new LaszipChunk[numberOfChunks];
         long currentOffset = chunksStart;
         long totalPointsAllocated = 0;
+        Span<byte> countBytes = stackalloc byte[4];
 
         for (int i = 0; i < numberOfChunks; i++)
         {
@@ -109,6 +110,19 @@ internal static class LaszipChunkTable
             // Writers may close a file with an empty chunk after the last one; only a chunk with points needs bytes.
             if (byteSize == 0 && chunkPts != 0)
                 throw FormatError.Corrupted($"LAZ chunk {i} has {chunkPts} points but no bytes.");
+
+            // Layered chunks store an independent point count immediately after their seed record.
+            // Read only that word, including for byte-bearing chunks assigned zero points by the LAS header.
+            if (layeredRecordLength is int seedLength && byteSize != 0)
+            {
+                if (byteSize < (long)seedLength + countBytes.Length)
+                    throw FormatError.Truncated($"LAZ chunk {i} point count");
+                fs.Position = currentOffset + seedLength;
+                fs.ReadExactly(countBytes);
+                uint storedCount = Bytes.ReadUInt32LE(countBytes);
+                if (storedCount != chunkPts)
+                    throw FormatError.Corrupted($"LAZ chunk {i} declares {storedCount} points but the chunk table assigns {chunkPts}.");
+            }
 
             chunks[i] = new LaszipChunk(currentOffset, byteSize, chunkPts);
             currentOffset += byteSize;
