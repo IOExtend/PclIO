@@ -218,6 +218,28 @@ public sealed class KindDetectionTests
     public void Detects_Ply_By_Header_Structure(string name) =>
         Assert.Equal(PclFileKind.Ply, Detect(SyntheticFixtures.CreateSyntheticPly(), name));
 
+    [Theory]
+    [InlineData("format ascii 1.0", "element\tvertex 1", "property\tfloat\tx")]
+    [InlineData("format\tascii\t1.0", "element vertex\t1", "property float x")]
+    [InlineData("format  ascii 1.0", "element  vertex 1", "property float  x")]
+    public void Detects_And_Reads_Ply_Whose_Header_Separates_Words_With_Tabs_Or_Several_Spaces(string format, string element, string property)
+    {
+        string header = $"ply\n{format}\n{element}\n{property}\nproperty float y\nproperty float z\nend_header\n1 2 3\n";
+        Assert.Equal(PclFileKind.Ply, Detect(System.Text.Encoding.ASCII.GetBytes(header), "sample.ply"));
+        using var dir = new TempDirectory();
+        using var doc = PclFile.Open(dir.Write("sample.ply", System.Text.Encoding.ASCII.GetBytes(header)));
+        Assert.Equal(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Theory]
+    [InlineData("elementvertex 1")]
+    [InlineData("element")]
+    public void Ply_Header_Lines_Need_A_Keyword_And_A_Value(string element)
+    {
+        string header = $"ply\nformat ascii 1.0\n{element}\nproperty float x\nend_header\n";
+        Assert.Equal(PclFileKind.Unknown, Detect(System.Text.Encoding.ASCII.GetBytes(header), "sample.ply"));
+    }
+
     [Fact]
     public void Ply_Needs_The_Header_Structure_Not_Just_The_Extension() =>
         Assert.Equal(PclFileKind.Unknown, Detect("just some text"u8.ToArray(), "sample.ply"));

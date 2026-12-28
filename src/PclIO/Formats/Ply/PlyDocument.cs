@@ -181,7 +181,7 @@ public sealed class PlyDocument : PclDocument
 
             if (line.Equals("end_header", StringComparison.Ordinal)) break;
 
-            if (line.StartsWith("format ", StringComparison.Ordinal))
+            if (HasKeyword(line, "format"))
             {
                 if (data != null) throw FormatError.Corrupted("PLY header names the format twice.");
                 string[] parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
@@ -199,7 +199,7 @@ public sealed class PlyDocument : PclDocument
                 continue;
             }
 
-            if (line.StartsWith("element ", StringComparison.Ordinal))
+            if (HasKeyword(line, "element"))
             {
                 if (data == null) throw FormatError.Corrupted("PLY element comes before the format line.");
                 string[] parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
@@ -213,7 +213,7 @@ public sealed class PlyDocument : PclDocument
                 continue;
             }
 
-            if (line.StartsWith("property ", StringComparison.Ordinal))
+            if (HasKeyword(line, "property"))
             {
                 if (current == null) throw FormatError.Corrupted("PLY property comes before any element.");
                 current.Add(ParseProperty(line));
@@ -227,6 +227,10 @@ public sealed class PlyDocument : PclDocument
         if (data == null) throw FormatError.Corrupted("PLY header misses the format line.");
         return new PlyHeader("1.0", data.Value, [.. elements], fs.Position);
     }
+
+    // A header keyword followed by a space or a tab, as the words of a line are split
+    internal static bool HasKeyword(string line, string keyword) =>
+        line.Length > keyword.Length && line.StartsWith(keyword, StringComparison.Ordinal) && line[keyword.Length] is ' ' or '\t';
 
     // One property line: a scalar type and name, or a list with count and item types.
     private static (string Name, int Size, bool IsFloat, bool IsSigned, bool IsList) ParseProperty(string line)

@@ -511,8 +511,7 @@ internal static class KindDetector
     }
 
     private static bool IsPlyHeaderLine(string line) =>
-        line.StartsWith("element ", StringComparison.Ordinal) ||
-        line.StartsWith("property ", StringComparison.Ordinal);
+        PclIO.Formats.Ply.PlyDocument.HasKeyword(line, "element") || PclIO.Formats.Ply.PlyDocument.HasKeyword(line, "property");
 
     // True when the stream starts with a PTS layout: an integer count line followed by coordinate lines,
     // or coordinate lines when the extension is .pts.
