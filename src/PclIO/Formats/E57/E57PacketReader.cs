@@ -12,6 +12,7 @@ internal sealed class E57StreamReader : IDisposable
     /// <summary>Physical page size fixed by the E57 format.</summary>
     public const int FixedPageSize = 1024;
 
+    private const int MaxPacketLength = ushort.MaxValue + 1;
     private const int ChecksumSize = 4;
     private const int PayloadPerPage = FixedPageSize - ChecksumSize;
 
@@ -55,19 +56,36 @@ internal sealed class E57StreamReader : IDisposable
             throw FormatError.Corrupted("E57 read length is too large.");
 
         var result = new byte[(int)length];
+        ReadCheckedRange(logicalOffset, result);
+        return result;
+    }
+
+    /// <summary>
+    /// Reads a packet into a reusable buffer. Validate the declared range before allocating or growing it.
+    /// </summary>
+    public void ReadPacket(ulong logicalOffset, int length, ref byte[] buffer)
+    {
+        if (length is < 4 or > MaxPacketLength)
+            throw FormatError.Corrupted("E57 packet length is outside the supported range.");
+        CheckLogicalRange(logicalOffset, (ulong)length);
+        if (buffer.Length < length)
+            buffer = new byte[Math.Max(length, Math.Min(buffer.Length * 2, MaxPacketLength))];
+        ReadCheckedRange(logicalOffset, buffer.AsSpan(0, length));
+    }
+
+    private void ReadCheckedRange(ulong logicalOffset, Span<byte> destination)
+    {
         int done = 0;
         ulong position = logicalOffset;
-        while (done < result.Length)
+        while (done < destination.Length)
         {
             int inPage = (int)(position % PayloadPerPage);
             byte[] page = LoadPage(position / PayloadPerPage);
-            int count = Math.Min(result.Length - done, PayloadPerPage - inPage);
-            Buffer.BlockCopy(page, inPage, result, done, count);
+            int count = Math.Min(destination.Length - done, PayloadPerPage - inPage);
+            page.AsSpan(inPage, count).CopyTo(destination[done..]);
             done += count;
             position += (ulong)count;
         }
-
-        return result;
     }
 
     /// <summary>Copies a range without materializing it, verifying each page before writing its bytes.</summary>

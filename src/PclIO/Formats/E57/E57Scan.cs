@@ -160,17 +160,18 @@ public sealed class E57Scan : PclScan
         long consumed = 0;
         long yielded = 0;
         int idlePackets = 0;
+        byte[] packet = [];
 
         while (consumed < PointCount && yielded < limit)
         {
             // Each packet advances the position by at least its 4-byte header, and reads past the end of the file throw,
             // so this loop always ends; the idle counter additionally bounds runs of packets that carry no points.
-            byte[] head = reader.ReadLogical(position, 4);
-            int packetLength = Bytes.ReadUInt16LE(head.AsSpan(2, 2)) + 1;
+            reader.ReadPacket(position, 4, ref packet);
+            int packetLength = Bytes.ReadUInt16LE(packet.AsSpan(2, 2)) + 1;
             if (packetLength < 4) throw FormatError.Corrupted("E57 packet is shorter than its header.");
-            if (head[0] > 2) throw FormatError.Corrupted("E57 packet has an unknown type.");
+            if (packet[0] > 2) throw FormatError.Corrupted("E57 packet has an unknown type.");
 
-            if (head[0] != 1)
+            if (packet[0] != 1)
             {
                 // Index and empty packets carry no points.
                 if (++idlePackets > MaxIdlePackets) throw FormatError.Corrupted("E57 data has too many consecutive packets without points.");
@@ -179,10 +180,10 @@ public sealed class E57Scan : PclScan
             }
 
             if (packetLength < 6) throw FormatError.Corrupted("E57 data packet is shorter than its header.");
-            byte[] pkt = reader.ReadLogical(position, (ulong)packetLength);
+            reader.ReadPacket(position, packetLength, ref packet);
             position += (ulong)packetLength;
 
-            int streamCount = Bytes.ReadUInt16LE(pkt.AsSpan(4, 2));
+            int streamCount = Bytes.ReadUInt16LE(packet.AsSpan(4, 2));
             if (streamCount != layout.StreamCount)
                 throw FormatError.Corrupted("E57 data packet stream count does not match the point prototype.");
 
@@ -190,13 +191,13 @@ public sealed class E57Scan : PclScan
             if (offset > packetLength) throw FormatError.Corrupted("E57 data packet header exceeds the packet length.");
             for (int s = 0; s < streamCount; s++)
             {
-                lengths[s] = Bytes.ReadUInt16LE(pkt.AsSpan(6 + s * 2, 2));
+                lengths[s] = Bytes.ReadUInt16LE(packet.AsSpan(6 + s * 2, 2));
                 starts[s] = offset;
                 offset += lengths[s];
                 if (offset > packetLength) throw FormatError.Corrupted("E57 data packet streams exceed the packet length.");
             }
 
-            int taken = decoder.Append(pkt, starts, lengths);
+            int taken = decoder.Append(packet.AsSpan(0, packetLength), starts, lengths);
             long take = Math.Min(decoder.Available, PointCount - consumed);
             if (take == 0 && taken == 0 && ++idlePackets > MaxIdlePackets)
                 throw FormatError.Corrupted("E57 data has too many consecutive packets without points.");

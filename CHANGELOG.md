@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Reuse the E57 point packet buffer across a scan, retaining page checksums and packet-length validation without per-packet arrays.
 - Reduce point-read allocations for ASCII and binary PCD without changing the declared channel values or ASCII descriptor validation.
 - Skip unrelated Potree 2.x raw and Brotli hierarchy nodes during supported integer-coordinate bounds reads.
 - Skip unrelated EPT binary and Zstandard tiles during supported integer-coordinate bounds reads.

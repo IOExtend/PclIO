@@ -303,14 +303,14 @@ internal sealed class E57RecordDecoder
     public int StreamOf(E57Slot slot) => _slotStream[(int)slot];
 
     /// <summary>Adds the decoded fields of a data packet; returns the number of bytes taken.</summary>
-    public int Append(byte[] packet, int[] starts, int[] lengths)
+    public int Append(ReadOnlySpan<byte> packet, int[] starts, int[] lengths)
     {
         int taken = 0;
         long buffered = 0;
         for (int i = 0; i < _streams.Length; i++)
         {
             int field = _streamFields[i];
-            _streams[i].Append(packet.AsSpan(starts[field], lengths[field]));
+            _streams[i].Append(packet.Slice(starts[field], lengths[field]));
             taken += lengths[field];
             buffered += _streams[i].BufferedBytes;
         }
