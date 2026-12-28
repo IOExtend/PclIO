@@ -72,6 +72,8 @@ public static class PclPtsExporter
         writer.Write('\n');
 
         // Pass 2: points.
+        Span<char> row = stackalloc char[ExportValues.FixedCoordinateRowCapacity];
+        bool writeSpan = ExportValues.SupportsSpanRows(writer);
         long written = 0;
         foreach (var pt in doc.ReadAllPoints(options))
         {
@@ -86,8 +88,10 @@ public static class PclPtsExporter
             byte g = pt.Color?.G ?? 255;
             byte b = pt.Color?.B ?? 255;
 
-            writer.Write(string.Create(CultureInfo.InvariantCulture,
-                $"{pt.Position.X:F4} {pt.Position.Y:F4} {pt.Position.Z:F4} {intensity} {r} {g} {b}\n"));
+            if (!row.TryWrite(CultureInfo.InvariantCulture,
+                $"{pt.Position.X:F4} {pt.Position.Y:F4} {pt.Position.Z:F4} {intensity} {r} {g} {b}\n", out int length))
+                throw new InvalidOperationException("PTS row exceeds formatting buffer.");
+            ExportValues.WriteRow(writer, row[..length], writeSpan);
         }
 
         if (written != count)
