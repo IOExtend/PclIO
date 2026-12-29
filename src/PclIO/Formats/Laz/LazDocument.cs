@@ -173,11 +173,12 @@ public sealed class LazDocument : PclDocument
             throw FormatError.Unsupported($"LAZ compressor {lazParams.Compressor} is not supported for point format {pointFormat}; only pointwise (1) and pointwise chunked (2) are read.");
         }
 
-        // Read chunk table if chunked.
+        // A zero-count file may omit point data entirely, but a present chunk table must still agree with the header.
+        long chunkDataEnd = pointDataEnd ?? fileLength;
         LaszipChunk[] chunks;
-        if (lazParams.Compressor is 2 or 3 && pointCount > 0)
+        if (lazParams.Compressor is 2 or 3 && (pointCount > 0 || pointDataOffset < chunkDataEnd))
         {
-            chunks = LaszipChunkTable.Read(fs, pointDataOffset, lazParams.ChunkSize, pointCount, pointDataEnd ?? fileLength);
+            chunks = LaszipChunkTable.Read(fs, pointDataOffset, lazParams.ChunkSize, pointCount, chunkDataEnd, recordLength, layered is not null);
         }
         else
         {

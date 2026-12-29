@@ -104,6 +104,11 @@ public sealed class LazScan : PclScan
                 if (chunkBuffer.Length < _recordLength)
                     throw FormatError.Truncated("point 0 in LAZ chunk");
 
+                // A singleton may be stored as just the seed by older writers. Otherwise even
+                // a singleton has a four-byte arithmetic termination and must account for it.
+                if (chunk.PointCount == 1 && chunkBuffer.Length != _recordLength)
+                    new LaszipArithmeticDecoder(chunkBuffer, _recordLength).ValidatePointwiseEnd();
+
                 // Point 0 raw fields
                 int rawX0 = Bytes.ReadInt32LE(chunkBuffer.AsSpan(0, 4));
                 int rawY0 = Bytes.ReadInt32LE(chunkBuffer.AsSpan(4, 4));
@@ -195,6 +200,9 @@ public sealed class LazScan : PclScan
 
                         if (byteDecomp != null)
                             byteDecomp.DecompressNext(extraBuffer!);
+
+                        if (p == chunk.PointCount - 1)
+                            dec.ValidatePointwiseEnd();
 
                         if (globalPointIndex % step == 0)
                         {

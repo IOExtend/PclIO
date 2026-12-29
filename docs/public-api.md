@@ -90,7 +90,7 @@ drop points that fail a plausibility rule (see the README), so a scan can yield 
 | SBF | The point count declared in the binary header (and companion header). Points with non-finite coordinates are skipped. |
 | 3D Tiles | Declared in the feature table (POINTS_LENGTH) for .pnts tiles, or the POSITION accessor count for .glb point primitives. |
 | Potree | Sum of points across all discovered octree node binary files, or declared in metadata.json. |
-| LAZ | The header count (the extended 1.4 count when it states one). It is not checked against the chunk data until read. |
+| LAZ | The header count (the extended 1.4 count when it states one). Chunk-table coverage and layered chunk counts are checked at open; the arithmetic ending of a pointwise chunk is checked when its last point is decoded. A limited read need not reach that ending; pointwise fixed-size chunks have no independent stored final count, and different counts can have identical compressed bytes. |
 | COPC | The header count (the extended 1.4 count when it states one). It is not checked against the chunk data until read. |
 | EPT | The point count declared in the manifest, or the sum of points across discovered octree nodes. |
 | Leica PTG | Total valid returns across all gridded scans, determined by decoding the column validity bitmasks. |

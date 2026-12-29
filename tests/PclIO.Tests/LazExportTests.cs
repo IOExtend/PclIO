@@ -98,6 +98,154 @@ public sealed class LazExportTests
         if (count > 1000) Assert.True(laz.Length * 2 < las.Length, $"LAZ {laz.Length} bytes, LAS {las.Length} bytes");
     }
 
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(1u)]
+    public void Laz_Rejects_A_Chunk_Table_That_Does_Not_Cover_The_Header_Count(uint tableChunks)
+    {
+        var points = Enumerable.Range(0, 50_001).Select(i => new PclPoint(new PclVector3(i, 0, 0))).ToArray();
+        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length);
+        byte[] file = Write(doc, null, compressed: true);
+        int pointData = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(96));
+        int table = checked((int)BinaryPrimitives.ReadInt64LittleEndian(file.AsSpan(pointData)));
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(table + 4), tableChunks);
+        using var dir = new TempDirectory();
+        string path = dir.Write("short-table.laz", file);
+
+        Assert.Throws<InvalidDataException>(() => LazDocument.Open(path));
+    }
+
+    [Theory]
+    [InlineData(2, 0, 0)]
+    [InlineData(7, 0, 0)]
+    [InlineData(2, 1, 50_000)]
+    [InlineData(7, 1, 50_000)]
+    [InlineData(2, 2, 50_000)]
+    public void Laz_Rejects_Chunks_That_Would_Be_Silently_Omitted(int pointFormat, int tableChunks, int headerCount)
+    {
+        var points = Enumerable.Range(0, 50_003).Select(i => new PclPoint(new PclVector3(i, 0, 0))).ToArray();
+        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length, Wkt);
+        var options = new PclLasOptions { Version = pointFormat == 2 ? LasVersion.V12 : LasVersion.V14, PointFormat = pointFormat };
+        byte[] file = Write(doc, options, compressed: true);
+        int pointData = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(96));
+        int table = checked((int)BinaryPrimitives.ReadInt64LittleEndian(file.AsSpan(pointData)));
+        Assert.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(file.AsSpan(table + 4)));
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(table + 4), (uint)tableChunks);
+        if (pointFormat == 2)
+            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(107), (uint)headerCount);
+        else
+            BinaryPrimitives.WriteUInt64LittleEndian(file.AsSpan(247), (ulong)headerCount);
+        using var dir = new TempDirectory();
+        string path = dir.Write("omitted-chunk.laz", file);
+
+        Assert.Throws<InvalidDataException>(() => LazDocument.Open(path));
+        string output = dir.PathOf("omitted-chunk.xyz");
+        using var stderr = new StringWriter();
+        Assert.Equal(CommandLine.Program.ExitFormatError,
+            CommandLine.Program.Run(["export", path, output], TextWriter.Null, stderr));
+        Assert.False(File.Exists(output));
+    }
+
+    [Theory]
+    [InlineData(50_001, 50_002)]
+    [InlineData(50_003, 50_002)]
+    [InlineData(50_002, 50_001)]
+    [InlineData(50_002, 50_003)]
+    public void Laz_Pointwise_Rejects_Wrong_Final_Count_During_Full_Read(int actualCount, int declaredCount)
+    {
+        var points = Enumerable.Range(0, actualCount)
+            .Select(i => new PclPoint(new PclVector3(i * 0.01, 0, 0))).ToArray();
+        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length);
+        byte[] file = Write(doc, new PclLasOptions { Version = LasVersion.V12, PointFormat = 2 }, compressed: true);
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(107), (uint)declaredCount);
+        using var dir = new TempDirectory();
+        string path = dir.Write("wrong-final-count.laz", file);
+        using var laz = LazDocument.Open(path);
+        Assert.Equal(declaredCount, laz.TotalPointCount);
+        Assert.Equal(5, laz.ReadAllPoints(new PclReadOptions { MaxPoints = 5 }).Count());
+        Assert.Throws<InvalidDataException>(() => laz.ReadAllPoints().ToList());
+        string output = dir.PathOf("wrong-final-count.xyz");
+        Assert.Equal(CommandLine.Program.ExitFormatError,
+            CommandLine.Program.Run(["export", path, output], TextWriter.Null, TextWriter.Null));
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void Laz_Pointwise_Arithmetic_Termination_Requires_Zero_Lookahead()
+    {
+        var encoder = new LaszipArithmeticEncoder();
+        encoder.WriteBits(3, 2);
+        encoder.Done();
+        byte[] bytes = encoder.Bytes.ToArray();
+        var good = new LaszipArithmeticDecoder(bytes);
+        Assert.Equal(2u, good.ReadBits(3));
+        good.ValidatePointwiseEnd();
+
+        // The changed low bit still lies in the final arithmetic interval, but is not valid padding.
+        bytes[^1] = 1;
+        var bad = new LaszipArithmeticDecoder(bytes);
+        Assert.Equal(2u, bad.ReadBits(3));
+        Assert.Throws<InvalidDataException>(bad.ValidatePointwiseEnd);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    public void Laz_Pointwise_Empty_Trailing_Chunk_Without_Seed_Is_Accepted(int byteCount)
+    {
+        var points = Enumerable.Range(0, 50_000).Select(i => new PclPoint(new PclVector3(i, 0, 0))).ToArray();
+        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length);
+        byte[] file = Write(doc, new PclLasOptions { Version = LasVersion.V12, PointFormat = 2 }, compressed: true);
+        int pointData = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(96));
+        int table = checked((int)BinaryPrimitives.ReadInt64LittleEndian(file.AsSpan(pointData)));
+        int chunkLength = table - pointData - 8;
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(file.AsSpan(table + 4)));
+        BinaryPrimitives.WriteInt64LittleEndian(file.AsSpan(pointData), table + byteCount);
+        var encoder = new LaszipArithmeticEncoder();
+        encoder.Done();
+        byte[] empty = byteCount == 0 ? [] : encoder.Bytes.ToArray();
+        Assert.Equal(byteCount, empty.Length);
+        file = [.. file[..table], .. empty,
+            .. LazLayeredWriter.CompressChunkTable([(50_000, chunkLength), (0, byteCount)], variable: false)];
+
+        using var dir = new TempDirectory();
+        using var laz = LazDocument.Open(dir.Write("trailing-empty.laz", file));
+        Assert.Equal(points.Select(p => p.Position), laz.Scans[0].ReadPoints().Select(p => p.Position));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(25)]
+    public void Laz_Pointwise_Rejects_Truncated_Seed_Declared_Empty(int byteCount)
+    {
+        const int count = 50_001;
+        var points = Enumerable.Range(0, count).Select(i => new PclPoint(new PclVector3(i, 0, 0))).ToArray();
+        using var doc = new FakeDocument(() => points, "sample.xyz", points.Length);
+        byte[] file = Write(doc, new PclLasOptions { Version = LasVersion.V12, PointFormat = 2 }, compressed: true);
+        int pointData = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(96));
+        int table = checked((int)BinaryPrimitives.ReadInt64LittleEndian(file.AsSpan(pointData)));
+        // Encode the first chunk independently; the final chunk in the original contains a raw seed and
+        // an arithmetic ending. Retain only a prefix of that seed and write a matching chunk table.
+        using var firstDoc = new FakeDocument(() => points.Take(count - 1), "sample.xyz", count - 1);
+        byte[] first = Write(firstDoc, new PclLasOptions { Version = LasVersion.V12, PointFormat = 2 }, compressed: true);
+        int firstTable = checked((int)BinaryPrimitives.ReadInt64LittleEndian(first.AsSpan(pointData)));
+        int firstLength = firstTable - pointData - 8;
+        Assert.Equal(first.AsSpan(pointData + 8, firstLength).ToArray(), file.AsSpan(pointData + 8, firstLength).ToArray());
+        Assert.True(firstTable + byteCount < table);
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(107), count - 1);
+        BinaryPrimitives.WriteInt64LittleEndian(file.AsSpan(pointData), firstTable + byteCount);
+        file = [.. file[..(firstTable + byteCount)],
+            .. LazLayeredWriter.CompressChunkTable([(count - 1, firstLength), (0, byteCount)], variable: false)];
+        using var dir = new TempDirectory();
+        string path = dir.Write("truncated-seed.laz", file);
+        Assert.Throws<InvalidDataException>(() => LazDocument.Open(path));
+        string output = dir.PathOf("truncated-seed.xyz");
+        Assert.Equal(CommandLine.Program.ExitFormatError,
+            CommandLine.Program.Run(["export", path, output], TextWriter.Null, TextWriter.Null));
+        Assert.False(File.Exists(output));
+    }
+
     [Fact]
     public void Laz_Format2_Reads_Zero_Intensity_After_Each_Nonzero_Chunk_Seed()
     {

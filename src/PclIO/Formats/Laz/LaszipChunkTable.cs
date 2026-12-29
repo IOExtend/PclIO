@@ -10,7 +10,7 @@ internal static class LaszipChunkTable
 {
     private const int MaxChunks = 10_000_000;
 
-    public static LaszipChunk[] Read(FileStream fs, long pointDataOffset, uint declaredChunkSize, long pointCount, long pointDataEnd)
+    public static LaszipChunk[] Read(FileStream fs, long pointDataOffset, uint declaredChunkSize, long pointCount, long pointDataEnd, int recordLength, bool layered)
     {
         if (pointDataOffset + 8 > pointDataEnd)
             throw FormatError.Truncated("offset to LASzip chunk table");
@@ -48,7 +48,13 @@ internal static class LaszipChunkTable
             throw FormatError.Corrupted($"LAZ file declares {numberOfChunks} chunks; at most {MaxChunks} are accepted.");
 
         if (numberOfChunks == 0)
+        {
+            if (pointCount != 0)
+                throw FormatError.Corrupted("The LAZ chunk table is empty but the header declares points.");
+            if (chunksStart != chunkTableOffset)
+                throw FormatError.Corrupted("The empty LAZ chunk table does not account for the compressed point data.");
             return [];
+        }
 
         long tableDataLen = pointDataEnd - (chunkTableOffset + 8);
         if (tableDataLen < 4)
@@ -80,6 +86,7 @@ internal static class LaszipChunkTable
         var chunks = new LaszipChunk[numberOfChunks];
         long currentOffset = chunksStart;
         long totalPointsAllocated = 0;
+        Span<byte> countBytes = stackalloc byte[4];
 
         for (int i = 0; i < numberOfChunks; i++)
         {
@@ -106,10 +113,43 @@ internal static class LaszipChunkTable
             if (byteSize == 0 && chunkPts != 0)
                 throw FormatError.Corrupted($"LAZ chunk {i} has {chunkPts} points but no bytes.");
 
+            // Layered chunks store an independent point count immediately after their seed record.
+            // A byte-bearing layered chunk contains a seed, so it cannot represent zero points.
+            if (layered && byteSize != 0)
+            {
+                if (chunkPts == 0)
+                    throw FormatError.Corrupted($"LAZ chunk {i} contains a point seed but is assigned no points.");
+                if (byteSize < (long)recordLength + countBytes.Length)
+                    throw FormatError.Truncated($"LAZ chunk {i} point count");
+                fs.Position = currentOffset + recordLength;
+                fs.ReadExactly(countBytes);
+                uint storedCount = Bytes.ReadUInt32LE(countBytes);
+                if (storedCount != chunkPts)
+                    throw FormatError.Corrupted($"LAZ chunk {i} declares {storedCount} points but the chunk table assigns {chunkPts}.");
+            }
+
+            // A pointwise chunk with no points consists either of no bytes or the four-byte
+            // termination of an untouched arithmetic encoder. A short raw seed is not empty.
+            if (!layered && chunkPts == 0 && byteSize != 0)
+            {
+                if (byteSize != countBytes.Length)
+                    throw FormatError.Corrupted($"LAZ chunk {i} contains data but is assigned no points.");
+                fs.Position = currentOffset;
+                fs.ReadExactly(countBytes);
+                if (!countBytes.SequenceEqual("\x01\0\0\0"u8))
+                    throw FormatError.Corrupted($"LAZ chunk {i} has an invalid empty arithmetic ending.");
+            }
+
             chunks[i] = new LaszipChunk(currentOffset, byteSize, chunkPts);
             currentOffset += byteSize;
             totalPointsAllocated += chunkPts;
         }
+
+        if (currentOffset != chunkTableOffset)
+            throw FormatError.Corrupted("The LAZ chunk table does not account for all compressed point data.");
+
+        if (totalPointsAllocated != pointCount)
+            throw FormatError.Corrupted($"LAZ chunk table describes {totalPointsAllocated} points but the header declares {pointCount}.");
 
         return chunks;
     }
