@@ -410,6 +410,46 @@ public sealed class CliTests
         }
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("/.")]
+    public void Export_Scene_Reads_The_Named_Folder_Not_Its_Sibling_Without_The_Space(string suffix)
+    {
+        using var dir = new TempDirectory();
+        string plain = dir.PathOf("north");
+        string spaced = dir.PathOf("north ");
+        // Windows creates a name with a final space only through the verbatim spelling.
+        string exact = OperatingSystem.IsWindows() ? @"\\?\" + Path.GetFullPath(dir.Root) + Path.DirectorySeparatorChar + "north " : spaced;
+        try
+        {
+            foreach ((string folder, int x) in new[] { (plain, 1), (exact, 9) })
+            {
+                var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x(
+                    [new(x, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+                Directory.CreateDirectory(Path.Combine(folder, "data", "r"));
+                File.WriteAllText(Path.Combine(folder, "cloud.js"), cloudJs);
+                File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.bin"), rBin);
+                File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.hrc"), rHrc);
+            }
+
+            string output = dir.PathOf("spaced.scene.json");
+            Assert.Equal(Program.ExitOk, Run("export", spaced + suffix, output).Exit);
+            var scene = IOScene.SceneJson.Load(output);
+            Assert.Equal("north ", Assert.Single(scene.Models).Key);
+            Assert.Equal(9, Assert.Single(Assert.Single(scene.Geometries).Vertices).X, 3);
+
+            // The input folder is the one that is read: its sibling is an ordinary place for the output.
+            string inside = Path.Combine(spaced, "out.scene.json");
+            Assert.Equal(Program.ExitUsage, Run("export", spaced + suffix, inside).Exit);
+            Assert.Equal(Program.ExitOk, Run("export", spaced + suffix, Path.Combine(plain, "out.scene.json")).Exit);
+        }
+        finally
+        {
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
     [Fact]
     public void Export_Scene_Format_Option_And_Limit()
     {

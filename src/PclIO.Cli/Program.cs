@@ -521,7 +521,9 @@ public static class Program
         if (format == "scene" && parsed.Flags.Contains("--no-transform"))
             throw Usage("--no-transform is not supported with --format scene; the scene holds one transformed coordinate space");
 
-        string input = ResolveInput(parsed.Positionals[0]);
+        // A scene is keyed by its dataset folder, so check and open the folder PclSceneReader.Read(path) would.
+        string inputArg = parsed.Positionals[0];
+        string input = ResolveInput(format == "scene" ? PclIO.Scene.PclSceneReader.DatasetInput(inputArg) : inputArg);
         string output = FullPath(outputArg, "output");
         if (format == "laz" && output.EndsWith(".copc.laz", StringComparison.OrdinalIgnoreCase))
             throw Usage("this exporter writes LAZ, not COPC; use a .laz output name that does not end in .copc.laz");
