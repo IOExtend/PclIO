@@ -378,6 +378,38 @@ public sealed class CliTests
         Assert.Equal("rcs", scene.Models[0].SourceFormat);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("/.")]
+    public void Export_Scene_Dataset_Folder_Uses_Folder_Key_Not_Manifest_Key(string suffix)
+    {
+        using var dir = new TempDirectory();
+        var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x(
+            [new(1, 2, 3), new(4, 5, 6)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+        foreach (string name in new[] { "north", "south" })
+        {
+            string manifest = dir.WriteText($"{name}/cloud.js", cloudJs);
+            dir.Write($"{name}/data/r/r.bin", rBin);
+            dir.Write($"{name}/data/r/r.hrc", rHrc);
+            string folder = dir.PathOf(name) + suffix;
+            string output = dir.PathOf($"{name}.scene.json");
+
+            var result = Run("export", folder, output, "--limit", "1");
+            Assert.Equal(Program.ExitOk, result.Exit);
+            var scene = IOScene.SceneJson.Load(output);
+            Assert.Equal(name, Assert.Single(scene.Models).Key);
+            Assert.Equal(name, scene.Models[0].Name);
+            var expected = PclIO.Scene.PclSceneReader.Read(folder, new PclIO.Scene.PclSceneOptions { MaxPoints = 1 }).Document;
+            Assert.Equal(Assert.Single(expected.Geometries).Vertices, Assert.Single(scene.Geometries).Vertices);
+            Assert.Equal(expected.Elements[1].SourceId, scene.Elements[1].SourceId);
+
+            string manifestOutput = dir.PathOf($"{name}-manifest.scene.json");
+            Assert.Equal(Program.ExitOk, Run("export", manifest, manifestOutput).Exit);
+            Assert.Equal("cloud.js", IOScene.SceneJson.Load(manifestOutput).Models[0].Key);
+        }
+    }
+
     [Fact]
     public void Export_Scene_Format_Option_And_Limit()
     {
