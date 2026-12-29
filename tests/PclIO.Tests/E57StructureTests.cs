@@ -254,7 +254,9 @@ public sealed class E57StructureTests
             .Replace("minimum=\"1\" maximum=\"2\"/>", $"minimum=\"{high + 1}\" maximum=\"{high + 1}\"/>", StringComparison.Ordinal);
         var spec = new E57Spec
         {
-            PrototypeXml = prototype, Points = [], RecordCount = 3,
+            PrototypeXml = prototype,
+            Points = [],
+            RecordCount = 3,
             RawPackets = E57Spec.DataPacket([
                 Floats(10, 20, 30), Floats(0, 0, 0), Floats(0, 0, 0),
                 [10, 20, 30],
@@ -289,7 +291,9 @@ public sealed class E57StructureTests
             """;
         var spec = new E57Spec
         {
-            PrototypeXml = prototype, Points = [], RecordCount = 2,
+            PrototypeXml = prototype,
+            Points = [],
+            RecordCount = 2,
             RawPackets = E57Spec.DataPacket([
                 Floats(1, 2), Floats(0, 0), Floats(0, 0),
                 E57Spec.Bits(10, 0, 0), E57Spec.Bits(10, 0, 0),
