@@ -344,9 +344,9 @@ public sealed class FormatTests
         Assert.Equal(new PclVector3((0.25 + 1000 * 0.001) * 0.5 + 1, (0 + 2000 * 0.001) * 2 + 2, (-0.5 + 3000 * 0.001) * 10 + 3), scaled[0].Position);
         Assert.Equal(new PclVector3((0.25 + 100 * 0.001) * 0.5 + 1, (0 + 100 * 0.001) * 2 + 2, (-0.5 + 100 * 0.001) * 10 + 3), scaled[1].Position);
 
-        // A scale that is not one re-orients a normal, as the transform of any scan does.
+        // Surface normals transform by the reciprocal signed scale, not the point scale.
         AssertNear(new PclVector3(0.71766355869077281, 0.010840278959110543, 0.69630561169603133), raw[0].Normal!.Value);
-        AssertNear(new PclVector3(0.051465119585504454, 0.0031095141795334682, 0.9986699516795412), scaled[0].Normal!.Value);
+        AssertNear(new PclVector3(0.9988182619416179, 0.003771777338344146, 0.048454652074238526), scaled[0].Normal!.Value);
         Assert.Null(scaled[1].Normal);
     }
 
@@ -626,7 +626,64 @@ public sealed class FormatTests
         using var doc = RcpProjectDocument.Open(rcp);
         var pt = Assert.Single(doc.ReadAllPoints());
         AssertNear(new PclVector3(0.2, 0, 0), pt.Position);
-        AssertNear(new PclVector3(0.8996974848469792, 0.0067949470169167041, 0.43646106865911521), pt.Normal!.Value);
+        AssertNear(new PclVector3(0.4580427584608367, 0.013837434593931825, 0.888822455176199), pt.Normal!.Value);
+    }
+
+    [Theory]
+    [InlineData(false, 2.0, 1.0, 0.5)]
+    [InlineData(true, 2.0, 1.0, 0.5)]
+    [InlineData(false, -2.0, 1.0, 0.5)]
+    [InlineData(true, -2.0, 1.0, 0.5)]
+    [InlineData(false, 1e-300, 1e300, -1.0)]
+    [InlineData(true, 1e-300, 1e300, -1.0)]
+    [InlineData(false, -1e200, -1e200, -1e200)]
+    [InlineData(true, -1e200, -1e200, -1e200)]
+    [InlineData(true, 0.0, 1.0, 1.0)]
+    public void RecapPlacedSurfaceNormalsRemainPerpendicularToScaledTangents(bool project, double sx, double sy, double sz)
+    {
+        using var dir = new TempDirectory();
+        var scan = new RcsScanBuilder { Normals = true, Scale = project ? (2, 3, 4) : (sx, sy, sz) };
+        scan.AddLeaf((0, 0, 0), 1, new RcsSamplePoint(100, 200, 300, Normal: 2678));
+        string path = dir.Write(project ? Path.Combine("site Support", "scan1.rcs") : "scan1.rcs", scan.Build());
+        if (project)
+        {
+            string manifest = SyntheticFixtures.RcpManifest("scan1.rcs", "Station 1")
+                .Replace("<Scale X=\"1\" Y=\"1\" Z=\"1\" />",
+                    FormattableString.Invariant($"<Scale X=\"{sx:R}\" Y=\"{sy:R}\" Z=\"{sz:R}\" />"));
+            path = dir.Write("site.rcp", SyntheticFixtures.CreateZip("project.xml", manifest));
+        }
+
+        using var doc = PclFile.Open(path);
+        var raw = Assert.Single(doc.ReadAllPoints(NoTransform));
+        var moved = Assert.Single(doc.ReadAllPoints());
+        AssertNear(new PclVector3(0.1, 0.2, 0.3), raw.Position);
+        var n = Assert.IsType<PclVector3>(raw.Normal);
+        if (sx == 0)
+        {
+            Assert.Null(moved.Normal); // A singular project placement has no inverse-transpose.
+            return;
+        }
+        var actual = Assert.IsType<PclVector3>(moved.Normal);
+        Assert.Equal(1, Math.Sqrt(actual.X * actual.X + actual.Y * actual.Y + actual.Z * actual.Z), Precision);
+
+        if (Math.Abs(sx) < 1e-100)
+        {
+            AssertNear(new PclVector3(1, 0, 0), actual);
+        }
+        else if (Math.Abs(sx) > 1e100)
+        {
+            AssertNear(n * -1, actual);
+        }
+        else
+        {
+            // Two independent local tangents have zero dot product with the local normal.
+            // Apply the actual position scale to each tangent and verify both dot products.
+            var t1 = new PclVector3(n.Z * sx, 0, -n.X * sz);
+            var t2 = new PclVector3(0, n.Z * sy, -n.Y * sz);
+            Assert.Equal(0, actual.X * t1.X + actual.Y * t1.Y + actual.Z * t1.Z, Precision);
+            Assert.Equal(0, actual.X * t2.X + actual.Y * t2.Y + actual.Z * t2.Z, Precision);
+            Assert.Equal(Math.Sign(n.X) * Math.Sign(sx), Math.Sign(actual.X));
+        }
     }
 
     [Fact]
