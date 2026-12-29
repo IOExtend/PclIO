@@ -1,9 +1,17 @@
 namespace PclIO.Internal;
 
 /// <summary>Inverse-transpose direction transform, prepared once for a scan or tile rather than once per point.</summary>
-internal readonly record struct SurfaceNormalTransform(
-    PclVector3 A, PclVector3 B, PclVector3 C, double ScaleX, double ScaleY, double ScaleZ, int Sign)
+internal readonly struct SurfaceNormalTransform
 {
+    // A scaled placement whose determinant is below this cannot support a reliable direction.
+    private const double MinimumDet = 1e-14;
+    // Above this determinant the prepared double inverse is accurate enough for the direct path.
+    private const double DirectDet = 1e-2;
+
+    private readonly Prepared? _prepared;
+
+    private SurfaceNormalTransform(Prepared prepared) => _prepared = prepared;
+
     internal static SurfaceNormalTransform Create(PclTransform transform)
     {
         PclVector3 a, b, c;
@@ -20,101 +28,150 @@ internal readonly record struct SurfaceNormalTransform(
             c = new(0, 0, transform.Scale.Z);
         }
 
-        // Rescale each column independently before computing the determinant. Positive scaling
-        // retains the determinant sign and avoids overflowing or underflowing its magnitude.
+        // Rescale each row of the transpose (a column of the placement matrix) independently.
+        // Positive scaling retains the determinant sign and avoids overflowing or underflowing it.
         double sx = MaxComponent(a), sy = MaxComponent(b), sz = MaxComponent(c);
         if (!UsableScale(sx) || !UsableScale(sy) || !UsableScale(sz)) return default;
 
-        a = Divide(a, sx);
-        b = Divide(b, sy);
-        c = Divide(c, sz);
-        double determinant = a.X * (b.Y * c.Z - b.Z * c.Y) +
-            a.Y * (b.Z * c.X - b.X * c.Z) +
-            a.Z * (b.X * c.Y - b.Y * c.X);
-        // The normalized columns have components bounded by one. A dependent set
-        // can still have a nonzero determinant from roundoff; do not invent a sign.
-        // Independent column scaling keeps even strongly anisotropic scales usable.
-        if (Math.Abs(determinant) <= 1e-14 || !double.IsFinite(determinant)) return default;
+        // Keep the scaled rows in double-double precision: a nearly dependent placement has a
+        // determinant that is the cancellation of terms near one, so rounding them to double
+        // before dividing would dominate the direction it determines.
+        Dd ax = Dd.FromDouble(a.X) / Dd.FromDouble(sx);
+        Dd ay = Dd.FromDouble(a.Y) / Dd.FromDouble(sx);
+        Dd az = Dd.FromDouble(a.Z) / Dd.FromDouble(sx);
+        Dd bx = Dd.FromDouble(b.X) / Dd.FromDouble(sy);
+        Dd by = Dd.FromDouble(b.Y) / Dd.FromDouble(sy);
+        Dd bz = Dd.FromDouble(b.Z) / Dd.FromDouble(sy);
+        Dd cx = Dd.FromDouble(c.X) / Dd.FromDouble(sz);
+        Dd cy = Dd.FromDouble(c.Y) / Dd.FromDouble(sz);
+        Dd cz = Dd.FromDouble(c.Z) / Dd.FromDouble(sz);
 
-        // Solving with the scaled columns retains their conditioning without cofactor cancellation.
-        return new(a, b, c, sx, sy, sz, Math.Sign(determinant));
+        Dd c00 = by * cz - bz * cy;
+        Dd c01 = bz * cx - bx * cz;
+        Dd c02 = bx * cy - by * cx;
+        Dd c10 = az * cy - ay * cz;
+        Dd c11 = ax * cz - az * cx;
+        Dd c12 = ay * cx - ax * cy;
+        Dd c20 = ay * bz - az * by;
+        Dd c21 = az * bx - ax * bz;
+        Dd c22 = ax * by - ay * bx;
+
+        // The normalized rows have components bounded by one. A dependent set
+        // can still have a nonzero determinant from roundoff; do not invent a sign.
+        Dd determinant = ax * c00 + ay * c01 + az * c02;
+        double determinantValue = determinant.ToDouble();
+        if (!double.IsFinite(determinantValue) || Math.Abs(determinantValue) <= MinimumDet) return default;
+
+        // Invert the fixed scaled matrix once; each point only applies the prepared inverse.
+        Dd i00 = c00 / determinant, i01 = c10 / determinant, i02 = c20 / determinant;
+        Dd i10 = c01 / determinant, i11 = c11 / determinant, i12 = c21 / determinant;
+        Dd i20 = c02 / determinant, i21 = c12 / determinant, i22 = c22 / determinant;
+        Dd[] inverse = [i00, i01, i02, i10, i11, i12, i20, i21, i22];
+        double[] direct = [
+            i00.ToDouble(), i01.ToDouble(), i02.ToDouble(),
+            i10.ToDouble(), i11.ToDouble(), i12.ToDouble(),
+            i20.ToDouble(), i21.ToDouble(), i22.ToDouble(),
+        ];
+        return new SurfaceNormalTransform(new Prepared(sx, sy, sz, Math.Abs(determinantValue) >= DirectDet, inverse, direct));
     }
 
-    internal PclVector3? Apply(PclVector3 normal)
+    internal readonly PclVector3? Apply(PclVector3 normal)
     {
-        if (Sign == 0) return null;
+        Prepared? prepared = _prepared;
+        if (prepared is null) return null;
         double magnitude = MaxComponent(normal);
         // A zero or non-finite source normal has no direction to rotate; keep it as stored.
         if (!UsableScale(magnitude)) return normal;
 
-        // The inverse-transpose right-hand side is the component quotient. Form the quotients
-        // directly while they are ordinary doubles so a small component survives even when the
-        // ratio of two scales would round it away.
-        double qx = normal.X / ScaleX, qy = normal.Y / ScaleY, qz = normal.Z / ScaleZ;
-        if (!UsableQuotient(qx, normal.X) || !UsableQuotient(qy, normal.Y) || !UsableQuotient(qz, normal.Z))
+        if (prepared.Direct)
         {
-            // Keep each quotient as a signed significand and a separate binary exponent so an
-            // extreme scale difference still only needs the relative exponents.
-            var (mx, ex) = Quotient(normal.X, ScaleX);
-            var (my, ey) = Quotient(normal.Y, ScaleY);
-            var (mz, ez) = Quotient(normal.Z, ScaleZ);
-            int exponent = Math.Max(ex, Math.Max(ey, ez));
-            if (exponent == int.MinValue) return null;
-            qx = mx == 0 ? 0 : Math.ScaleB(mx, ex - exponent);
-            qy = my == 0 ? 0 : Math.ScaleB(my, ey - exponent);
-            qz = mz == 0 ? 0 : Math.ScaleB(mz, ez - exponent);
-        }
-        else
-        {
-            // A power-of-two scale keeps every quotient bit-exact, so a nearly dependent solve
-            // retains the cancellations between its right-hand side components.
-            double largestWeight = Math.Max(Math.Abs(qx), Math.Max(Math.Abs(qy), Math.Abs(qz)));
-            if (!UsableScale(largestWeight)) return null;
-            int exponent = Math.ILogB(largestWeight);
-            qx = Math.ScaleB(qx, -exponent);
-            qy = Math.ScaleB(qy, -exponent);
-            qz = Math.ScaleB(qz, -exponent);
-        }
-
-        // Solve A'^T y = q with partial pivoting. The scaled rows are the three columns of the
-        // placement matrix, whose inverse transpose is the surface-normal direction.
-        Span<double> m = stackalloc double[12];
-        m[0] = A.X; m[1] = A.Y; m[2] = A.Z; m[3] = qx;
-        m[4] = B.X; m[5] = B.Y; m[6] = B.Z; m[7] = qy;
-        m[8] = C.X; m[9] = C.Y; m[10] = C.Z; m[11] = qz;
-        for (int col = 0; col < 3; col++)
-        {
-            int pivot = col;
-            double best = Math.Abs(m[col * 4 + col]);
-            for (int row = col + 1; row < 3; row++)
+            // The inverse-transpose right-hand side is the component quotient.
+            double qx = normal.X / prepared.ScaleX;
+            double qy = normal.Y / prepared.ScaleY;
+            double qz = normal.Z / prepared.ScaleZ;
+            if (UsableQuotient(qx, normal.X) && UsableQuotient(qy, normal.Y) && UsableQuotient(qz, normal.Z))
             {
-                double value = Math.Abs(m[row * 4 + col]);
-                if (value > best)
-                {
-                    best = value;
-                    pivot = row;
-                }
-            }
-            if (pivot != col)
-            {
-                for (int k = 0; k < 4; k++)
-                    (m[col * 4 + k], m[pivot * 4 + k]) = (m[pivot * 4 + k], m[col * 4 + k]);
-            }
-            double diagonal = m[col * 4 + col];
-            if (!UsableScale(Math.Abs(diagonal))) return null;
-            for (int row = col + 1; row < 3; row++)
-            {
-                double factor = m[row * 4 + col] / diagonal;
-                if (factor == 0) continue;
-                for (int k = col; k < 4; k++)
-                    m[row * 4 + k] -= factor * m[col * 4 + k];
+                double[] d = prepared.DirectInverse;
+                var direct = new PclVector3(
+                    d[0] * qx + d[1] * qy + d[2] * qz,
+                    d[3] * qx + d[4] * qy + d[5] * qz,
+                    d[6] * qx + d[7] * qy + d[8] * qz);
+                return Normalize(direct);
             }
         }
 
-        double yz = m[11] / m[10];
-        double yy = (m[7] - m[6] * yz) / m[5];
-        double yx = (m[3] - m[1] * yy - m[2] * yz) / m[0];
-        var placed = new PclVector3(yx, yy, yz);
+        return ApplyPrecise(prepared, normal);
+    }
+
+    private static PclVector3? ApplyPrecise(Prepared prepared, PclVector3 normal)
+    {
+        Weight qx = Quotient(normal.X, prepared.ScaleX);
+        Weight qy = Quotient(normal.Y, prepared.ScaleY);
+        Weight qz = Quotient(normal.Z, prepared.ScaleZ);
+        Dd[] inverse = prepared.Inverse;
+        Weight yx = Row(inverse, 0, qx, qy, qz);
+        Weight yy = Row(inverse, 3, qx, qy, qz);
+        Weight yz = Row(inverse, 6, qx, qy, qz);
+
+        int exponent = int.MinValue;
+        if (yx.Nonzero) exponent = Math.Max(exponent, yx.LeadingExponent);
+        if (yy.Nonzero) exponent = Math.Max(exponent, yy.LeadingExponent);
+        if (yz.Nonzero) exponent = Math.Max(exponent, yz.LeadingExponent);
+        if (exponent == int.MinValue) return null;
+
+        // Scale the direction to its largest component for the length, then divide each
+        // component's significand before a single final scale so a representable tiny component
+        // is rounded only once.
+        double x = yx.ToDouble(exponent), y = yy.ToDouble(exponent), z = yz.ToDouble(exponent);
+        double length = Math.Sqrt(x * x + y * y + z * z);
+        if (!UsableScale(length)) return null;
+        var placed = new PclVector3(
+            yx.Place(exponent, length),
+            yy.Place(exponent, length),
+            yz.Place(exponent, length));
+        if (!double.IsFinite(placed.X) || !double.IsFinite(placed.Y) || !double.IsFinite(placed.Z)) return null;
+        return placed;
+    }
+
+    private static Weight Quotient(double component, double axisScale)
+    {
+        if (component == 0) return default;
+        int ce = Math.ILogB(component), se = Math.ILogB(axisScale);
+        Dd significand = Dd.FromDouble(Math.ScaleB(component, -ce)) / Dd.FromDouble(Math.ScaleB(axisScale, -se));
+        return new Weight(significand, ce - se);
+    }
+
+    private static Weight Row(Dd[] inverse, int row, Weight qx, Weight qy, Weight qz)
+    {
+        Dd tx = default, ty = default, tz = default;
+        int exponent = int.MinValue;
+        if (qx.Nonzero)
+        {
+            tx = inverse[row] * qx.Value;
+            if (!tx.IsZero) exponent = Math.Max(exponent, qx.Exponent);
+        }
+        if (qy.Nonzero)
+        {
+            ty = inverse[row + 1] * qy.Value;
+            if (!ty.IsZero) exponent = Math.Max(exponent, qy.Exponent);
+        }
+        if (qz.Nonzero)
+        {
+            tz = inverse[row + 2] * qz.Value;
+            if (!tz.IsZero) exponent = Math.Max(exponent, qz.Exponent);
+        }
+        if (exponent == int.MinValue) return default;
+
+        // Each term is scaled to the row's largest exponent before it is added.
+        Dd sum = default;
+        if (!tx.IsZero) sum += tx.Scale(qx.Exponent - exponent);
+        if (!ty.IsZero) sum += ty.Scale(qy.Exponent - exponent);
+        if (!tz.IsZero) sum += tz.Scale(qz.Exponent - exponent);
+        return sum.IsZero ? default : new Weight(sum, exponent);
+    }
+
+    private static PclVector3? Normalize(PclVector3 placed)
+    {
         double largest = MaxComponent(placed);
         if (!UsableScale(largest)) return null;
         placed = Divide(placed, largest);
@@ -127,16 +184,87 @@ internal readonly record struct SurfaceNormalTransform(
 
     private static bool UsableQuotient(double value, double source) => source == 0 || double.IsNormal(value);
 
-    private static (double Significand, int Exponent) Quotient(double component, double axisScale)
-    {
-        if (component == 0) return (0, int.MinValue);
-        int ce = Math.ILogB(component), se = Math.ILogB(axisScale);
-        return (Math.ScaleB(component, -ce) / Math.ScaleB(axisScale, -se), ce - se);
-    }
-
     private static double MaxComponent(PclVector3 v) =>
         Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
 
     private static PclVector3 Divide(PclVector3 v, double scale) =>
         new(v.X / scale, v.Y / scale, v.Z / scale);
+
+    private sealed class Prepared(
+        double scaleX, double scaleY, double scaleZ, bool direct, Dd[] inverse, double[] directInverse)
+    {
+        internal double ScaleX { get; } = scaleX;
+        internal double ScaleY { get; } = scaleY;
+        internal double ScaleZ { get; } = scaleZ;
+        internal bool Direct { get; } = direct;
+        internal Dd[] Inverse { get; } = inverse;
+        internal double[] DirectInverse { get; } = directInverse;
+    }
+
+    /// <summary>A double-double value whose value is <see cref="Value"/> times 2^<see cref="Exponent"/>.</summary>
+    private readonly struct Weight(Dd value, int exponent)
+    {
+        internal Dd Value { get; } = value;
+        internal int Exponent { get; } = exponent;
+        internal bool Nonzero => Value.Lo != 0 || Value.Hi != 0;
+
+        internal int LeadingExponent =>
+            (Value.Hi != 0 ? Math.ILogB(Math.Abs(Value.Hi)) : Math.ILogB(Math.Abs(Value.Lo))) + Exponent;
+
+        internal double ToDouble(int scaleExponent)
+        {
+            int shift = Exponent - scaleExponent;
+            return Math.ScaleB(Value.Hi, shift) + Math.ScaleB(Value.Lo, shift);
+        }
+
+        internal double Place(int scaleExponent, double length)
+        {
+            int shift = Exponent - scaleExponent;
+            return Math.ScaleB(Value.Hi / length, shift) + Math.ScaleB(Value.Lo / length, shift);
+        }
+    }
+
+    /// <summary>Double-double arithmetic with about 106 bits of precision.</summary>
+    private readonly struct Dd(double hi, double lo)
+    {
+        internal double Hi { get; } = hi;
+        internal double Lo { get; } = lo;
+        internal bool IsZero => Hi == 0 && Lo == 0;
+
+        internal static Dd FromDouble(double value) => new(value, 0);
+
+        internal double ToDouble() => Hi + Lo;
+
+        internal Dd Scale(int exponent) => new(Math.ScaleB(Hi, exponent), Math.ScaleB(Lo, exponent));
+
+        public static Dd operator -(Dd value) => new(-value.Hi, -value.Lo);
+
+        public static Dd operator +(Dd a, Dd b)
+        {
+            double s = a.Hi + b.Hi;
+            double v = s - a.Hi;
+            double e = (a.Hi - (s - v)) + (b.Hi - v) + a.Lo + b.Lo;
+            double hi = s + e;
+            return new(hi, e - (hi - s));
+        }
+
+        public static Dd operator -(Dd a, Dd b) => a + -b;
+
+        public static Dd operator *(Dd a, Dd b)
+        {
+            double p = a.Hi * b.Hi;
+            double e = Math.FusedMultiplyAdd(a.Hi, b.Hi, -p) + a.Hi * b.Lo + a.Lo * b.Hi;
+            double hi = p + e;
+            return new(hi, e - (hi - p));
+        }
+
+        public static Dd operator /(Dd a, Dd b)
+        {
+            double q1 = a.Hi / b.Hi;
+            Dd r = a - FromDouble(q1) * b;
+            double q2 = r.Hi / b.Hi;
+            double hi = q1 + q2;
+            return new(hi, q2 - (hi - q1));
+        }
+    }
 }

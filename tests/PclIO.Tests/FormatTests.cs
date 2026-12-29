@@ -8558,6 +8558,50 @@ public sealed class FormatTests
         Assert.Equal(1, Math.Sqrt(normal.X * normal.X + normal.Y * normal.Y + normal.Z * normal.Z), 6);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Tiles3d_NearlyDependentPlacementKeepsNormalPerpendicularToUnitPlacedTangent(bool glb)
+    {
+        using var dir = new TempDirectory();
+        var pts = new[] { new PntsSamplePoint(0, 0, 0, Normal: new PclVector3(2, 1, 1)) };
+        // The placement rows are (2,1,0), (3,1.5000000000000249,0), (0,0,1); the local tangent
+        // (1,-2,0) is orthogonal to the stored normal and lands along Y.
+        double[] colMajor = [2, 3, 0, 0, 1, 1.5000000000000249, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        string path;
+        if (glb)
+        {
+            path = dir.Write("normal.glb", SyntheticFixtures.CreateSyntheticGlbPoints(
+                pts, hasNormals: true, nodeMatrixColMajor: colMajor));
+        }
+        else
+        {
+            dir.Write("normal.pnts", SyntheticFixtures.CreateSyntheticPnts(pts, normalFormat: "NORMAL"));
+            path = dir.WriteText("tileset.json", SyntheticFixtures.CreateSyntheticTilesetJson("normal.pnts", transformColMajor: colMajor));
+        }
+
+        using var doc = PclFile.Open(path);
+        var scan = Assert.Single(doc.Scans);
+        var placed = Assert.Single(doc.ReadAllPoints());
+        var placedTangent = scan.Transform.TransformPoint(new PclVector3(1, -2, 0)) -
+            scan.Transform.TransformPoint(new PclVector3(0, 0, 0));
+        double tangentLength = Math.Sqrt(placedTangent.X * placedTangent.X +
+            placedTangent.Y * placedTangent.Y + placedTangent.Z * placedTangent.Z);
+        Assert.True(tangentLength > 0);
+        double tx = placedTangent.X / tangentLength;
+        double ty = placedTangent.Y / tangentLength;
+        double tz = placedTangent.Z / tangentLength;
+        Assert.Equal(0, tx, 15);
+        Assert.Equal(0, tz, 15);
+
+        var normal = Assert.IsType<PclVector3>(placed.Normal);
+        Assert.InRange(Math.Abs(normal.X * tx + normal.Y * ty + normal.Z * tz), 0, 1e-12);
+        double expected = 1 / Math.Sqrt(2);
+        Assert.InRange(Math.Abs(normal.X - expected), 0, 1e-12);
+        Assert.InRange(Math.Abs(normal.Y), 0, 1e-12);
+        Assert.InRange(Math.Abs(normal.Z - expected), 0, 1e-12);
+    }
+
     [Fact]
     public void Tiles3d_PntsNormalRemainsPerpendicularUnderShearedTileMatrix()
     {
