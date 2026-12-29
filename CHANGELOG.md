@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Place PinPoint surface normals using the inverse-transpose of the manifest matrix, preserving perpendicularity under nonuniform scale, shear and reflection. Singular or numerically singular placements leave normals unknown; untransformed reads are unchanged.
+
 - Transform RCS and RCP surface normals by inverse signed placement scale rather than the point scale, preserving perpendicularity under nonuniform scale and reflection. Singular project placements omit the undefined normal; raw reads are unchanged.
 
 - Detect and read a PLY file whose `format`, `element` or `property` header line separates its keyword from the rest with a tab. The header parser split the words on spaces and tabs but required a space after the keyword, so such a file was reported as unrecognised.
