@@ -321,6 +321,129 @@ public sealed class E57StructureTests
     }
 
     [Fact]
+    public void Grid_With_A_Constant_Return_Index_Does_Not_Allocate_A_Rank_Array()
+    {
+        const int side = 1024;
+        const string prototype = """
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+              <rowIndex type="Integer" minimum="0" maximum="1023"/>
+              <columnIndex type="Integer" minimum="0" maximum="1023"/>
+              <returnIndex type="Integer" minimum="256" maximum="256"/>
+            </prototype>
+            """;
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype,
+            Points = [],
+            RecordCount = 2,
+            RawPackets = E57Spec.DataPacket([
+                Floats(10, 20), Floats(0, 0), Floats(0, 0),
+                E57Spec.Bits(10, 0, 0), E57Spec.Bits(10, 0, 0),
+                [],
+            ]),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("constant-return.e57", spec.Build()));
+        var scan = Scan(doc);
+        Assert.Equal([256L, 256L], scan.ReadRecords(NoTransform).Select(r => r.ReturnIndex!.Value));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var grid = scan.ReadGrid();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(side, grid.Rows);
+        Assert.Equal(side, grid.Columns);
+        Assert.Equal(1, grid.FilledCells);
+        Assert.Equal(1, grid.OverlappingRecords);
+        // A constant return index cannot reorder records, so the first record keeps the cell.
+        Assert.True(grid.TryGetCell(0, 0, out var first));
+        Assert.Equal(new PclVector3(10, 0, 0), first.Position);
+        // Four float fields and one flag byte per cell, plus small decoding overhead.
+        Assert.True(allocated < 18L * side * side, $"Allocated {allocated} bytes for a constant return index grid.");
+    }
+
+    [Fact]
+    public void Grid_With_A_Wide_Return_Index_Allocates_A_Compact_Rank_Array()
+    {
+        const int side = 1024;
+        const string prototype = """
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+              <rowIndex type="Integer" minimum="0" maximum="1023"/>
+              <columnIndex type="Integer" minimum="0" maximum="1023"/>
+              <returnIndex type="Integer" minimum="0" maximum="511"/>
+            </prototype>
+            """;
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype,
+            Points = [],
+            RecordCount = 2,
+            RawPackets = E57Spec.DataPacket([
+                Floats(10, 20), Floats(0, 0), Floats(0, 0),
+                E57Spec.Bits(10, 0, 0), E57Spec.Bits(10, 0, 0),
+                E57Spec.Bits(9, 10, 9),
+            ]),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("wide-return.e57", spec.Build()));
+        var scan = Scan(doc);
+        Assert.Equal([10L, 9L], scan.ReadRecords(NoTransform).Select(r => r.ReturnIndex!.Value));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var grid = scan.ReadGrid();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(side, grid.Rows);
+        Assert.Equal(side, grid.Columns);
+        Assert.Equal(1, grid.FilledCells);
+        Assert.Equal(1, grid.OverlappingRecords);
+        // The second record carries the lower return index and takes the cell.
+        Assert.True(grid.TryGetCell(0, 0, out var cell));
+        Assert.Equal(new PclVector3(20, 0, 0), cell.Position);
+        // Four float fields, one flag byte and a 16-bit rank per cell, plus small decoding overhead.
+        Assert.True(allocated < 20L * side * side, $"Allocated {allocated} bytes for a 9-bit return index grid.");
+    }
+
+    [Fact]
+    public void Grid_Keeps_The_Lowest_Return_Index_Of_A_Field_With_A_Non_Zero_Minimum()
+    {
+        const string prototype = """
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+              <rowIndex type="Integer" minimum="0" maximum="0"/>
+              <columnIndex type="Integer" minimum="0" maximum="1"/>
+              <returnIndex type="Integer" minimum="256" maximum="511"/>
+            </prototype>
+            """;
+        // Both records fall in cell (0, 0) with return indices 258 and 257, stored as offsets 2 and 1.
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype,
+            Points = [],
+            RecordCount = 2,
+            RawPackets = E57Spec.DataPacket([
+                Floats(10, 20), Floats(0, 0), Floats(0, 0),
+                [], E57Spec.Bits(1, 0, 0),
+                E57Spec.Bits(8, 2, 1),
+            ]),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("offset-return-index.e57", spec.Build()));
+
+        var grid = Scan(doc).ReadGrid();
+
+        Assert.True(grid.TryGetCell(0, 0, out var cell));
+        Assert.Equal(new PclVector3(20, 0, 0), cell.Position);
+        Assert.Equal(1, grid.OverlappingRecords);
+    }
+
+    [Fact]
     public void A_Grid_Without_Index_Bounds_Uses_The_Field_Limits()
     {
         using var dir = new TempDirectory();

@@ -40,10 +40,9 @@ public sealed class E57Scan : PclScan
     /// <summary>True when the points carry a returnIndex.</summary>
     public bool HasReturnIndices => _layout?.Has(E57Slot.ReturnIndex) == true;
 
-    // Use a byte per grid cell only when every value the encoded field can represent fits without truncation.
-    internal bool ReturnIndexFitsByte => _layout is { } layout && layout.Has(E57Slot.ReturnIndex)
-        && layout.Encoding(E57Slot.ReturnIndex) is { Bits: <= 8, Minimum: >= 0 } encoding
-        && encoding.Minimum <= byte.MaxValue - ((1 << encoding.Bits) - 1);
+    // Encoding of the returnIndex field, or null when the points carry none.
+    internal E57FieldEncoding? ReturnIndexEncoding =>
+        _layout is { } layout && layout.Has(E57Slot.ReturnIndex) ? layout.Encoding(E57Slot.ReturnIndex) : null;
 
     /// <summary>True when the scan stores spherical coordinates (range, azimuth, elevation).</summary>
     public bool IsSpherical => _layout?.IsSpherical == true;

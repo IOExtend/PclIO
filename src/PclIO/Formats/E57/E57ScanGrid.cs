@@ -35,8 +35,11 @@ public sealed class E57ScanGrid
     private readonly float[] _intensity;
     private readonly byte[] _rgb;
     private readonly byte[] _flags;
-    private readonly byte[] _returnRank;
-    private readonly long[] _wideReturnRank;
+    private readonly byte[] _returnRank8 = [];
+    private readonly ushort[] _returnRank16 = [];
+    private readonly uint[] _returnRank32 = [];
+    private readonly ulong[] _returnRank64 = [];
+    private readonly long _returnRankMinimum;
 
     /// <summary>Number of rows.</summary>
     public int Rows { get; }
@@ -90,10 +93,17 @@ public sealed class E57ScanGrid
         _intensity = HasIntensities ? new float[cells] : [];
         _rgb = new byte[HasColors ? cells * 3 : 0];
         _flags = new byte[cells];
-        // Most scans either have no return indices or store small indices. Keep the compact allocation
-        // for those without clipping the ordering of scans whose return index uses a wider integer.
-        _returnRank = scan.ReturnIndexFitsByte ? new byte[cells] : [];
-        _wideReturnRank = scan.HasReturnIndices && _returnRank.Length == 0 ? new long[cells] : [];
+        // The return index only orders records that share a cell, so no rank is kept when the scan has none or
+        // the field is constant. A variable field stores the offset from the field minimum in the smallest
+        // unsigned type that holds its range, which keeps the exact ordering without a wider array.
+        if (scan.ReturnIndexEncoding is { Bits: > 0 } returnIndex)
+        {
+            _returnRankMinimum = returnIndex.Minimum;
+            if (returnIndex.Bits <= 8) _returnRank8 = new byte[cells];
+            else if (returnIndex.Bits <= 16) _returnRank16 = new ushort[cells];
+            else if (returnIndex.Bits <= 32) _returnRank32 = new uint[cells];
+            else _returnRank64 = new ulong[cells];
+        }
     }
 
     internal static E57ScanGrid Read(E57Scan scan, int decimation, long maxCells)
@@ -134,13 +144,11 @@ public sealed class E57ScanGrid
 
         int cell = (int)(unchecked((ulong)row - (ulong)FirstRow) / (ulong)Decimation) * Columns +
             (int)(unchecked((ulong)column - (ulong)FirstColumn) / (ulong)Decimation);
-        long rank = record.ReturnIndex ?? 0;
+        ulong rank = unchecked((ulong)(record.ReturnIndex ?? 0) - (ulong)_returnRankMinimum);
         if ((_flags[cell] & Filled) != 0)
         {
             OverlappingRecords++;
-            long previousRank = _wideReturnRank.Length != 0 ? _wideReturnRank[cell]
-                : _returnRank.Length != 0 ? _returnRank[cell] : 0;
-            if (rank >= previousRank) return;
+            if (rank >= StoredReturnRank(cell)) return;
         }
         else
         {
@@ -153,8 +161,7 @@ public sealed class E57ScanGrid
         _z[cell] = (float)point.Z;
         _depth[cell] = (float)record.Range;
         if (_intensity.Length != 0) _intensity[cell] = point.Intensity ?? float.NaN;
-        if (_returnRank.Length != 0) _returnRank[cell] = (byte)rank;
-        if (_wideReturnRank.Length != 0) _wideReturnRank[cell] = rank;
+        StoreReturnRank(cell, rank);
         _flags[cell] = Filled;
         if (point.Color is { } color && _rgb.Length > 0)
         {
@@ -229,4 +236,20 @@ public sealed class E57ScanGrid
     }
 
     private double Depth(int i) => _depth[i];
+
+    private ulong StoredReturnRank(int cell)
+    {
+        if (_returnRank8.Length != 0) return _returnRank8[cell];
+        if (_returnRank16.Length != 0) return _returnRank16[cell];
+        if (_returnRank32.Length != 0) return _returnRank32[cell];
+        return _returnRank64.Length != 0 ? _returnRank64[cell] : 0;
+    }
+
+    private void StoreReturnRank(int cell, ulong rank)
+    {
+        if (_returnRank8.Length != 0) _returnRank8[cell] = (byte)rank;
+        else if (_returnRank16.Length != 0) _returnRank16[cell] = (ushort)rank;
+        else if (_returnRank32.Length != 0) _returnRank32[cell] = (uint)rank;
+        else if (_returnRank64.Length != 0) _returnRank64[cell] = rank;
+    }
 }
