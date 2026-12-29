@@ -36,6 +36,7 @@ public sealed class E57ScanGrid
     private readonly byte[] _rgb;
     private readonly byte[] _flags;
     private readonly byte[] _returnRank;
+    private readonly long[] _wideReturnRank;
 
     /// <summary>Number of rows.</summary>
     public int Rows { get; }
@@ -86,10 +87,13 @@ public sealed class E57ScanGrid
         _y = new float[cells];
         _z = new float[cells];
         _depth = new float[cells];
-        _intensity = new float[cells];
+        _intensity = HasIntensities ? new float[cells] : [];
         _rgb = new byte[HasColors ? cells * 3 : 0];
         _flags = new byte[cells];
-        _returnRank = new byte[cells];
+        // Most scans either have no return indices or store small indices. Keep the compact allocation
+        // for those without clipping the ordering of scans whose return index uses a wider integer.
+        _returnRank = scan.ReturnIndexFitsByte ? new byte[cells] : [];
+        _wideReturnRank = scan.HasReturnIndices && _returnRank.Length == 0 ? new long[cells] : [];
     }
 
     internal static E57ScanGrid Read(E57Scan scan, int decimation, long maxCells)
@@ -130,11 +134,13 @@ public sealed class E57ScanGrid
 
         int cell = (int)(unchecked((ulong)row - (ulong)FirstRow) / (ulong)Decimation) * Columns +
             (int)(unchecked((ulong)column - (ulong)FirstColumn) / (ulong)Decimation);
-        byte rank = (byte)Math.Clamp(record.ReturnIndex ?? 0, 0, 254);
+        long rank = record.ReturnIndex ?? 0;
         if ((_flags[cell] & Filled) != 0)
         {
             OverlappingRecords++;
-            if (rank >= _returnRank[cell]) return;
+            long previousRank = _wideReturnRank.Length != 0 ? _wideReturnRank[cell]
+                : _returnRank.Length != 0 ? _returnRank[cell] : 0;
+            if (rank >= previousRank) return;
         }
         else
         {
@@ -146,8 +152,9 @@ public sealed class E57ScanGrid
         _y[cell] = (float)point.Y;
         _z[cell] = (float)point.Z;
         _depth[cell] = (float)record.Range;
-        _intensity[cell] = point.Intensity ?? float.NaN;
-        _returnRank[cell] = rank;
+        if (_intensity.Length != 0) _intensity[cell] = point.Intensity ?? float.NaN;
+        if (_returnRank.Length != 0) _returnRank[cell] = (byte)rank;
+        if (_wideReturnRank.Length != 0) _wideReturnRank[cell] = rank;
         _flags[cell] = Filled;
         if (point.Color is { } color && _rgb.Length > 0)
         {
@@ -179,7 +186,7 @@ public sealed class E57ScanGrid
 
         var position = new PclVector3(_x[i], _y[i], _z[i]);
         PclColor? color = (_flags[i] & Colored) != 0 ? new PclColor(_rgb[i * 3], _rgb[i * 3 + 1], _rgb[i * 3 + 2]) : null;
-        float? intensity = float.IsNaN(_intensity[i]) ? null : _intensity[i];
+        float? intensity = _intensity.Length == 0 || float.IsNaN(_intensity[i]) ? null : _intensity[i];
         cell = new E57GridCell(position, Depth(i), color, intensity);
         return true;
     }
@@ -196,6 +203,11 @@ public sealed class E57ScanGrid
     public float[] CreateIntensityMap()
     {
         var intensity = new float[_flags.Length];
+        if (_intensity.Length == 0)
+        {
+            Array.Fill(intensity, float.NaN);
+            return intensity;
+        }
         for (int i = 0; i < intensity.Length; i++) intensity[i] = (_flags[i] & Filled) != 0 ? _intensity[i] : float.NaN;
         return intensity;
     }
