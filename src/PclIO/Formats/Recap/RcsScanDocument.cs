@@ -290,11 +290,46 @@ public sealed class RcsScan : PclScan
         {
             position = Transform.TransformPoint(position);
             if (normal.HasValue && Transform.Scale != PclVector3.One)
-                normal = Transform.TransformVector(normal.Value);
+                normal = PlaceSurfaceNormal(normal.Value, Transform.Scale);
         }
 
         return new PclPoint(position, Color: HasColors ? new PclColor(record[11], record[10], record[9]) : null,
             Intensity: HasIntensities ? record[8] / 255f : null, Normal: normal, Index: index);
+    }
+
+    // ReCap stores a diagonal point placement. Normals are covectors: scaling them by the
+    // same factors as the points would no longer preserve perpendicularity to a surface.
+    internal static PclVector3? PlaceSurfaceNormal(PclVector3 normal, PclVector3 scale)
+    {
+        double sx = Math.Abs(scale.X), sy = Math.Abs(scale.Y), sz = Math.Abs(scale.Z);
+        if (!(sx > 0 && sy > 0 && sz > 0)) return null; // The inverse of a collapsed axis is undefined.
+
+        // Preserve the ordinary uniform-scale normalization (including the sign of reflections).
+        // If its squared length overflows or underflows, use the bounded calculation below.
+        if (scale.X == scale.Y && scale.Y == scale.Z)
+        {
+            var scaled = normal * scale.X;
+            double lengthSquared = scaled.X * scaled.X + scaled.Y * scaled.Y + scaled.Z * scaled.Z;
+            if (double.IsNormal(lengthSquared))
+            {
+                double length = Math.Sqrt(lengthSquared);
+                return new PclVector3(scaled.X / length, scaled.Y / length, scaled.Z / length);
+            }
+        }
+
+        // Only ratios of the inverse scales affect the unit direction. Scale the reciprocal
+        // factors by their smallest participating magnitude before multiplying, so neither an
+        // extremely small scale nor an extremely large one overflows the inverse or its norm.
+        double common = Math.Min(normal.X == 0 ? double.PositiveInfinity : sx,
+            Math.Min(normal.Y == 0 ? double.PositiveInfinity : sy, normal.Z == 0 ? double.PositiveInfinity : sz));
+        double x = normal.X == 0 ? 0 : normal.X * Math.CopySign(common / sx, scale.X);
+        double y = normal.Y == 0 ? 0 : normal.Y * Math.CopySign(common / sy, scale.Y);
+        double z = normal.Z == 0 ? 0 : normal.Z * Math.CopySign(common / sz, scale.Z);
+        double largest = Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z)));
+        if (!(largest > 0 && double.IsFinite(largest))) return null;
+        x /= largest; y /= largest; z /= largest;
+        double norm = Math.Sqrt(x * x + y * y + z * z);
+        return new PclVector3(x / norm, y / norm, z / norm);
     }
 
     private static PclVector3? DecodeNormal(ushort code)
