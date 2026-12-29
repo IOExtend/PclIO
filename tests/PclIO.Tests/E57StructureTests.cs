@@ -460,6 +460,96 @@ public sealed class E57StructureTests
     }
 
     [Theory]
+    [InlineData(17, 65536, true, true)]
+    [InlineData(17, 65536, true, false)]
+    [InlineData(33, 4294967296, false, true)]
+    [InlineData(33, 4294967296, false, false)]
+    public void Grid_At_The_Cell_Limit_Does_Not_Widen_Every_Rank_For_One_Large_Return_Index(
+        int returnBits, long high, bool withIntensity, bool highFirst)
+    {
+        const int side = 4096;
+        Assert.Equal(E57ScanGrid.DefaultMaxCells, (long)side * side);
+        string intensity = withIntensity
+            ? """<intensity type="Integer" minimum="0" maximum="255"/>"""
+            : "";
+        string prototype = $"""
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+              {intensity}
+              <rowIndex type="Integer" minimum="0" maximum="{side - 1}"/>
+              <columnIndex type="Integer" minimum="0" maximum="{side - 1}"/>
+              <returnIndex type="Integer" minimum="0" maximum="{(1L << returnBits) - 1}"/>
+            </prototype>
+            """;
+        var streams = new List<byte[]> { Floats(10, 20), Floats(0, 0), Floats(0, 0) };
+        if (withIntensity) streams.Add([0, 0]);
+        streams.Add(E57Spec.Bits(12, 0, 0));
+        streams.Add(E57Spec.Bits(12, 0, 0));
+        streams.Add(E57Spec.Bits(returnBits, highFirst ? high : 1, highFirst ? 1 : high));
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype,
+            Points = [],
+            RecordCount = 2,
+            RawPackets = E57Spec.DataPacket(streams),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("grid-limit-return.e57", spec.Build()));
+        var scan = Scan(doc);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var grid = scan.ReadGrid();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(1, grid.FilledCells);
+        Assert.Equal(1, grid.OverlappingRecords);
+        Assert.True(grid.TryGetCell(0, 0, out var cell));
+        Assert.Equal(new PclVector3(highFirst ? 20 : 10, 0, 0), cell.Position);
+        // Four float fields, one flag and one rank byte per cell, plus intensity when present and a small overhead.
+        long budget = (withIntensity ? 23L : 19L) * side * side;
+        Assert.True(allocated < budget, $"Allocated {allocated} bytes for one large return index.");
+    }
+
+    [Fact]
+    public void Grid_Compares_Large_Return_Indices_Cell_By_Cell()
+    {
+        const string prototype = """
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+              <rowIndex type="Integer" minimum="0" maximum="0"/>
+              <columnIndex type="Integer" minimum="0" maximum="129"/>
+              <returnIndex type="Integer" minimum="0" maximum="9223372036854775807"/>
+            </prototype>
+            """;
+        long[] columns = [0, 1, 0, 1, 63, 63, 64, 64, 129, 129, 0, 1];
+        long[] returns = [1000, 700, 999, 800, 255, 254, 254, 255, long.MaxValue, long.MaxValue - 1, 998, 750];
+        float[] x = [.. Enumerable.Range(1, columns.Length).Select(i => (float)i)];
+        byte[] zeros = Floats(new float[columns.Length]);
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype,
+            Points = [],
+            RecordCount = columns.Length,
+            RawPackets = E57Spec.DataPacket([Floats(x), zeros, zeros, [], E57Spec.Bits(8, columns), E57Spec.Bits(63, returns)]),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("large-return-cells.e57", spec.Build()));
+
+        var grid = Scan(doc).ReadGrid();
+
+        Assert.Equal(5, grid.FilledCells);
+        Assert.Equal(7, grid.OverlappingRecords);
+        foreach ((int column, double expected) in new[] { (0, 11.0), (1, 2.0), (63, 6.0), (64, 7.0), (129, 10.0) })
+        {
+            Assert.True(grid.TryGetCell(0, column, out var cell));
+            Assert.Equal(expected, cell.Position.X);
+        }
+    }
+
+    [Theory]
     [InlineData(9, 256)]
     [InlineData(17, 65536)]
     [InlineData(33, 4294967296)]

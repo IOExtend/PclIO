@@ -35,11 +35,6 @@ public sealed class E57ScanGrid
     private readonly float[] _intensity;
     private readonly byte[] _rgb;
     private readonly byte[] _flags;
-    private byte[] _returnRank8 = [];
-    private ushort[] _returnRank16 = [];
-    private uint[] _returnRank32 = [];
-    private ulong[] _returnRank64 = [];
-    private readonly long _returnRankMinimum;
 
     /// <summary>Number of rows.</summary>
     public int Rows { get; }
@@ -93,14 +88,6 @@ public sealed class E57ScanGrid
         _intensity = HasIntensities ? new float[cells] : [];
         _rgb = new byte[HasColors ? cells * 3 : 0];
         _flags = new byte[cells];
-        // The return index only orders records that share a cell, so no rank is kept when the scan has none or
-        // the field is constant. A variable field stores the offset from the field minimum, starting in a byte
-        // per cell and widening to a larger unsigned type only when a stored rank does not fit.
-        if (scan.ReturnIndexEncoding is { Bits: > 0 } returnIndex)
-        {
-            _returnRankMinimum = returnIndex.Minimum;
-            _returnRank8 = new byte[cells];
-        }
     }
 
     internal static E57ScanGrid Read(E57Scan scan, int decimation, long maxCells)
@@ -124,12 +111,17 @@ public sealed class E57ScanGrid
         }
 
         var grid = new E57ScanGrid((int)rows, (int)columns, rowMin, columnMin, decimation, scan);
+        // The return index only orders records that share a cell, so no rank is kept when the scan has none or
+        // the field is constant.
+        ReturnRanks? ranks = scan.ReturnIndexEncoding is { Bits: > 0 } returnIndex
+            ? new ReturnRanks((int)cells, returnIndex.Minimum)
+            : null;
         foreach (var record in scan.ReadRecords(PclReadOptions.Default with { ApplyTransform = false }))
-            grid.Add(record, rowMax, columnMax);
+            grid.Add(record, rowMax, columnMax, ranks);
         return grid;
     }
 
-    private void Add(E57PointRecord record, long rowMax, long columnMax)
+    private void Add(E57PointRecord record, long rowMax, long columnMax, ReturnRanks? ranks)
     {
         long row = record.Row!.Value;
         long column = record.Column!.Value;
@@ -141,11 +133,11 @@ public sealed class E57ScanGrid
 
         int cell = (int)(unchecked((ulong)row - (ulong)FirstRow) / (ulong)Decimation) * Columns +
             (int)(unchecked((ulong)column - (ulong)FirstColumn) / (ulong)Decimation);
-        ulong rank = unchecked((ulong)(record.ReturnIndex ?? 0) - (ulong)_returnRankMinimum);
+        ulong rank = ranks?.Of(record) ?? 0;
         if ((_flags[cell] & Filled) != 0)
         {
             OverlappingRecords++;
-            if (rank >= StoredReturnRank(cell)) return;
+            if (rank >= (ranks?[cell] ?? 0)) return;
         }
         else
         {
@@ -158,7 +150,7 @@ public sealed class E57ScanGrid
         _z[cell] = (float)point.Z;
         _depth[cell] = (float)record.Range;
         if (_intensity.Length != 0) _intensity[cell] = point.Intensity ?? float.NaN;
-        StoreReturnRank(cell, rank);
+        if (ranks is not null) ranks[cell] = rank;
         _flags[cell] = Filled;
         if (point.Color is { } color && _rgb.Length > 0)
         {
@@ -234,92 +226,34 @@ public sealed class E57ScanGrid
 
     private double Depth(int i) => _depth[i];
 
-    private ulong StoredReturnRank(int cell)
+    // The return rank (return index minus the field minimum) of the point each cell holds, needed only while the
+    // records are read. A rank below 255 takes the cell's byte. A larger one is kept in full in a page shared by
+    // neighbouring cells, so that one large return index does not widen the ranks of the whole grid.
+    private sealed class ReturnRanks(int cells, long minimum)
     {
-        if (_returnRank8.Length != 0) return _returnRank8[cell];
-        if (_returnRank16.Length != 0) return _returnRank16[cell];
-        if (_returnRank32.Length != 0) return _returnRank32[cell];
-        return _returnRank64.Length != 0 ? _returnRank64[cell] : 0;
-    }
+        private const byte Paged = byte.MaxValue;
+        private const int PageCells = 64;
 
-    private void StoreReturnRank(int cell, ulong rank)
-    {
-        if (_returnRank8.Length != 0)
+        private readonly byte[] _ranks = new byte[cells];
+        private readonly Dictionary<int, ulong[]> _pages = [];
+
+        public ulong Of(E57PointRecord record) => unchecked((ulong)(record.ReturnIndex ?? 0) - (ulong)minimum);
+
+        public ulong this[int cell]
         {
-            if (rank <= byte.MaxValue)
+            get => _ranks[cell] != Paged ? _ranks[cell] : _pages[cell / PageCells][cell % PageCells];
+            set
             {
-                _returnRank8[cell] = (byte)rank;
-                return;
-            }
+                if (value < Paged)
+                {
+                    _ranks[cell] = (byte)value;
+                    return;
+                }
 
-            WidenReturnRank(rank);
-        }
-
-        if (_returnRank16.Length != 0)
-        {
-            if (rank <= ushort.MaxValue)
-            {
-                _returnRank16[cell] = (ushort)rank;
-                return;
-            }
-
-            WidenReturnRank(rank);
-        }
-
-        if (_returnRank32.Length != 0)
-        {
-            if (rank <= uint.MaxValue)
-            {
-                _returnRank32[cell] = (uint)rank;
-                return;
-            }
-
-            WidenReturnRank(rank);
-        }
-
-        if (_returnRank64.Length != 0) _returnRank64[cell] = rank;
-    }
-
-    private void WidenReturnRank(ulong rank)
-    {
-        int cells = _flags.Length;
-        if (rank <= ushort.MaxValue)
-        {
-            _returnRank16 = new ushort[cells];
-            for (int i = 0; i < cells; i++) _returnRank16[i] = _returnRank8[i];
-            _returnRank8 = [];
-        }
-        else if (rank <= uint.MaxValue)
-        {
-            _returnRank32 = new uint[cells];
-            if (_returnRank8.Length != 0)
-            {
-                for (int i = 0; i < cells; i++) _returnRank32[i] = _returnRank8[i];
-                _returnRank8 = [];
-            }
-            else
-            {
-                for (int i = 0; i < cells; i++) _returnRank32[i] = _returnRank16[i];
-                _returnRank16 = [];
-            }
-        }
-        else
-        {
-            _returnRank64 = new ulong[cells];
-            if (_returnRank8.Length != 0)
-            {
-                for (int i = 0; i < cells; i++) _returnRank64[i] = _returnRank8[i];
-                _returnRank8 = [];
-            }
-            else if (_returnRank16.Length != 0)
-            {
-                for (int i = 0; i < cells; i++) _returnRank64[i] = _returnRank16[i];
-                _returnRank16 = [];
-            }
-            else
-            {
-                for (int i = 0; i < cells; i++) _returnRank64[i] = _returnRank32[i];
-                _returnRank32 = [];
+                _ranks[cell] = Paged;
+                if (!_pages.TryGetValue(cell / PageCells, out ulong[]? page))
+                    _pages.Add(cell / PageCells, page = new ulong[PageCells]);
+                page[cell % PageCells] = value;
             }
         }
     }
