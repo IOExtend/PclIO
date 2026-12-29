@@ -244,6 +244,78 @@ public sealed class E57StructureTests
         Assert.Equal(new byte[36], grid.CreateColorImage());
     }
 
+    [Theory]
+    [InlineData(255, 254, 8)]
+    [InlineData(1000, 999, 10)]
+    public void Grid_Keeps_The_Lowest_Return_Index_Without_Clamping(int high, int low, int bits)
+    {
+        string prototype = GridPrototype
+            .Replace("maximum=\"1\"/>", $"maximum=\"{high}\"/>", StringComparison.Ordinal)
+            .Replace("minimum=\"1\" maximum=\"2\"/>", $"minimum=\"{high + 1}\" maximum=\"{high + 1}\"/>", StringComparison.Ordinal);
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype, Points = [], RecordCount = 3,
+            RawPackets = E57Spec.DataPacket([
+                Floats(10, 20, 30), Floats(0, 0, 0), Floats(0, 0, 0),
+                [10, 20, 30],
+                E57Spec.Bits(3, 0, 0, 0), E57Spec.Bits(2, 0, 0, 0),
+                E57Spec.Bits(bits, high, low, low), [],
+            ]),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("large-return-index.e57", spec.Build()));
+        var scan = Scan(doc);
+        Assert.Equal(new long[] { high, low, low }, scan.ReadRecords(NoTransform).Select(r => r.ReturnIndex!.Value));
+        var grid = scan.ReadGrid();
+        Assert.True(grid.TryGetCell(0, 0, out var cell));
+        Assert.Equal(new PclVector3(20, 0, 0), cell.Position);
+        Assert.Equal(20, cell.Depth);
+        Assert.Equal(20 / 255.0f, cell.Intensity);
+        Assert.Equal(2, grid.OverlappingRecords);
+    }
+
+    [Fact]
+    public void Grid_Without_Intensity_Or_Return_Indices_Does_Not_Allocate_Their_Arrays()
+    {
+        const int side = 1024;
+        const string prototype = """
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+              <rowIndex type="Integer" minimum="0" maximum="1023"/>
+              <columnIndex type="Integer" minimum="0" maximum="1023"/>
+            </prototype>
+            """;
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype, Points = [], RecordCount = 2,
+            RawPackets = E57Spec.DataPacket([
+                Floats(1, 2), Floats(0, 0), Floats(0, 0),
+                E57Spec.Bits(10, 0, 0), E57Spec.Bits(10, 0, 0),
+            ]),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("positions-only.e57", spec.Build()));
+        var scan = Scan(doc);
+        Assert.False(scan.HasIntensities);
+        Assert.False(scan.HasReturnIndices);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var grid = scan.ReadGrid();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(side, grid.Rows);
+        Assert.Equal(side, grid.Columns);
+        Assert.Equal(1, grid.FilledCells);
+        Assert.Equal(1, grid.OverlappingRecords);
+        Assert.True(grid.TryGetCell(0, 0, out var first));
+        Assert.Equal(new PclVector3(1, 0, 0), first.Position);
+        Assert.Null(first.Intensity);
+        Assert.False(grid.TryGetCell(1, 1, out _));
+        Assert.All(grid.CreateIntensityMap(), v => Assert.True(float.IsNaN(v)));
+        // Four float fields and one flag byte per cell, plus small decoding overhead.
+        Assert.True(allocated < 18L * side * side, $"Allocated {allocated} bytes for a position-only grid.");
+    }
+
     [Fact]
     public void A_Grid_Without_Index_Bounds_Uses_The_Field_Limits()
     {
