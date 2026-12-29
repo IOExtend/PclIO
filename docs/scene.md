@@ -24,7 +24,7 @@ foreach (SceneDiagnostic d in result.Diagnostics)
 SceneJson.Save(result.Document, "site.scene.json");
 ```
 
-`PclSceneReader.Read(PclDocument, PclSceneOptions)` converts a document that is already open; the model key then comes from `PclDocument.FilePath`, or from `PclSceneOptions.ModelKey`. The command line writes the same scene: `pclio export site.e57 site.scene.json` (the format is also inferred from the extension `.scene.json`).
+`PclSceneReader.Read(PclDocument, PclSceneOptions)` converts a document that is already open; the model key then comes from `PclDocument.FilePath`, or from `PclSceneOptions.ModelKey`. The command line writes a scene with `pclio export site.e57 site.scene.json` (the format is also inferred from the extension `.scene.json`). When the input is a dataset folder, both the path overload and the CLI use its folder name, ignoring trailing directory separators and final dot segments. The CLI uses the document's key for a filesystem root with no folder name. Older CLI exports could use a manifest's name (such as `metadata.json` or `tileset.json`) for folder input; existing scene files are not rewritten. Opening an explicit manifest or passing an already opened document still derives its key as before.
 
 ## What the scene holds
 
