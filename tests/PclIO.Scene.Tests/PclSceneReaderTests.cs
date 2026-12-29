@@ -168,6 +168,29 @@ public sealed class PclSceneReaderTests
         Assert.Null(instance.Color);
     }
 
+    private static string PotreeFolder(string folder, int x)
+    {
+        Directory.CreateDirectory(folder);
+        string manifest = Path.Combine(folder, "metadata.json");
+        File.WriteAllText(manifest, """
+            {"version":"2.0","encoding":"DEFAULT","points":1,
+             "scale":[1,1,1],"offset":[0,0,0],
+             "boundingBox":{"min":[0,0,0],"max":[10,10,10]},
+             "hierarchy":{"firstChunkSize":22},"attributes":[
+               {"name":"position","type":"int32","size":12}]}
+            """);
+        byte[] points = new byte[12];
+        BinaryPrimitives.WriteInt32LittleEndian(points.AsSpan(0, 4), x);
+        BinaryPrimitives.WriteInt32LittleEndian(points.AsSpan(4, 4), 2);
+        BinaryPrimitives.WriteInt32LittleEndian(points.AsSpan(8, 4), 3);
+        File.WriteAllBytes(Path.Combine(folder, "octree.bin"), points);
+        byte[] hierarchy = new byte[22];
+        BinaryPrimitives.WriteUInt32LittleEndian(hierarchy.AsSpan(2, 4), 1);
+        BinaryPrimitives.WriteInt64LittleEndian(hierarchy.AsSpan(14, 8), points.Length);
+        File.WriteAllBytes(Path.Combine(folder, "hierarchy.bin"), hierarchy);
+        return manifest;
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("/")]
@@ -176,22 +199,7 @@ public sealed class PclSceneReaderTests
     public void Read_Dataset_Folder_Derives_Key_From_Folder_Name(string suffix)
     {
         using var dir = new TempDirectory();
-        string manifest = dir.WriteText("cloud/metadata.json", """
-            {"version":"2.0","encoding":"DEFAULT","points":1,
-             "scale":[1,1,1],"offset":[0,0,0],
-             "boundingBox":{"min":[0,0,0],"max":[10,10,10]},
-             "hierarchy":{"firstChunkSize":22},"attributes":[
-               {"name":"position","type":"int32","size":12}]}
-            """);
-        byte[] points = new byte[12];
-        BinaryPrimitives.WriteInt32LittleEndian(points.AsSpan(0, 4), 1);
-        BinaryPrimitives.WriteInt32LittleEndian(points.AsSpan(4, 4), 2);
-        BinaryPrimitives.WriteInt32LittleEndian(points.AsSpan(8, 4), 3);
-        dir.Write("cloud/octree.bin", points);
-        byte[] hierarchy = new byte[22];
-        BinaryPrimitives.WriteUInt32LittleEndian(hierarchy.AsSpan(2, 4), 1);
-        BinaryPrimitives.WriteInt64LittleEndian(hierarchy.AsSpan(14, 8), points.Length);
-        dir.Write("cloud/hierarchy.bin", hierarchy);
+        string manifest = PotreeFolder(dir.PathOf("cloud"), 1);
 
         string folder = dir.PathOf("cloud") + suffix;
         var scene = PclSceneReader.Read(folder).Document;
@@ -207,6 +215,66 @@ public sealed class PclSceneReaderTests
         Assert.Equal("metadata.json", PclSceneReader.Read(manifest).Document.Models[0].Key);
         using var document = PclFile.Open(folder);
         Assert.Equal("metadata.json", PclSceneReader.Read(document).Document.Models[0].Key);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("/.")]
+    public void Read_Dataset_Folders_With_Significant_Spaces_Keep_Distinct_Keys(string suffix)
+    {
+        using var dir = new TempDirectory();
+        string plain = dir.PathOf("north");
+        string spaced = dir.PathOf("north ");
+        PotreeFolder(plain, 1);
+        // Create the literal trailing-space folder on Windows rather than its trimmed sibling.
+        // The ordinary path is then used for opening the dataset, not the verbatim spelling.
+        string exact = OperatingSystem.IsWindows() ? @"\\?\" + Path.GetFullPath(dir.Root) + Path.DirectorySeparatorChar + "north " : spaced;
+        try
+        {
+            PotreeFolder(exact, 9);
+            foreach ((string folder, string key, int x) in new[] { (plain, "north", 1), (spaced, "north ", 9) })
+            {
+                string input = folder + suffix;
+                var scene = PclSceneReader.Read(input).Document;
+                Assert.Equal(key, Assert.Single(scene.Models).Key);
+                Assert.Equal(key, scene.Models[0].Name);
+                Assert.Equal(key, scene.Title);
+                Assert.Equal(input, scene.Models[0].Path);
+                Assert.Equal("0", scene.Elements[1].SourceId);
+                Assert.Equal(new Vector3d(x, 2, 3), Assert.Single(Assert.Single(scene.Geometries).Vertices));
+                AssertNoErrors(scene);
+            }
+            Assert.Throws<ArgumentException>(() => PclSceneReader.Read(spaced, new PclSceneOptions { ModelKey = "" }));
+        }
+        finally
+        {
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Dataset_Folder_At_Root_Uses_Manifest_Key_Including_Relative_Path()
+    {
+        // No files are created at a filesystem root. Exercise the same key resolver as Read(path),
+        // including the relative "." spelling that resolves to the root.
+        string original = Directory.GetCurrentDirectory();
+        string root = Path.GetPathRoot(original)!;
+        string manifest = Path.Combine(root, "metadata.json");
+        try
+        {
+            Directory.SetCurrentDirectory(root);
+            Assert.Equal("metadata.json", PclSceneReader.DatasetFolderKey(".", manifest));
+            Assert.Equal("metadata.json", PclSceneReader.DatasetFolderKey(root, manifest));
+            Assert.Equal("metadata.json", PclSceneReader.DatasetFolderKey(Path.Combine(root, "."), manifest));
+            Assert.Throws<ArgumentException>(() => PclSceneReader.Read(".", new PclSceneOptions { ModelKey = "" }));
+            if (OperatingSystem.IsWindows() && root.Length == 3 && root[1] == ':')
+                Assert.Equal("metadata.json", PclSceneReader.DatasetFolderKey(root[..2], manifest));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(original);
+        }
     }
 
     [Fact]
