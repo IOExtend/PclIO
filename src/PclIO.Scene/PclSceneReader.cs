@@ -33,7 +33,9 @@ public static class PclSceneReader
     public static PclSceneResult Read(string path, PclSceneOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        string key = options?.ModelKey ?? Path.GetFileName(path);
+        string key = options?.ModelKey ?? Path.GetFileName(Directory.Exists(path)
+            ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))
+            : path);
         if (key.Length == 0)
         {
             throw new ArgumentException("PclSceneOptions.ModelKey must not be empty; leave it null to use the file name.", nameof(options));
