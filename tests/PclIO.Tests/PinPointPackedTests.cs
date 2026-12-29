@@ -72,6 +72,80 @@ public sealed class PinPointPackedTests
         Assert.Equal(new PclVector3(1, 0, 0), points[2].Normal);
     }
 
+
+    [Theory]
+    [InlineData(false, "scaled")]
+    [InlineData(true, "scaled")]
+    [InlineData(false, "reflected shear")]
+    [InlineData(true, "reflected shear")]
+    [InlineData(false, "singular")]
+    [InlineData(true, "singular")]
+    [InlineData(false, "rotation")]
+    [InlineData(true, "rotation")]
+    public void Placed_Surface_Normals_Are_Perpendicular_To_The_Placed_Plane(bool packed, string placement)
+    {
+        // The source plane x+y+z=6 has a positive (1,1,1) surface normal.
+        (float X, float Y, float Z)[] points = [(1, 2, 3), (2, 2, 2), (1, 3, 2), (2, 3, 1)];
+        float[] normals = [1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0];
+        byte[] colors = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        byte[] intensities = [0, 64, 128, 255];
+        byte[] bin = packed
+            ? PinPointPackedFixtures.Create(points, colors, intensities, normals: normals).Bytes
+            : SyntheticFixtures.CreateSyntheticPinPointBin(points,
+                rgba: [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255],
+                intensities: intensities, normals: normals);
+        string matrix = placement switch
+        {
+            "scaled" => "[2, 0, 0, 5, 0, 3, 0, 10, 0, 0, 1, 15, 0, 0, 0, 1]",
+            "reflected shear" => "[-2, 1, 0, 5, 0, 3, 1, 10, 0, 0, 1, 15, 0, 0, 0, 1]",
+            "singular" => "[2, 0, 0, 5, 0, 0, 0, 10, 0, 0, 1, 15, 0, 0, 0, 1]",
+            _ => "[0, -1, 0, 5, 1, 0, 0, 10, 0, 0, 1, 15, 0, 0, 0, 1]",
+        };
+        string manifest = SyntheticFixtures.PinPointManifest("Pos1", "h1", null)
+            .Replace("[1, 0, 0, 5.0, 0, 1, 0, 10.0, 0, 0, 1, 15.0, 0, 0, 0, 1]", matrix, StringComparison.Ordinal);
+        using var dir = new TempDirectory();
+        using var doc = PinPointDocument.Open(SyntheticFixtures.WritePinPointProject(dir, bin, manifest));
+        var scan = Assert.Single(doc.Scans);
+        var raw = scan.ReadPoints(new PclReadOptions { ApplyTransform = false }).ToArray();
+        var placed = scan.ReadPoints().ToArray();
+        Assert.Equal(points.Length, raw.Length);
+        Assert.Equal(points.Length, placed.Length);
+        Assert.Equal(raw.Select(p => scan.Transform.TransformPoint(p.Position)), placed.Select(p => p.Position));
+        Assert.Equal(raw.Select(p => (p.Color, p.Intensity, p.Index)), placed.Select(p => (p.Color, p.Intensity, p.Index)));
+        Assert.All(raw.Take(3), p => Assert.Equal(PclVector3.One, p.Normal));
+        Assert.Null(raw[^1].Normal);
+        Assert.Null(placed[^1].Normal);
+
+        if (placement == "singular")
+        {
+            Assert.All(placed, p => Assert.Null(p.Normal));
+            return;
+        }
+
+        static double Dot(PclVector3 a, PclVector3 b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+        PclVector3 u = placed[1].Position - placed[0].Position, v = placed[2].Position - placed[0].Position;
+        // Analytic inverse-transpose: scaling divides each axis; the reflected shear has
+        // x=-1/2, y=(1-x)/3, z=1-y. Rotation maps (1,1,1) to (-1,1,1).
+        PclVector3 expected = placement switch
+        {
+            "scaled" => new(0.5, 1.0 / 3, 1),
+            "reflected shear" => new(-0.5, 0.5, 0.5),
+            _ => new(-1, 1, 1),
+        };
+        double length = Math.Sqrt(Dot(expected, expected));
+        expected *= 1 / length;
+        foreach (var point in placed.Take(3))
+        {
+            var normal = Assert.IsType<PclVector3>(point.Normal);
+            Assert.InRange(Math.Abs(Dot(normal, u)), 0, 1e-12);
+            Assert.InRange(Math.Abs(Dot(normal, v)), 0, 1e-12);
+            Assert.InRange(Math.Abs(Dot(normal, normal) - 1), 0, 1e-12);
+            Assert.InRange(Math.Abs(normal.X - expected.X), 0, 1e-12);
+            Assert.InRange(Math.Abs(normal.Y - expected.Y), 0, 1e-12);
+            Assert.InRange(Math.Abs(normal.Z - expected.Z), 0, 1e-12);
+        }
+    }
+
     [Fact]
     public void A_Normals_Channel_With_The_Wrong_Size_Is_Rejected()
     {
