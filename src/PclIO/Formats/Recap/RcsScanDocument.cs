@@ -290,11 +290,73 @@ public sealed class RcsScan : PclScan
         {
             position = Transform.TransformPoint(position);
             if (normal.HasValue && Transform.Scale != PclVector3.One)
-                normal = Transform.TransformVector(normal.Value);
+                normal = PlaceSurfaceNormal(normal.Value, Transform.Scale);
         }
 
         return new PclPoint(position, Color: HasColors ? new PclColor(record[11], record[10], record[9]) : null,
             Intensity: HasIntensities ? record[8] / 255f : null, Normal: normal, Index: index);
+    }
+
+    // ReCap stores a diagonal point placement. Normals are covectors: scaling them by the
+    // same factors as the points would no longer preserve perpendicularity to a surface.
+    internal static PclVector3? PlaceSurfaceNormal(PclVector3 normal, PclVector3 scale)
+    {
+        double sx = Math.Abs(scale.X), sy = Math.Abs(scale.Y), sz = Math.Abs(scale.Z);
+        if (!(sx > 0 && sy > 0 && sz > 0)) return null; // The inverse of a collapsed axis is undefined.
+
+        // Preserve the ordinary uniform-scale normalization (including the sign of reflections).
+        // If its squared length overflows or underflows, use the bounded calculation below.
+        if (scale.X == scale.Y && scale.Y == scale.Z)
+        {
+            var scaled = normal * scale.X;
+            double lengthSquared = scaled.X * scaled.X + scaled.Y * scaled.Y + scaled.Z * scaled.Z;
+            if (double.IsNormal(lengthSquared))
+            {
+                double length = Math.Sqrt(lengthSquared);
+                return new PclVector3(scaled.X / length, scaled.Y / length, scaled.Z / length);
+            }
+        }
+
+        // Ordinary component quotients can be normalized directly. Forming a ratio of
+        // the scales first can round it to zero even when the final normal component exists.
+        double x = normal.X / scale.X, y = normal.Y / scale.Y, z = normal.Z / scale.Z;
+        if (UsableQuotient(x, normal.X) && UsableQuotient(y, normal.Y) && UsableQuotient(z, normal.Z))
+        {
+            double largest = Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z)));
+            if (!(largest > 0)) return null;
+            x /= largest; y /= largest; z /= largest;
+            if (UsableQuotient(x, normal.X) && UsableQuotient(y, normal.Y) && UsableQuotient(z, normal.Z))
+            {
+                double norm = Math.Sqrt(x * x + y * y + z * z);
+                return new PclVector3(x / norm, y / norm, z / norm);
+            }
+        }
+
+        // Keep each quotient as a signed significand and a separate binary exponent.
+        // The exponent difference may exceed the double range, but normalizing those
+        // quotients only needs their relative exponents. Round tiny output components
+        // once, after the norm is known, instead of before dividing by it.
+        var (mx, ex) = Quotient(normal.X, scale.X);
+        var (my, ey) = Quotient(normal.Y, scale.Y);
+        var (mz, ez) = Quotient(normal.Z, scale.Z);
+        int exponent = Math.Max(ex, Math.Max(ey, ez));
+        if (exponent == int.MinValue) return null;
+        x = Relative(mx, ex); y = Relative(my, ey); z = Relative(mz, ez);
+        double lengthOfRelative = Math.Sqrt(x * x + y * y + z * z);
+        return new PclVector3(Relative(mx / lengthOfRelative, ex),
+            Relative(my / lengthOfRelative, ey), Relative(mz / lengthOfRelative, ez));
+
+        double Relative(double significand, int componentExponent) =>
+            significand == 0 ? 0 : Math.ScaleB(significand, componentExponent - exponent);
+
+        static bool UsableQuotient(double value, double source) => source == 0 || double.IsNormal(value);
+
+        static (double Significand, int Exponent) Quotient(double component, double axisScale)
+        {
+            if (component == 0) return (0, int.MinValue);
+            int ce = Math.ILogB(Math.Abs(component)), se = Math.ILogB(Math.Abs(axisScale));
+            return (Math.ScaleB(component, -ce) / Math.ScaleB(axisScale, -se), ce - se);
+        }
     }
 
     private static PclVector3? DecodeNormal(ushort code)

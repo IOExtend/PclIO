@@ -358,7 +358,7 @@ public sealed class RcpScan : PclScan
             yield return pt with
             {
                 Position = Transform.TransformPoint(pt.Position),
-                Normal = pt.Normal is { } n ? Transform.TransformVector(n) : null
+                Normal = pt.Normal is { } n ? RcsScan.PlaceSurfaceNormal(n, Transform.Scale) : null
             };
         }
     }
