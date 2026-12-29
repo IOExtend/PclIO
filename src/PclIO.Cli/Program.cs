@@ -632,8 +632,12 @@ public static class Program
                 break;
             case "scene":
                 label = "IOScene JSON";
+                // Dataset readers can store a manifest path instead of the folder supplied by the caller.
+                // Use the folder name as the scene key, as PclSceneReader.Read(path) does.
+                string? folderKey = Directory.Exists(input) ? Path.GetFileName(Path.TrimEndingDirectorySeparator(input)) : null;
                 var sceneOptions = new PclIO.Scene.PclSceneOptions
                 {
+                    ModelKey = string.IsNullOrEmpty(folderKey) ? null : folderKey,
                     // Without --limit the adapter's own cap applies, so a huge cloud cannot fill the disk by accident.
                     MaxPoints = options.MaxPoints ?? PclIO.Scene.PclSceneOptions.Default.MaxPoints,
                     SubsampleStep = options.SubsampleStep,
