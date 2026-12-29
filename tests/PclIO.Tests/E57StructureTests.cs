@@ -511,6 +511,80 @@ public sealed class E57StructureTests
         Assert.True(allocated < budget, $"Allocated {allocated} bytes for one large return index.");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Grid_Does_Not_Accumulate_Rank_Storage_For_Replaced_Wide_Returns(bool wideFirst)
+    {
+        const int indexBits = 10;
+        const int side = 1 << indexBits;
+        const int stride = 64;
+        const int pairCount = side * side / stride / 2;
+        const int pairsPerPacket = 512;
+        string prototype = $"""
+            <prototype type="Structure">
+              <cartesianX type="Integer" minimum="10" maximum="11"/>
+              <cartesianY type="Integer" minimum="0" maximum="0"/>
+              <cartesianZ type="Integer" minimum="0" maximum="0"/>
+              <intensity type="Integer" minimum="0" maximum="255"/>
+              <rowIndex type="Integer" minimum="0" maximum="{side - 1}"/>
+              <columnIndex type="Integer" minimum="0" maximum="{side - 1}"/>
+              <returnIndex type="Integer" minimum="0" maximum="511"/>
+            </prototype>
+            """;
+        using var packets = new MemoryStream();
+        long[] x = new long[2 * pairsPerPacket];
+        byte[] intensity = new byte[x.Length];
+        long[] rows = new long[x.Length];
+        long[] columns = new long[x.Length];
+        long[] returns = new long[x.Length];
+        for (int start = 0; start < pairCount; start += pairsPerPacket)
+        {
+            for (int i = 0; i < pairsPerPacket; i++)
+            {
+                int cell = (start + i) * stride;
+                int wide = 2 * i + (wideFirst ? 0 : 1);
+                int narrow = wide ^ 1;
+                rows[wide] = rows[narrow] = cell / side;
+                columns[wide] = columns[narrow] = cell % side;
+                returns[wide] = 256;
+                returns[narrow] = 1;
+                x[narrow] = 1;
+                intensity[narrow] = 255;
+            }
+            packets.Write(E57Spec.DataPacket([
+                E57Spec.Bits(1, x), [], [], intensity,
+                E57Spec.Bits(indexBits, rows), E57Spec.Bits(indexBits, columns), E57Spec.Bits(9, returns),
+            ]));
+        }
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype,
+            Points = [],
+            RecordCount = 2 * pairCount,
+            RawPackets = packets.ToArray(),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("replaced-wide-returns.e57", spec.Build()));
+        var scan = Scan(doc);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var grid = scan.ReadGrid();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(pairCount, grid.FilledCells);
+        Assert.Equal(pairCount, grid.OverlappingRecords);
+        for (int i = 0; i < pairCount; i++)
+        {
+            int cell = i * stride;
+            Assert.True(grid.TryGetCell(cell / side, cell % side, out var point));
+            Assert.Equal(new PclVector3(11, 0, 0), point.Position);
+            Assert.Equal(1f, point.Intensity);
+        }
+        // Five floats, one flag and one rank byte per cell, plus decoding overhead. At most one wide rank is live.
+        Assert.True(allocated < 23L * side * side, $"Allocated {allocated} bytes for paired returns.");
+    }
+
     [Fact]
     public void Grid_Compares_Large_Return_Indices_Cell_By_Cell()
     {

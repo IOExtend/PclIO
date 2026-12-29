@@ -235,26 +235,50 @@ public sealed class E57ScanGrid
         private const int PageCells = 64;
 
         private readonly byte[] _ranks = new byte[cells];
-        private readonly Dictionary<int, ulong[]> _pages = [];
+        private readonly Dictionary<int, RankPage> _pages = [];
+        private RankPage? _sparePage;
 
         public ulong Of(E57PointRecord record) => unchecked((ulong)(record.ReturnIndex ?? 0) - (ulong)minimum);
 
         public ulong this[int cell]
         {
-            get => _ranks[cell] != Paged ? _ranks[cell] : _pages[cell / PageCells][cell % PageCells];
+            get => _ranks[cell] != Paged ? _ranks[cell] : _pages[cell / PageCells].Ranks[cell % PageCells];
             set
             {
+                int pageIndex = cell / PageCells;
+                bool wasWide = _ranks[cell] == Paged;
                 if (value < Paged)
                 {
                     _ranks[cell] = (byte)value;
+                    if (wasWide)
+                    {
+                        RankPage oldPage = _pages[pageIndex];
+                        if (--oldPage.Count == 0)
+                        {
+                            _pages.Remove(pageIndex);
+                            // Keep at most one empty page to reuse for short-lived wide ranks.
+                            _sparePage ??= oldPage;
+                        }
+                    }
                     return;
                 }
 
+                if (!_pages.TryGetValue(pageIndex, out RankPage? page))
+                {
+                    page = _sparePage ?? new RankPage();
+                    _sparePage = null;
+                    _pages.Add(pageIndex, page);
+                }
+                if (!wasWide) page.Count++;
+                page.Ranks[cell % PageCells] = value;
                 _ranks[cell] = Paged;
-                if (!_pages.TryGetValue(cell / PageCells, out ulong[]? page))
-                    _pages.Add(cell / PageCells, page = new ulong[PageCells]);
-                page[cell % PageCells] = value;
             }
+        }
+
+        private sealed class RankPage
+        {
+            public readonly ulong[] Ranks = new ulong[PageCells];
+            public int Count;
         }
     }
 }
