@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-29
+
 ### Fixed
 
 - Place PinPoint surface normals using the inverse-transpose of the manifest matrix, preserving perpendicularity under nonuniform scale, shear and reflection. Singular or numerically singular placements leave normals unknown; untransformed reads are unchanged.
@@ -31,12 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `PclLazExporter` and the CLI format `laz` (or an output ending in `.laz`) write LASzip compressed LAS with an encoder of PclIO's own, no LASzip needed (#49). The records are those of `PclLasExporter` with the same `PclLasOptions`: LAS 1.2 point format 2 with the pointwise chunked compressor (POINT10 and RGB12 items), LAS 1.4 point formats 6 to 8 with the layered chunked compressor (Point14, RGB14 and RGBNIR14, version 3), in chunks of 50,000 points. `--las14` writes format 7 as for LAS. The output stream does not need to be seekable; then the chunk table offset is stored at the end of the file, as LASzip does for streams.
 - Read supported Brotli-compressed point nodes in Potree 2.x datasets.
+- `pclio points --sample <n>` prints a uniform random sample of up to 1,000,000 points, repeatable with `--seed`.
 
 ### Changed
 
 - Keep the true lowest return index in structured E57 grids, including indices above 254, and omit per-cell intensity arrays and return-index rank arrays when the source has no such field or its return index is constant; variable return-index ranks take a byte per cell, with larger ranks stored sparsely, and are released once the grid is built.
 - Reuse the E57 point packet buffer across a scan, retaining page checksums and packet-length validation without per-packet arrays.
 - Reduce point-read allocations for ASCII and binary PCD without changing the declared channel values or ASCII descriptor validation.
+- Reduce allocations when reading PLY vertices and projecting FARO FLS points.
 - Skip unrelated Potree 2.x raw and Brotli hierarchy nodes during supported integer-coordinate bounds reads.
 - Skip unrelated EPT binary and Zstandard tiles during supported integer-coordinate bounds reads.
 - Format ASCII PLY vertices in a reusable buffer without per-point strings. Output bytes are unchanged.
