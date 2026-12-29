@@ -514,6 +514,7 @@ public sealed class PinPointScan : PclScan
     {
         if (targetCount <= 0) yield break;
         bool applyTransform = options.ApplyTransform;
+        var normalTransform = applyTransform && table.HasNormals ? SurfaceNormalTransform.Create(Transform) : default;
 
         // A point whose flag byte is not zero is marked as filtered; it is only skipped when the caller asks for it.
         bool skipFiltered = options.ExcludeFilteredPoints && table.HasFilterBits;
@@ -603,7 +604,7 @@ public sealed class PinPointScan : PclScan
                         (nx != 0 || ny != 0 || nz != 0))
                     {
                         var nVec = new PclVector3(nx, ny, nz);
-                        normal = applyTransform ? Transform.TransformVector(nVec) : nVec;
+                        normal = applyTransform ? normalTransform.Apply(nVec) : nVec;
                     }
                 }
 
