@@ -253,6 +253,62 @@ public sealed class PclSceneReaderTests
         }
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("/.")]
+    public void Read_Faro_Folders_With_Significant_Spaces_Keep_Distinct_Keys(string suffix)
+    {
+        // The FARO reader resolves the folder itself, unlike the readers that open a manifest inside it.
+        using var dir = new TempDirectory();
+        string plain = dir.PathOf("north");
+        string spaced = dir.PathOf("north ");
+        string exact = OperatingSystem.IsWindows() ? @"\\?\" + Path.GetFullPath(dir.Root) + Path.DirectorySeparatorChar + "north " : spaced;
+        static void FaroFolder(string folder, ushort millimetres)
+        {
+            string scan = Path.Combine(folder, "Scans", "1");
+            Directory.CreateDirectory(scan);
+            File.WriteAllText(Path.Combine(scan, "Params"), """
+                Name "ScannerSerNo" Value "SN-1"
+                NumRows = 4
+                NumCols = 8
+                RowStartAngle = -1.0
+                RowEndAngle = 1.0
+                ColEndAngle = 6.28
+                """);
+            byte[] samples = new byte[4 * 8 * 8];
+            for (int i = 0; i < 4 * 8; i++)
+                BinaryPrimitives.WriteUInt16LittleEndian(samples.AsSpan(i * 8, 2), millimetres);
+            File.WriteAllBytes(Path.Combine(scan, "ScanDataStream0"), samples);
+        }
+
+        void AssertReads(string folder, string key, double metres)
+        {
+            var scene = PclSceneReader.Read(folder + suffix).Document;
+            Assert.Equal(key, Assert.Single(scene.Models).Key);
+            Assert.Equal(folder + suffix, scene.Models[0].Path);
+            Assert.Equal("SN-1", scene.Elements[1].SourceId);
+            var point = Assert.Single(scene.Geometries).Vertices[0];
+            Assert.Equal(metres, Math.Sqrt((point.X * point.X) + (point.Y * point.Y) + (point.Z * point.Z)), 3);
+        }
+
+        try
+        {
+            FaroFolder(plain, 1000);
+            FaroFolder(exact, 9000);
+            AssertReads(plain, "north", 1);
+            AssertReads(spaced, "north ", 9);
+
+            // The folder is found without the sibling that Windows would resolve its name to.
+            Directory.Delete(plain, recursive: true);
+            AssertReads(spaced, "north ", 9);
+        }
+        finally
+        {
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
     [Fact]
     public void Dataset_Folder_At_Root_Uses_Manifest_Key_Including_Relative_Path()
     {

@@ -34,21 +34,37 @@ public static class PclSceneReader
     public static PclSceneResult Read(string path, PclSceneOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        bool defaultFolderKey = options?.ModelKey is null && Directory.Exists(path);
+        string input = DatasetInput(path);
+        bool defaultFolderKey = options?.ModelKey is null && Directory.Exists(input);
         string? key = options?.ModelKey ?? (defaultFolderKey ? null : Path.GetFileName(path));
         if (key is "")
         {
             throw new ArgumentException("PclSceneOptions.ModelKey must not be empty; leave it null to use the file name.", nameof(options));
         }
 
-        using var document = PclFile.Open(path);
-        key ??= DatasetFolderKey(path, document.FilePath);
+        using var document = PclFile.Open(input);
+        key ??= DatasetFolderKey(input, document.FilePath);
         if (string.IsNullOrEmpty(key))
         {
             throw new ArgumentException("A document without a file name needs PclSceneOptions.ModelKey.", nameof(options));
         }
 
         return Convert(document, key, path, options ?? PclSceneOptions.Default);
+    }
+
+    // Windows drops the trailing spaces and periods of the last name of a path but keeps them in front of another name,
+    // so for "north \." some readers read "north " and others its sibling "north". With an ending separator all of them
+    // read the named folder. Any other path is returned as given.
+    internal static string DatasetInput(string path)
+    {
+        string ended = path + Path.DirectorySeparatorChar;
+        if (path.Length == 0 || !Directory.Exists(ended)) return path;
+
+        string named = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ended));
+        string resolved = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        return named.Length > resolved.Length && named.TrimEnd(' ', '.') == resolved
+            ? named + Path.DirectorySeparatorChar
+            : path;
     }
 
     internal static string DatasetFolderKey(string path, string documentPath)
