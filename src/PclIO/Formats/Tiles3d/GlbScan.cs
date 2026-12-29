@@ -926,7 +926,7 @@ public sealed class GlbScan : PclScan
             throw FormatError.Truncated($"glTF binary chunk ({_binChunkLength} bytes expected, got {got})");
 
         bool applyTransform = options.ApplyTransform && !Transform.IsIdentity;
-        var normalTransform = applyTransform && HasNormals ? TileNormalTransform.Create(Transform) : default;
+        var normalTransform = applyTransform && HasNormals ? SurfaceNormalTransform.Create(Transform) : default;
         long yielded = 0;
         for (long i = 0; i < PointCount; i++)
         {
