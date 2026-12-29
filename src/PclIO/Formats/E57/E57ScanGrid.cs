@@ -35,7 +35,6 @@ public sealed class E57ScanGrid
     private readonly float[] _intensity;
     private readonly byte[] _rgb;
     private readonly byte[] _flags;
-    private readonly byte[] _returnRank;
 
     /// <summary>Number of rows.</summary>
     public int Rows { get; }
@@ -86,10 +85,9 @@ public sealed class E57ScanGrid
         _y = new float[cells];
         _z = new float[cells];
         _depth = new float[cells];
-        _intensity = new float[cells];
+        _intensity = HasIntensities ? new float[cells] : [];
         _rgb = new byte[HasColors ? cells * 3 : 0];
         _flags = new byte[cells];
-        _returnRank = new byte[cells];
     }
 
     internal static E57ScanGrid Read(E57Scan scan, int decimation, long maxCells)
@@ -113,12 +111,17 @@ public sealed class E57ScanGrid
         }
 
         var grid = new E57ScanGrid((int)rows, (int)columns, rowMin, columnMin, decimation, scan);
+        // The return index only orders records that share a cell, so no rank is kept when the scan has none or
+        // the field is constant.
+        ReturnRanks? ranks = scan.ReturnIndexEncoding is { Bits: > 0 } returnIndex
+            ? new ReturnRanks((int)cells, returnIndex.Minimum)
+            : null;
         foreach (var record in scan.ReadRecords(PclReadOptions.Default with { ApplyTransform = false }))
-            grid.Add(record, rowMax, columnMax);
+            grid.Add(record, rowMax, columnMax, ranks);
         return grid;
     }
 
-    private void Add(E57PointRecord record, long rowMax, long columnMax)
+    private void Add(E57PointRecord record, long rowMax, long columnMax, ReturnRanks? ranks)
     {
         long row = record.Row!.Value;
         long column = record.Column!.Value;
@@ -130,11 +133,11 @@ public sealed class E57ScanGrid
 
         int cell = (int)(unchecked((ulong)row - (ulong)FirstRow) / (ulong)Decimation) * Columns +
             (int)(unchecked((ulong)column - (ulong)FirstColumn) / (ulong)Decimation);
-        byte rank = (byte)Math.Clamp(record.ReturnIndex ?? 0, 0, 254);
+        ulong rank = ranks?.Of(record) ?? 0;
         if ((_flags[cell] & Filled) != 0)
         {
             OverlappingRecords++;
-            if (rank >= _returnRank[cell]) return;
+            if (rank >= (ranks?[cell] ?? 0)) return;
         }
         else
         {
@@ -146,8 +149,8 @@ public sealed class E57ScanGrid
         _y[cell] = (float)point.Y;
         _z[cell] = (float)point.Z;
         _depth[cell] = (float)record.Range;
-        _intensity[cell] = point.Intensity ?? float.NaN;
-        _returnRank[cell] = rank;
+        if (_intensity.Length != 0) _intensity[cell] = point.Intensity ?? float.NaN;
+        if (ranks is not null) ranks[cell] = rank;
         _flags[cell] = Filled;
         if (point.Color is { } color && _rgb.Length > 0)
         {
@@ -179,7 +182,7 @@ public sealed class E57ScanGrid
 
         var position = new PclVector3(_x[i], _y[i], _z[i]);
         PclColor? color = (_flags[i] & Colored) != 0 ? new PclColor(_rgb[i * 3], _rgb[i * 3 + 1], _rgb[i * 3 + 2]) : null;
-        float? intensity = float.IsNaN(_intensity[i]) ? null : _intensity[i];
+        float? intensity = _intensity.Length == 0 || float.IsNaN(_intensity[i]) ? null : _intensity[i];
         cell = new E57GridCell(position, Depth(i), color, intensity);
         return true;
     }
@@ -196,6 +199,11 @@ public sealed class E57ScanGrid
     public float[] CreateIntensityMap()
     {
         var intensity = new float[_flags.Length];
+        if (_intensity.Length == 0)
+        {
+            Array.Fill(intensity, float.NaN);
+            return intensity;
+        }
         for (int i = 0; i < intensity.Length; i++) intensity[i] = (_flags[i] & Filled) != 0 ? _intensity[i] : float.NaN;
         return intensity;
     }
@@ -217,4 +225,60 @@ public sealed class E57ScanGrid
     }
 
     private double Depth(int i) => _depth[i];
+
+    // The return rank (return index minus the field minimum) of the point each cell holds, needed only while the
+    // records are read. A rank below 255 takes the cell's byte. A larger one is kept in full in a page shared by
+    // neighbouring cells, so that one large return index does not widen the ranks of the whole grid.
+    private sealed class ReturnRanks(int cells, long minimum)
+    {
+        private const byte Paged = byte.MaxValue;
+        private const int PageCells = 64;
+
+        private readonly byte[] _ranks = new byte[cells];
+        private readonly Dictionary<int, RankPage> _pages = [];
+        private RankPage? _sparePage;
+
+        public ulong Of(E57PointRecord record) => unchecked((ulong)(record.ReturnIndex ?? 0) - (ulong)minimum);
+
+        public ulong this[int cell]
+        {
+            get => _ranks[cell] != Paged ? _ranks[cell] : _pages[cell / PageCells].Ranks[cell % PageCells];
+            set
+            {
+                int pageIndex = cell / PageCells;
+                bool wasWide = _ranks[cell] == Paged;
+                if (value < Paged)
+                {
+                    _ranks[cell] = (byte)value;
+                    if (wasWide)
+                    {
+                        RankPage oldPage = _pages[pageIndex];
+                        if (--oldPage.Count == 0)
+                        {
+                            _pages.Remove(pageIndex);
+                            // Keep at most one empty page to reuse for short-lived wide ranks.
+                            _sparePage ??= oldPage;
+                        }
+                    }
+                    return;
+                }
+
+                if (!_pages.TryGetValue(pageIndex, out RankPage? page))
+                {
+                    page = _sparePage ?? new RankPage();
+                    _sparePage = null;
+                    _pages.Add(pageIndex, page);
+                }
+                if (!wasWide) page.Count++;
+                page.Ranks[cell % PageCells] = value;
+                _ranks[cell] = Paged;
+            }
+        }
+
+        private sealed class RankPage
+        {
+            public readonly ulong[] Ranks = new ulong[PageCells];
+            public int Count;
+        }
+    }
 }

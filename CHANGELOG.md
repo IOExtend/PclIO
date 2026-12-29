@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Keep the true lowest return index in structured E57 grids, including indices above 254, and omit per-cell intensity arrays and return-index rank arrays when the source has no such field or its return index is constant; variable return-index ranks take a byte per cell, with larger ranks stored sparsely, and are released once the grid is built.
 - Reuse the E57 point packet buffer across a scan, retaining page checksums and packet-length validation without per-packet arrays.
 - Reduce point-read allocations for ASCII and binary PCD without changing the declared channel values or ASCII descriptor validation.
 - Skip unrelated Potree 2.x raw and Brotli hierarchy nodes during supported integer-coordinate bounds reads.
