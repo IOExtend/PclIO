@@ -686,6 +686,35 @@ public sealed class FormatTests
         }
     }
 
+    [Theory]
+    [InlineData(false, 2.4e-17, 1e307, 32)]
+    [InlineData(true, 2.4e-17, 1e307, 32)]
+    [InlineData(false, 2.4e-17, -1e307, -32)]
+    [InlineData(true, 2.4e-17, -1e307, -32)]
+    [InlineData(false, double.Epsilon, 1, 66)]
+    [InlineData(true, double.Epsilon, 1, 66)]
+    public void RecapPreservesRepresentableSubnormalNormalComponents(bool project, double sx, double sy, int yUlps)
+    {
+        using var dir = new TempDirectory();
+        var scan = new RcsScanBuilder { Normals = true, Scale = project ? (1, 1, 1) : (sx, sy, 1) };
+        scan.AddLeaf((0, 0, 0), 1, new RcsSamplePoint(100, 200, 300, Normal: 6786));
+        string path = dir.Write(project ? Path.Combine("site Support", "scan1.rcs") : "scan1.rcs", scan.Build());
+        if (project)
+        {
+            string manifest = SyntheticFixtures.RcpManifest("scan1.rcs", "Station 1")
+                .Replace("<Scale X=\"1\" Y=\"1\" Z=\"1\" />",
+                    FormattableString.Invariant($"<Scale X=\"{sx:R}\" Y=\"{sy:R}\" Z=\"1\" />"));
+            path = dir.Write("site.rcp", SyntheticFixtures.CreateZip("project.xml", manifest));
+        }
+        using var doc = PclFile.Open(path);
+        var actual = Assert.IsType<PclVector3>(Assert.Single(doc.ReadAllPoints()).Normal);
+        Assert.Equal(1, actual.X, Precision);
+        // Independently normalized component quotients, rounded to the nearest subnormal.
+        Assert.NotEqual(0, actual.Y);
+        Assert.InRange(Math.Abs(actual.Y - yUlps * double.Epsilon), 0, double.Epsilon);
+        Assert.InRange(Math.Abs(actual.Z - sx), 0, Math.Max(double.Epsilon, sx * Precision));
+    }
+
     [Fact]
     public void An_Rcp_Node_That_States_Only_A_Rotation_Keeps_The_Transform_Of_The_Scan_File()
     {
