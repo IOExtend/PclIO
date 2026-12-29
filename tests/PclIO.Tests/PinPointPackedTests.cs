@@ -146,6 +146,66 @@ public sealed class PinPointPackedTests
         }
     }
 
+    private static byte[] BuildNormalPoints(bool packed, (float X, float Y, float Z)[] points, float[] normals) =>
+        packed
+            ? PinPointPackedFixtures.Create(points, normals: normals).Bytes
+            : SyntheticFixtures.CreateSyntheticPinPointBin(points, normals: normals);
+
+    private static string ManifestWithPlacement(string placement) =>
+        SyntheticFixtures.PinPointManifest("Pos1", "h1", null).Replace(
+            "[1, 0, 0, 5.0, 0, 1, 0, 10.0, 0, 0, 1, 15.0, 0, 0, 0, 1]", placement, StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Nearly_Dependent_Placement_Keeps_The_Normal_Perpendicular_To_A_Unit_Placed_Tangent(bool packed)
+    {
+        // The linear rows (9,11,0), (10,12.222222222222396,0), (0,0,1) are almost dependent.
+        // The local tangent (11,-9,0) is orthogonal to the stored normal (9,11,1) and lands along Y.
+        byte[] bin = BuildNormalPoints(packed, [(0, 0, 0)], [9, 11, 1]);
+        using var dir = new TempDirectory();
+        using var doc = PinPointDocument.Open(SyntheticFixtures.WritePinPointProject(
+            dir, bin, ManifestWithPlacement("[9, 11, 0, 0, 10, 12.222222222222396, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]")));
+        var scan = Assert.Single(doc.Scans);
+        var placed = Assert.Single(scan.ReadPoints());
+
+        var placedTangent = scan.Transform.TransformPoint(new PclVector3(11, -9, 0)) -
+            scan.Transform.TransformPoint(new PclVector3(0, 0, 0));
+        double tangentLength = Math.Sqrt(placedTangent.X * placedTangent.X +
+            placedTangent.Y * placedTangent.Y + placedTangent.Z * placedTangent.Z);
+        Assert.True(tangentLength > 0);
+        double tx = placedTangent.X / tangentLength;
+        double ty = placedTangent.Y / tangentLength;
+        double tz = placedTangent.Z / tangentLength;
+        Assert.Equal(0, tx, 15);
+
+        var normal = Assert.IsType<PclVector3>(placed.Normal);
+        Assert.InRange(Math.Abs(normal.X * tx + normal.Y * ty + normal.Z * tz), 0, 1e-12);
+        double expected = 1 / Math.Sqrt(2);
+        Assert.InRange(Math.Abs(normal.X - expected), 0, 1e-12);
+        Assert.InRange(Math.Abs(normal.Y), 0, 1e-12);
+        Assert.InRange(Math.Abs(normal.Z - expected), 0, 1e-12);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Placed_Normals_Keep_Representable_Tiny_Components(bool packed)
+    {
+        byte[] bin = BuildNormalPoints(packed, [(0, 0, 0)], [(float)Math.Pow(2, -100), 1, 0]);
+        using var dir = new TempDirectory();
+        using var doc = PinPointDocument.Open(SyntheticFixtures.WritePinPointProject(
+            dir, bin, ManifestWithPlacement("[1e-174, 0, 0, 0, 0, 1e150, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]")));
+        var scan = Assert.Single(doc.Scans);
+        var normal = Assert.IsType<PclVector3>(Assert.Single(scan.ReadPoints()).Normal);
+
+        const double expectedY = 1.2676506002282293e-294;
+        Assert.NotEqual(0, normal.Y);
+        Assert.InRange(Math.Abs(normal.Y - expectedY), 0, expectedY * 1e-12);
+        Assert.InRange(Math.Abs(normal.X - 1), 0, 1e-15);
+        Assert.Equal(0, normal.Z);
+    }
+
     [Fact]
     public void A_Normals_Channel_With_The_Wrong_Size_Is_Rejected()
     {
