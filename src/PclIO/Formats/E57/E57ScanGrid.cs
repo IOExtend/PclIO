@@ -35,10 +35,10 @@ public sealed class E57ScanGrid
     private readonly float[] _intensity;
     private readonly byte[] _rgb;
     private readonly byte[] _flags;
-    private readonly byte[] _returnRank8 = [];
-    private readonly ushort[] _returnRank16 = [];
-    private readonly uint[] _returnRank32 = [];
-    private readonly ulong[] _returnRank64 = [];
+    private byte[] _returnRank8 = [];
+    private ushort[] _returnRank16 = [];
+    private uint[] _returnRank32 = [];
+    private ulong[] _returnRank64 = [];
     private readonly long _returnRankMinimum;
 
     /// <summary>Number of rows.</summary>
@@ -94,15 +94,12 @@ public sealed class E57ScanGrid
         _rgb = new byte[HasColors ? cells * 3 : 0];
         _flags = new byte[cells];
         // The return index only orders records that share a cell, so no rank is kept when the scan has none or
-        // the field is constant. A variable field stores the offset from the field minimum in the smallest
-        // unsigned type that holds its range, which keeps the exact ordering without a wider array.
+        // the field is constant. A variable field stores the offset from the field minimum, starting in a byte
+        // per cell and widening to a larger unsigned type only when a stored rank does not fit.
         if (scan.ReturnIndexEncoding is { Bits: > 0 } returnIndex)
         {
             _returnRankMinimum = returnIndex.Minimum;
-            if (returnIndex.Bits <= 8) _returnRank8 = new byte[cells];
-            else if (returnIndex.Bits <= 16) _returnRank16 = new ushort[cells];
-            else if (returnIndex.Bits <= 32) _returnRank32 = new uint[cells];
-            else _returnRank64 = new ulong[cells];
+            _returnRank8 = new byte[cells];
         }
     }
 
@@ -247,9 +244,83 @@ public sealed class E57ScanGrid
 
     private void StoreReturnRank(int cell, ulong rank)
     {
-        if (_returnRank8.Length != 0) _returnRank8[cell] = (byte)rank;
-        else if (_returnRank16.Length != 0) _returnRank16[cell] = (ushort)rank;
-        else if (_returnRank32.Length != 0) _returnRank32[cell] = (uint)rank;
-        else if (_returnRank64.Length != 0) _returnRank64[cell] = rank;
+        if (_returnRank8.Length != 0)
+        {
+            if (rank <= byte.MaxValue)
+            {
+                _returnRank8[cell] = (byte)rank;
+                return;
+            }
+
+            WidenReturnRank(rank);
+        }
+
+        if (_returnRank16.Length != 0)
+        {
+            if (rank <= ushort.MaxValue)
+            {
+                _returnRank16[cell] = (ushort)rank;
+                return;
+            }
+
+            WidenReturnRank(rank);
+        }
+
+        if (_returnRank32.Length != 0)
+        {
+            if (rank <= uint.MaxValue)
+            {
+                _returnRank32[cell] = (uint)rank;
+                return;
+            }
+
+            WidenReturnRank(rank);
+        }
+
+        if (_returnRank64.Length != 0) _returnRank64[cell] = rank;
+    }
+
+    private void WidenReturnRank(ulong rank)
+    {
+        int cells = _flags.Length;
+        if (rank <= ushort.MaxValue)
+        {
+            _returnRank16 = new ushort[cells];
+            for (int i = 0; i < cells; i++) _returnRank16[i] = _returnRank8[i];
+            _returnRank8 = [];
+        }
+        else if (rank <= uint.MaxValue)
+        {
+            _returnRank32 = new uint[cells];
+            if (_returnRank8.Length != 0)
+            {
+                for (int i = 0; i < cells; i++) _returnRank32[i] = _returnRank8[i];
+                _returnRank8 = [];
+            }
+            else
+            {
+                for (int i = 0; i < cells; i++) _returnRank32[i] = _returnRank16[i];
+                _returnRank16 = [];
+            }
+        }
+        else
+        {
+            _returnRank64 = new ulong[cells];
+            if (_returnRank8.Length != 0)
+            {
+                for (int i = 0; i < cells; i++) _returnRank64[i] = _returnRank8[i];
+                _returnRank8 = [];
+            }
+            else if (_returnRank16.Length != 0)
+            {
+                for (int i = 0; i < cells; i++) _returnRank64[i] = _returnRank16[i];
+                _returnRank16 = [];
+            }
+            else
+            {
+                for (int i = 0; i < cells; i++) _returnRank64[i] = _returnRank32[i];
+                _returnRank32 = [];
+            }
+        }
     }
 }

@@ -404,8 +404,99 @@ public sealed class E57StructureTests
         // The second record carries the lower return index and takes the cell.
         Assert.True(grid.TryGetCell(0, 0, out var cell));
         Assert.Equal(new PclVector3(20, 0, 0), cell.Position);
-        // Four float fields, one flag byte and a 16-bit rank per cell, plus small decoding overhead.
+        // Four float fields, one flag byte and a byte rank per cell, plus small decoding overhead.
         Assert.True(allocated < 20L * side * side, $"Allocated {allocated} bytes for a 9-bit return index grid.");
+    }
+
+    [Theory]
+    [InlineData(33, false, 19)]
+    [InlineData(17, true, 23)]
+    public void Grid_With_A_Wide_Declared_Return_Range_Allocates_Only_A_Byte_Rank_For_Small_Ranks(
+        int returnBits, bool withIntensity, int bytesPerCellBudget)
+    {
+        const int side = 2048;
+        string intensity = withIntensity
+            ? """<intensity type="Integer" minimum="0" maximum="255"/>"""
+            : "";
+        string prototype = $"""
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+              {intensity}
+              <rowIndex type="Integer" minimum="0" maximum="{side - 1}"/>
+              <columnIndex type="Integer" minimum="0" maximum="{side - 1}"/>
+              <returnIndex type="Integer" minimum="0" maximum="{(1L << returnBits) - 1}"/>
+            </prototype>
+            """;
+        var streams = new List<byte[]> { Floats(10, 20), Floats(0, 0), Floats(0, 0) };
+        if (withIntensity) streams.Add([0, 0]);
+        streams.Add(E57Spec.Bits(11, 0, 0));
+        streams.Add(E57Spec.Bits(11, 0, 0));
+        streams.Add(E57Spec.Bits(returnBits, 1, 0));
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype,
+            Points = [],
+            RecordCount = 2,
+            RawPackets = E57Spec.DataPacket(streams),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("wide-declared-return.e57", spec.Build()));
+        var scan = Scan(doc);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var grid = scan.ReadGrid();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(side, grid.Rows);
+        Assert.Equal(side, grid.Columns);
+        Assert.Equal(1, grid.FilledCells);
+        Assert.Equal(1, grid.OverlappingRecords);
+        // The second record carries the lower return index and takes the cell.
+        Assert.True(grid.TryGetCell(0, 0, out var cell));
+        Assert.Equal(new PclVector3(20, 0, 0), cell.Position);
+        Assert.True(allocated < bytesPerCellBudget * (long)side * side,
+            $"Allocated {allocated} bytes for a grid with a {returnBits}-bit declared return range.");
+    }
+
+    [Theory]
+    [InlineData(9, 256)]
+    [InlineData(17, 65536)]
+    [InlineData(33, 4294967296)]
+    public void Grid_Keeps_A_Return_Index_Wider_Than_A_Byte_When_Choosing_A_Cell(int bits, long high)
+    {
+        string prototype = $"""
+            <prototype type="Structure">
+              <cartesianX type="Float" precision="single"/>
+              <cartesianY type="Float" precision="single"/>
+              <cartesianZ type="Float" precision="single"/>
+              <rowIndex type="Integer" minimum="0" maximum="0"/>
+              <columnIndex type="Integer" minimum="0" maximum="0"/>
+              <returnIndex type="Integer" minimum="0" maximum="{(1L << bits) - 1}"/>
+            </prototype>
+            """;
+        // The first record has a wide return index and the second a low one, so the second must take the cell.
+        var spec = new E57Spec
+        {
+            PrototypeXml = prototype,
+            Points = [],
+            RecordCount = 2,
+            RawPackets = E57Spec.DataPacket([
+                Floats(10, 20), Floats(0, 0), Floats(0, 0),
+                [], [],
+                E57Spec.Bits(bits, high, 1),
+            ]),
+        };
+        using var dir = new TempDirectory();
+        using var doc = E57Document.Open(dir.Write("wide-return-index.e57", spec.Build()));
+        var scan = Scan(doc);
+
+        Assert.Equal(new long[] { high, 1 }, scan.ReadRecords(NoTransform).Select(r => r.ReturnIndex!.Value));
+        var grid = scan.ReadGrid();
+        Assert.Equal(1, grid.FilledCells);
+        Assert.Equal(1, grid.OverlappingRecords);
+        Assert.True(grid.TryGetCell(0, 0, out var cell));
+        Assert.Equal(new PclVector3(20, 0, 0), cell.Position);
     }
 
     [Fact]
