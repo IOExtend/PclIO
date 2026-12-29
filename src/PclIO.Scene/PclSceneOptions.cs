@@ -8,9 +8,9 @@ public sealed record PclSceneOptions
 
     /// <summary>
     /// The key of the scene model (<c>SceneModel.Key</c>), which with each scan's <c>SourceId</c> forms the identity that may
-    /// be stored outside the scene. Null uses the file name with its extension, for example <c>Site.e57</c>. A document
-    /// without a file name needs it. An empty key is invalid, and <see cref="PclSceneReader"/> throws
-    /// <see cref="ArgumentException"/> for it.
+    /// be stored outside the scene. Null uses the file name with its extension, for example <c>Site.e57</c>, or the dataset
+    /// folder name for a path input (the document file name if the folder is a filesystem root). A document without a file
+    /// name needs it. An empty key is invalid, and <see cref="PclSceneReader"/> throws <see cref="ArgumentException"/> for it.
     /// </summary>
     public string? ModelKey { get; init; }
 

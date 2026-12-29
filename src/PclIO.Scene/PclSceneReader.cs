@@ -8,7 +8,8 @@ namespace PclIO.Scene;
 /// <remarks>
 /// <para>
 /// The scene has one <see cref="SceneModel"/>: <c>Key</c> and <c>Name</c> are <see cref="PclSceneOptions.ModelKey"/>, else the
-/// file name; <c>SourceFormat</c> is the format id of <see cref="PclDocument.Kind"/> (see <c>docs/scene.md</c>). One
+/// file name (dataset folder name, or the document file name if the folder is a filesystem root); <c>SourceFormat</c>
+/// is the format id of <see cref="PclDocument.Kind"/> (see <c>docs/scene.md</c>). One
 /// <see cref="SceneElement"/> per scan holds the scan's properties as text; its points become one non-indexed
 /// <see cref="SceneTopology.Points"/> geometry, placed by one instance.
 /// </para>
@@ -33,16 +34,31 @@ public static class PclSceneReader
     public static PclSceneResult Read(string path, PclSceneOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        string key = options?.ModelKey ?? Path.GetFileName(Directory.Exists(path)
-            ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))
-            : path);
-        if (key.Length == 0)
+        bool defaultFolderKey = options?.ModelKey is null && Directory.Exists(path);
+        string? key = options?.ModelKey ?? (defaultFolderKey ? null : Path.GetFileName(path));
+        if (key is "")
         {
             throw new ArgumentException("PclSceneOptions.ModelKey must not be empty; leave it null to use the file name.", nameof(options));
         }
 
         using var document = PclFile.Open(path);
+        key ??= DatasetFolderKey(path, document.FilePath);
+        if (string.IsNullOrEmpty(key))
+        {
+            throw new ArgumentException("A document without a file name needs PclSceneOptions.ModelKey.", nameof(options));
+        }
+
         return Convert(document, key, path, options ?? PclSceneOptions.Default);
+    }
+
+    internal static string DatasetFolderKey(string path, string documentPath)
+    {
+        // Resolve the folder as the parent of a file inside it, as dataset readers do for their manifests.
+        // On Windows resolving the folder alone can discard the trailing space of its final name.
+        // Combining a file name also preserves the meaning of drive-relative paths such as C:.
+        string fullDirectory = Path.GetDirectoryName(Path.GetFullPath(Path.Combine(path, "manifest")))!;
+        string key = Path.GetFileName(Path.TrimEndingDirectorySeparator(fullDirectory));
+        return key.Length == 0 ? Path.GetFileName(documentPath) : key;
     }
 
     /// <summary>
