@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Derive the scene model key from the dataset folder named on the CLI rather than its internal manifest (for example `north` and `south` instead of two `cloud.js` keys). The path overload of `PclSceneReader.Read` also accepts trailing separators and resolves final dot segments on dataset folders. Explicit manifest inputs, opened-document keys and model-key overrides retain their behavior.
+
 ## [0.1.5] - 2026-12-29
 
 ### Fixed
