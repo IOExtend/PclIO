@@ -16,6 +16,14 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         return text.IndexOf('\0') < 0 && reader.Crs(0) && reader._rest.TrimStart().IsEmpty;
     }
 
+    // E57 Cartesian coordinates are metres. Only a CRS with compatible Cartesian axes can
+    // label an unchanged export; the geographic CRS nested inside PROJCS still uses angular units.
+    public static bool IsMetreCartesianCoordinateSystem(ReadOnlySpan<char> text)
+    {
+        var reader = new LasWkt1(text);
+        return text.IndexOf('\0') < 0 && reader.Crs(0, requireMetres: true) && reader._rest.TrimStart().IsEmpty;
+    }
+
     // Some readers only accept the square-bracket form. Delimiters within quoted names are not syntax.
     public static void UseSquareBrackets(Span<byte> utf8)
     {
@@ -28,34 +36,36 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         }
     }
 
-    private bool Crs(int depth, AxisRole role = AxisRole.Any)
+    private bool Crs(int depth, AxisRole role = AxisRole.Any, bool requireMetres = false)
     {
         if (depth == MaxDepth) return false;
         string kind = Word();
         if (role == AxisRole.Horizontal && kind is not ("GEOGCS" or "PROJCS" or "LOCAL_CS")) return false;
+        if (requireMetres && kind is not ("PROJCS" or "GEOCCS" or "LOCAL_CS" or "COMPD_CS")
+            && !(kind == "VERT_CS" && role == AxisRole.Vertical)) return false;
         if (!Open(out char end) || !Quoted()) return false;
         bool valid = kind switch
         {
             "GEOGCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT") && Axes(2, 2, role) && Authority(),
             "PROJCS" => Comma() && CrsNamed("GEOGCS", depth) && Child("PROJECTION") && Parameters()
-                && Child("UNIT") && Axes(2, 2, role) && Authority(),
-            "GEOCCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT") && Axes(3, 3) && Authority(),
-            "VERT_CS" => Child("VERT_DATUM") && Child("UNIT") && Axes(1, 1, role) && Authority(),
-            "LOCAL_CS" => Child("LOCAL_DATUM") && Child("UNIT") && Child("AXIS", role)
+                && Child("UNIT", requireMetres: requireMetres) && Axes(2, 2, role) && Authority(),
+            "GEOCCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT", requireMetres: requireMetres) && Axes(3, 3) && Authority(),
+            "VERT_CS" => Child("VERT_DATUM") && Child("UNIT", requireMetres: requireMetres) && Axes(1, 1, role) && Authority(),
+            "LOCAL_CS" => Child("LOCAL_DATUM") && Child("UNIT", requireMetres: requireMetres) && Child("AXIS", role)
                 && (role == AxisRole.Horizontal ? Child("AXIS", role) : Axes(0, int.MaxValue)) && Authority(),
             // LAS XYZ fits a two-axis horizontal CRS followed by a one-axis vertical CRS.
-            "COMPD_CS" => Comma() && Crs(depth + 1, AxisRole.Horizontal) && Comma()
-                && CrsNamed("VERT_CS", depth, AxisRole.Vertical) && Authority(),
+            "COMPD_CS" => Comma() && Crs(depth + 1, AxisRole.Horizontal, requireMetres) && Comma()
+                && CrsNamed("VERT_CS", depth, AxisRole.Vertical, requireMetres) && Authority(),
             "FITTED_CS" => Comma() && Transform(depth + 1) && Comma() && Crs(depth + 1),
             _ => false,
         };
         return valid && Take(end);
     }
 
-    private bool CrsNamed(string kind, int depth, AxisRole role = AxisRole.Any)
+    private bool CrsNamed(string kind, int depth, AxisRole role = AxisRole.Any, bool requireMetres = false)
     {
         var lookahead = this;
-        return lookahead.Identifier().Equals(kind, StringComparison.OrdinalIgnoreCase) && Crs(depth + 1, role);
+        return lookahead.Identifier().Equals(kind, StringComparison.OrdinalIgnoreCase) && Crs(depth + 1, role, requireMetres);
     }
 
     private bool Transform(int depth)
@@ -84,7 +94,7 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         return Take(end);
     }
 
-    private bool Child(string kind, AxisRole role = AxisRole.Any)
+    private bool Child(string kind, AxisRole role = AxisRole.Any, bool requireMetres = false)
     {
         if (!Comma() || !Identifier().Equals(kind, StringComparison.OrdinalIgnoreCase) || !Open(out char end)) return false;
         if (kind == "TOWGS84")
@@ -105,7 +115,7 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
                 && Comma() && Number(out double inverseFlattening) && (inverseFlattening == 0 || inverseFlattening > 1)
                 && Authority(),
             "PROJECTION" => Authority(),
-            "UNIT" => Comma() && Number(out double factor) && factor > 0 && Authority(),
+            "UNIT" => Comma() && Number(out double factor) && factor > 0 && (!requireMetres || factor == 1) && Authority(),
             "PRIMEM" or "VERT_DATUM" or "LOCAL_DATUM" => Comma() && Number(out _) && Authority(),
             "PARAMETER" => Comma() && Number(out _),
             "AUTHORITY" => Comma() && Quoted(),
