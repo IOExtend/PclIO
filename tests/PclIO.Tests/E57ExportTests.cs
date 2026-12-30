@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using PclIO.CommandLine;
@@ -43,6 +44,35 @@ public sealed class E57ExportTests
         Assert.Equal(applyTransform ? ProjectWkt : null, root.Element(root.Name.Namespace + "coordinateMetadata")?.Value);
         Assert.Equal(Assert.Single(input.ReadAllPoints(new() { ApplyTransform = applyTransform })), Assert.Single(reopened.ReadAllPoints()));
         Assert.Equal(new PclVector3(10, 20, 30), Assert.Single(reopened.ReadAllPoints(new() { ApplyTransform = false })).Position);
+    }
+
+    [Fact]
+    public void NativeCoordinateMetadataIsWrittenAsSplitCdataSections()
+    {
+        const string crs = "LOCAL_CS[\"Site & <works> ]]> end\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],"
+            + "AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH]]";
+        string rootXml = "<coordinateMetadata type=\"String\"><![CDATA["
+            + crs.Replace("]]>", "]]]]><![CDATA[>", StringComparison.Ordinal) + "]]></coordinateMetadata>";
+        using var temp = new TempDirectory();
+        using var input = PclFile.Open(temp.Write("source.e57", new E57Spec
+        {
+            RootXml = rootXml,
+            Points = [new(1, 2, 3, 0, 0, 0, 0)],
+        }.Build()));
+        Assert.Equal(crs, input.CoordinateSystem);
+
+        using var output = new MemoryStream();
+        PclE57Exporter.Export(input, output);
+        using var reopened = Assert.IsType<E57Document>(PclFile.Open(temp.Write("target.e57", output.ToArray())));
+        Assert.Equal(crs, reopened.CoordinateSystem);
+        var root = XDocument.Parse(reopened.XmlContent).Root!;
+        var metadata = root.Element(root.Name.Namespace + "coordinateMetadata")!;
+        Assert.Equal(2, metadata.Nodes().Count());
+        Assert.All(metadata.Nodes(), node => Assert.IsType<XCData>(node));
+        Assert.Equal(crs, metadata.Value);
+        string xml = Encoding.UTF8.GetString(output.ToArray());
+        Assert.DoesNotContain("&amp;", xml);
+        Assert.DoesNotContain("&lt;", xml);
     }
 
     [Theory]

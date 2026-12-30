@@ -62,10 +62,10 @@ public static class PclE57Exporter
         // Only a native E57 source guarantees that its metadata describes the same file-level coordinates.
         // With transforms disabled, its points are instead in their individual scanner frames.
         XElement? coordinateMetadata = options.ApplyTransform && doc is E57Document && doc.CoordinateSystem is { } crs
-            ? String("coordinateMetadata", crs) : null;
+            ? CDataString("coordinateMetadata", crs) : null;
         if (coordinateMetadata is not null)
         {
-            // Include the CRS in the deterministic file GUID, and charge its escaped size to the XML budget.
+            // Include the CRS in the deterministic file GUID, and charge its serialized size to the XML budget.
             using var sink = new XmlSink(MaxXmlBytes + NamespaceDeclarationBytes, fileHash);
             WriteXml(coordinateMetadata, includeDeclaration: false, sink);
             entryBytes = sink.Written - NamespaceDeclarationBytes;
@@ -384,6 +384,23 @@ public static class PclE57Exporter
     private static XElement Structure(string name, params object[] children) =>
         new(Ns + name, new XAttribute("type", "Structure"), children);
     private static XElement String(string name, string value) => new(Ns + name, new XAttribute("type", "String"), value);
+    // E57 String values are XML CDATA; a literal "]]>" is split across adjacent sections.
+    private static XElement CDataString(string name, string value)
+    {
+        var element = new XElement(Ns + name, new XAttribute("type", "String"));
+        int start = 0;
+        while (true)
+        {
+            int split = value.IndexOf("]]>", start, StringComparison.Ordinal);
+            if (split < 0)
+            {
+                element.Add(new XCData(value[start..]));
+                return element;
+            }
+            element.Add(new XCData(value[start..(split + 2)]));
+            start = split + 2;
+        }
+    }
     private static XElement Float(string name, double value, bool single = false) =>
         new(Ns + name, new XAttribute("type", "Float"), new XAttribute("precision", single ? "single" : "double"), value);
     private static XElement Integer(string name, int value, int? maximum = null) =>
