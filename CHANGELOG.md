@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Read the native E57 file-level coordinate metadata and preserve it when re-exporting an E57 in project coordinates. A Cartesian WKT1 in metres can also be carried into LAS/LAZ 1.4. Raw scanner-local exports omit the project CRS (LAS/LAZ 1.4 still require a valid CRS); no coordinate conversion or CRS inference is added.
+
 ## [0.1.5] - 2026-12-29
 
 ### Fixed
