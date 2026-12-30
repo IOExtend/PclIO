@@ -792,16 +792,16 @@ public sealed class XyzScan : PclScan
             throw FormatError.Corrupted($"Invalid coordinate values on delimited text line {lineIndex}.");
         }
 
-        // Skip points with non-finite coordinates
-        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
-            return false;
-
         if (coordinateScale != 1.0)
         {
             x *= coordinateScale;
             y *= coordinateScale;
             z *= coordinateScale;
         }
+
+        // Finite input coordinates can overflow when scaled to the requested units.
+        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
+            return false;
 
         float? intensity = null;
         if (layout.HasIntensities)
