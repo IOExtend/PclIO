@@ -76,13 +76,18 @@ source scan, even if a filter leaves a scan empty. It writes float64 XYZ, option
 without rescaling, with per-channel validity flags only when some points in that channel have no value. The optional `--e57-byte-intensity` packs
 intensity into 256 uniformly spaced levels over the valid intensity range of each scan; the stored scale and offset
 restore the original unit to within half a step. It does not store images, grids, normals,
-alpha, classification, or other source-specific metadata. Coordinates are stored as metres; the exporter does not
+alpha, classification, or other source-specific metadata except native E57 coordinate metadata. Coordinates are stored as metres; the exporter does not
 infer a different unit or reproject the source coordinates.
 
 With transforms enabled, a native E57 scan keeps its rigid pose and local coordinates. The bounds filter still applies
 in project coordinates. A rotation that is a unit quaternion to within 1e-6 is written as read, so the copy places points
 exactly as the source does; any other rotation is written normalized, and placed coordinates can then differ in the last
 digits. Other sources supply already-transformed coordinates and do not store a separate pose.
-With `--no-transform`, local positions are written without a pose. Scan names must contain only characters allowed in XML 1.0.
+The reader exposes the nonempty root `coordinateMetadata` string as `PclDocument.CoordinateSystem` without parsing
+or reprojecting it. Native E57 exports retain that string with transforms enabled; a CRS is not inferred from other
+formats. With `--no-transform`, local positions are written without a pose or the file-level CRS.
+LAS/LAZ 1.4 exports from E57 require a valid Cartesian WKT1 in metres from this metadata with transforms enabled;
+angular and non-metre CRS definitions are refused rather than labelling the unchanged coordinates incorrectly.
+LAS/LAZ 1.2 do not derive GeoTIFF keys from E57 coordinate metadata. Scan names must contain only characters allowed in XML 1.0.
 The XML section, including escaping, is limited to 32 MiB, the limit the reader applies; a larger one is refused while it is
 written.
