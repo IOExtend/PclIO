@@ -57,6 +57,19 @@ public static class PclSceneReader
     // read the named folder. Any other path is returned as given.
     internal static string DatasetInput(string path)
     {
+        // A bare drive specifier such as "C:" names the current directory of that drive; with a separator it would name the root.
+        if (path is [_, ':'] && OperatingSystem.IsWindows())
+        {
+            try
+            {
+                return Path.GetFullPath(path);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return path;
+            }
+        }
+
         string ended = path + Path.DirectorySeparatorChar;
         if (path.Length == 0 || !Directory.Exists(ended)) return path;
 

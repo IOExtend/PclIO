@@ -364,6 +364,34 @@ public sealed class PclSceneReaderTests
     }
 
     [Fact]
+    public void Drive_Specifier_Reads_The_Current_Directory_Of_That_Drive_Not_Its_Root()
+    {
+        // A bare "C:" is the current directory of that drive. No files are created at the root.
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        string folder = dir.PathOf("north");
+        PotreeFolder(folder, 4);
+        string original = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.SetCurrentDirectory(folder);
+            // The drive of the folder: its bare specifier names this current directory.
+            string drive = Path.GetPathRoot(Directory.GetCurrentDirectory())![..2];
+            Assert.Equal(Directory.GetCurrentDirectory(), PclSceneReader.DatasetInput(drive));
+            foreach (string input in new[] { drive, "." })
+            {
+                var scene = PclSceneReader.Read(input).Document;
+                Assert.Equal("north", Assert.Single(scene.Models).Key);
+                Assert.Equal(new Vector3d(4, 2, 3), Assert.Single(Assert.Single(scene.Geometries).Vertices));
+            }
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(original);
+        }
+    }
+
+    [Fact]
     public void ModelKey_Override_And_Validation()
     {
         using var dir = new TempDirectory();

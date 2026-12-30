@@ -450,6 +450,37 @@ public sealed class CliTests
         }
     }
 
+    [Fact]
+    public void Export_Scene_Drive_Specifier_Reads_The_Current_Directory_Of_That_Drive()
+    {
+        // A bare "C:" is the current directory of that drive. No files are created at the root.
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x(
+            [new(4, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+        string folder = dir.PathOf("north");
+        Directory.CreateDirectory(Path.Combine(folder, "data", "r"));
+        File.WriteAllText(Path.Combine(folder, "cloud.js"), cloudJs);
+        File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.bin"), rBin);
+        File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.hrc"), rHrc);
+
+        string original = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.SetCurrentDirectory(folder);
+            string drive = Path.GetPathRoot(Directory.GetCurrentDirectory())![..2];
+            string output = dir.PathOf("drive.scene.json");
+            Assert.Equal(Program.ExitOk, Run("export", drive, output).Exit);
+            var scene = IOScene.SceneJson.Load(output);
+            Assert.Equal("north", Assert.Single(scene.Models).Key);
+            Assert.Equal(4, Assert.Single(Assert.Single(scene.Geometries).Vertices).X, 3);
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(original);
+        }
+    }
+
     [Theory]
     [InlineData(" ", "")]
     [InlineData(" ", "/")]
