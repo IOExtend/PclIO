@@ -56,7 +56,8 @@ public sealed class E57ExportTests
         using var temp = new TempDirectory();
         using var input = PclFile.Open(temp.Write("source.e57", new E57Spec
         {
-            RootXml = rootXml, ScanXml = "<coordinateMetadata type=\"String\">scan local extension</coordinateMetadata>",
+            RootXml = rootXml,
+            ScanXml = "<coordinateMetadata type=\"String\">scan local extension</coordinateMetadata>",
             Points = [new(1, 2, 3, 0, 0, 0, 0)],
         }.Build()));
         Assert.Null(input.CoordinateSystem);
@@ -111,7 +112,8 @@ public sealed class E57ExportTests
         using var las = new MemoryStream();
         Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(input, las, null, new PclLasOptions
         {
-            Version = LasVersion.V14, PointFormat = 7,
+            Version = LasVersion.V14,
+            PointFormat = 7,
         }));
         Assert.Equal(0, las.Length);
     }
