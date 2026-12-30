@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Text.Json;
+using System.Xml.Linq;
 using PclIO.CommandLine;
 using PclIO.Export;
 using PclIO.Formats.E57;
@@ -9,6 +11,122 @@ namespace PclIO.Tests;
 
 public sealed class E57ExportTests
 {
+    private const string ProjectWkt = "LOCAL_CS[\"Site & works\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],"
+        + "AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH]]";
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NativeCoordinateMetadataIsPreservedOnlyInProjectCoordinates(bool applyTransform)
+    {
+        using var temp = new TempDirectory();
+        string path = temp.Write("source.e57", new E57Spec
+        {
+            RootXml = new XElement("coordinateMetadata", new XAttribute("type", "String"), ProjectWkt).ToString(),
+            Points = [new(10, 20, 30, 32, 64, 128, 170)],
+        }.Build());
+        using var input = PclFile.Open(path);
+        Assert.Equal(ProjectWkt, input.CoordinateSystem);
+
+        using var info = new StringWriter();
+        Assert.Equal(0, Program.Run(["info", path, "--json"], info, TextWriter.Null));
+        using var json = JsonDocument.Parse(info.ToString());
+        Assert.Equal(ProjectWkt, json.RootElement.GetProperty("coordinateSystem").GetString());
+
+        string target = temp.PathOf("target.e57");
+        string[] args = ["export", path, target];
+        if (!applyTransform) args = [.. args, "--no-transform"];
+        Assert.Equal(0, Program.Run(args, TextWriter.Null, TextWriter.Null));
+        using var reopened = Assert.IsType<E57Document>(PclFile.Open(target));
+        Assert.Equal(applyTransform ? ProjectWkt : null, reopened.CoordinateSystem);
+        var root = XDocument.Parse(reopened.XmlContent).Root!;
+        Assert.Equal(applyTransform ? ProjectWkt : null, root.Element(root.Name.Namespace + "coordinateMetadata")?.Value);
+        Assert.Equal(Assert.Single(input.ReadAllPoints(new() { ApplyTransform = applyTransform })), Assert.Single(reopened.ReadAllPoints()));
+        Assert.Equal(new PclVector3(10, 20, 30), Assert.Single(reopened.ReadAllPoints(new() { ApplyTransform = false })).Position);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("<coordinateMetadata type=\"String\">  </coordinateMetadata>")]
+    [InlineData("<coordinateMetadata xmlns=\"urn:unrelated\" type=\"String\">ignored</coordinateMetadata>")]
+    [InlineData("<coordinateMetadata type=\"Integer\">42</coordinateMetadata>")]
+    [InlineData("<coordinateMetadata type=\"String\"><nested>ignored</nested></coordinateMetadata>")]
+    public void AbsentOrNonStringCoordinateMetadataDoesNotDeclareACrs(string rootXml)
+    {
+        using var temp = new TempDirectory();
+        using var input = PclFile.Open(temp.Write("source.e57", new E57Spec
+        {
+            RootXml = rootXml, ScanXml = "<coordinateMetadata type=\"String\">scan local extension</coordinateMetadata>",
+            Points = [new(1, 2, 3, 0, 0, 0, 0)],
+        }.Build()));
+        Assert.Null(input.CoordinateSystem);
+        using var output = new MemoryStream();
+        Assert.Equal(1, PclE57Exporter.Export(input, output));
+        using var reopened = Assert.IsType<E57Document>(PclFile.Open(temp.Write("output.e57", output.ToArray())));
+        var root = XDocument.Parse(reopened.XmlContent).Root!;
+        Assert.Null(root.Element(root.Name.Namespace + "coordinateMetadata"));
+    }
+
+    [Theory]
+    [InlineData("las")]
+    [InlineData("laz")]
+    public void E57ToLas14DoesNotLabelRawScannerCoordinatesWithTheProjectCrs(string extension)
+    {
+        using var temp = new TempDirectory();
+        string path = temp.Write("source.e57", new E57Spec
+        {
+            RootXml = new XElement("coordinateMetadata", new XAttribute("type", "String"), ProjectWkt).ToString(),
+            Points = [new(10, 20, 30, 32, 64, 128, 170)],
+        }.Build());
+        string target = temp.PathOf("project." + extension);
+        using var stderr = new StringWriter();
+        int exit = Program.Run(["export", path, target, "--las14"], TextWriter.Null, stderr);
+        Assert.True(exit == 0, stderr.ToString());
+        using var projected = PclFile.Open(target);
+        Assert.Equal(ProjectWkt, projected.CoordinateSystem);
+        Assert.Equal(new PclVector3(11.5, 22.5, 33.5), Assert.Single(projected.ReadAllPoints()).Position);
+        string raw = temp.PathOf("raw." + extension);
+        stderr.GetStringBuilder().Clear();
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", path, raw, "--las14", "--no-transform"], TextWriter.Null, stderr));
+        Assert.Contains("WKT", stderr.ToString());
+        Assert.False(File.Exists(raw));
+    }
+
+    [Theory]
+    [InlineData("LOCAL_CS[\"Feet\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"foot\",0.3048],AXIS[\"X\",EAST],AXIS[\"Y\",NORTH]]")]
+    [InlineData("GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]")]
+    [InlineData("COMPD_CS[\"Compound\"," + ProjectWkt + ",VERT_CS[\"Feet height\",VERT_DATUM[\"Height\",2005],UNIT[\"foot\",0.3048],AXIS[\"Height\",UP]]]")]
+    public void E57ToLas14RejectsIncompatibleCrsUnitsWithoutRelabellingCoordinates(string wkt)
+    {
+        using var temp = new TempDirectory();
+        using var input = PclFile.Open(temp.Write("source.e57", new E57Spec
+        {
+            RootXml = new XElement("coordinateMetadata", new XAttribute("type", "String"), wkt).ToString(),
+            Points = [new(1, 2, 3, 0, 0, 0, 0)],
+        }.Build()));
+        using var native = new MemoryStream();
+        PclE57Exporter.Export(input, native);
+        using var reopened = PclFile.Open(temp.Write("native.e57", native.ToArray()));
+        Assert.Equal(wkt, reopened.CoordinateSystem);
+        using var las = new MemoryStream();
+        Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(input, las, null, new PclLasOptions
+        {
+            Version = LasVersion.V14, PointFormat = 7,
+        }));
+        Assert.Equal(0, las.Length);
+    }
+
+    [Fact]
+    public void E57ExportDoesNotInferACrsFromAnotherFormat()
+    {
+        using var input = FakeDocument.WithCoordinateSystem("EPSG:32632", new PclPoint(new(1, 2, 3)));
+        using var output = new MemoryStream();
+        PclE57Exporter.Export(input, output);
+        using var temp = new TempDirectory();
+        using var reopened = PclFile.Open(temp.Write("target.e57", output.ToArray()));
+        Assert.Null(reopened.CoordinateSystem);
+    }
+
     [Fact]
     public void RoundTripPreservesMixedChannelsAcrossPacketBoundaries()
     {
