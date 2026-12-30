@@ -62,9 +62,7 @@ public static class PclSceneReader
 
         string named = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ended));
         string resolved = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        return named.Length > resolved.Length && named.TrimEnd(' ', '.') == resolved
-            ? named + Path.DirectorySeparatorChar
-            : path;
+        return named == resolved ? path : named + Path.DirectorySeparatorChar;
     }
 
     internal static string DatasetFolderKey(string path, string documentPath)

@@ -254,6 +254,36 @@ public sealed class PclSceneReaderTests
     }
 
     [Theory]
+    [InlineData(" ")]
+    [InlineData("...")]
+    public void Read_Dataset_Folders_Whose_Name_Is_Only_Spaces_Or_Periods_Keep_Distinct_Keys(string leaf)
+    {
+        using var dir = new TempDirectory();
+        string parent = dir.Root;
+        string child = dir.PathOf(leaf);
+        string exact = OperatingSystem.IsWindows() ? @"\\?\" + Path.GetFullPath(parent) + Path.DirectorySeparatorChar + leaf : child;
+        try
+        {
+            PotreeFolder(parent, 2);
+            PotreeFolder(exact, 4);
+            foreach (string suffix in new[] { "", "/", "/." })
+            {
+                string input = child + suffix;
+                var scene = PclSceneReader.Read(input).Document;
+                Assert.Equal(leaf, Assert.Single(scene.Models).Key);
+                Assert.Equal(leaf, scene.Title);
+                Assert.Equal(input, scene.Models[0].Path);
+                Assert.Equal(new Vector3d(4, 2, 3), Assert.Single(Assert.Single(scene.Geometries).Vertices));
+                AssertNoErrors(scene);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("/")]
     [InlineData("/.")]

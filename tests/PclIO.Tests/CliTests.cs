@@ -450,6 +450,45 @@ public sealed class CliTests
         }
     }
 
+    [Theory]
+    [InlineData(" ", "")]
+    [InlineData(" ", "/")]
+    [InlineData(" ", "/.")]
+    [InlineData("...", "/.")]
+    public void Export_Scene_Reads_A_Child_Folder_Whose_Name_Is_Only_Spaces_Or_Periods(string leaf, string suffix)
+    {
+        using var dir = new TempDirectory();
+        string parent = dir.Root;
+        string child = dir.PathOf(leaf);
+        string exact = OperatingSystem.IsWindows() ? @"\\?\" + Path.GetFullPath(parent) + Path.DirectorySeparatorChar + leaf : child;
+        try
+        {
+            foreach ((string folder, int x) in new[] { (parent, 2), (exact, 4) })
+            {
+                var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x(
+                    [new(x, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+                Directory.CreateDirectory(Path.Combine(folder, "data", "r"));
+                File.WriteAllText(Path.Combine(folder, "cloud.js"), cloudJs);
+                File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.bin"), rBin);
+                File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.hrc"), rHrc);
+            }
+
+            string input = child + suffix;
+            string output = dir.PathOf("out.scene.json");
+            Assert.Equal(Program.ExitOk, Run("export", input, output).Exit);
+            var scene = IOScene.SceneJson.Load(output);
+            Assert.Equal(leaf, Assert.Single(scene.Models).Key);
+            Assert.Equal(4, Assert.Single(Assert.Single(scene.Geometries).Vertices).X, 3);
+
+            string inside = Path.Combine(child, "out.scene.json");
+            Assert.Equal(Program.ExitUsage, Run("export", input, inside).Exit);
+        }
+        finally
+        {
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
     [Fact]
     public void Export_Scene_Format_Option_And_Limit()
     {
