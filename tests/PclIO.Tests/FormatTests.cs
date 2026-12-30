@@ -5353,7 +5353,7 @@ public sealed class FormatTests
     public void Xyz_Skips_Coordinates_That_Become_NonFinite_After_Scaling(bool scaleAtOpen)
     {
         using var dir = new TempDirectory();
-        string path = dir.WriteText("scaled.xyz", "1e308 2 3 0.25\n1 2 3 0.5\n1 -1e308 3 0.75\n2 3 4 1\n1 2 1e308 1\n");
+        string path = dir.WriteText("scaled.xyz", "1e308 2 3 0.25\n1 2 3 0.5\n1 -1e308 3 0.75\n1 2 1e308 1\n2 3 4 1\n");
         var options = new PclReadOptions { TextCoordinateScale = 10 };
         using var doc = PclFile.Open(path, scaleAtOpen ? options : null);
         var read = scaleAtOpen ? PclReadOptions.Default : options;
@@ -5361,6 +5361,8 @@ public sealed class FormatTests
         Assert.Equal(new[] { new PclVector3(10, 20, 30), new PclVector3(20, 30, 40) },
             points.Select(p => p.Position));
         Assert.Equal(new float?[] { 0.5f, 1f }, points.Select(p => p.Intensity));
+        Assert.Equal(new ulong[] { 0, 1 }, points.Select(p => p.Index));
+        Assert.Equal(points, doc.ReadAllPoints(read).ToArray());
     }
 
     [Fact]
