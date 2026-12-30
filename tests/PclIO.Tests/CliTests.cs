@@ -489,6 +489,30 @@ public sealed class CliTests
         }
     }
 
+    [SkippableFact]
+    public void Export_Scene_With_An_Invalid_Whitespace_Input_Is_A_Usage_Error_Next_To_A_Space_Child()
+    {
+        if (!OperatingSystem.IsWindows()) throw new SkipException("The invalid spelling and space child are Windows path behavior.");
+        using var dir = new TempDirectory();
+        string exact = @"\\?\" + Path.GetFullPath(dir.Root) + Path.DirectorySeparatorChar + " ";
+        string original = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.CreateDirectory(exact);
+            Directory.SetCurrentDirectory(dir.Root);
+            string output = dir.PathOf("out.scene.json");
+            var result = Run("export", " ", output);
+            Assert.Equal(Program.ExitUsage, result.Exit);
+            Assert.Contains("invalid input path", result.Err);
+            Assert.False(File.Exists(output));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(original);
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
     [Fact]
     public void Export_Scene_Format_Option_And_Limit()
     {

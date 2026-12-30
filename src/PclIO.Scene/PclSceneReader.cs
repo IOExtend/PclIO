@@ -60,8 +60,19 @@ public static class PclSceneReader
         string ended = path + Path.DirectorySeparatorChar;
         if (path.Length == 0 || !Directory.Exists(ended)) return path;
 
-        string named = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ended));
-        string resolved = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        string named;
+        string resolved;
+        try
+        {
+            named = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ended));
+            resolved = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // Leave an invalid spelling to the caller's input-path validation.
+            return path;
+        }
+
         return named == resolved ? path : named + Path.DirectorySeparatorChar;
     }
 
