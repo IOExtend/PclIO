@@ -8,7 +8,8 @@ namespace PclIO.Formats.E57;
 
 /// <summary>
 /// An ASTM E57 3D Imaging Data File (.e57).
-/// Supported: the file header, the checksummed page layout, the XML section, scan names, ids, Cartesian bounds,
+/// Supported: the file header, the checksummed page layout, the XML section, the declared file-level coordinate system,
+/// scan names, ids, Cartesian bounds,
 /// index bounds, acquisition times and poses (translation and rotation quaternion), and points stored with the
 /// bit-pack codec of the standard (an empty codecs vector). Every numeric field is decoded as the codec stores it:
 /// floats in 32 or 64 bits, Integer and ScaledInteger values as the value minus the field minimum in the fewest bits
@@ -123,6 +124,11 @@ public sealed class E57Document : PclDocument
         if (guid.Length > 0) document._metadata["ProjectGuid"] = guid;
         document._metadata["FormatVersion"] = $"{major}.{minor}";
         document._metadata["PageSize"] = pageSize.ToString(CultureInfo.InvariantCulture);
+        // The optional root string describes the file-level coordinates, not individual scanner coordinates.
+        if (root.Element(ns + "coordinateMetadata") is { HasElements: false } coordinateMetadata &&
+            (string?)coordinateMetadata.Attribute("type") == "String" &&
+            !string.IsNullOrWhiteSpace(coordinateMetadata.Value))
+            document.CoordinateSystem = coordinateMetadata.Value;
 
         if (ParseDateTime(root.Element(ns + "creationDateTime"), ns) is { } created)
             document._metadata["CreationDateTime"] = FormatDateTime(created);
