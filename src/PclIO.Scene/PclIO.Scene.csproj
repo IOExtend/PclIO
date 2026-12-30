@@ -14,6 +14,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\PclIO\PclIO.csproj" />
+    <InternalsVisibleTo Include="PclIO.Cli" />
+    <InternalsVisibleTo Include="PclIO.Scene.Tests" />
     <PackageReference Include="IOScene" />
   </ItemGroup>
 

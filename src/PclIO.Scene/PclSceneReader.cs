@@ -8,7 +8,8 @@ namespace PclIO.Scene;
 /// <remarks>
 /// <para>
 /// The scene has one <see cref="SceneModel"/>: <c>Key</c> and <c>Name</c> are <see cref="PclSceneOptions.ModelKey"/>, else the
-/// file name; <c>SourceFormat</c> is the format id of <see cref="PclDocument.Kind"/> (see <c>docs/scene.md</c>). One
+/// file name (dataset folder name, or the document file name if the folder is a filesystem root); <c>SourceFormat</c>
+/// is the format id of <see cref="PclDocument.Kind"/> (see <c>docs/scene.md</c>). One
 /// <see cref="SceneElement"/> per scan holds the scan's properties as text; its points become one non-indexed
 /// <see cref="SceneTopology.Points"/> geometry, placed by one instance.
 /// </para>
@@ -33,14 +34,69 @@ public static class PclSceneReader
     public static PclSceneResult Read(string path, PclSceneOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        string key = options?.ModelKey ?? Path.GetFileName(path);
-        if (key.Length == 0)
+        string input = DatasetInput(path);
+        bool defaultFolderKey = options?.ModelKey is null && Directory.Exists(input);
+        string? key = options?.ModelKey ?? (defaultFolderKey ? null : Path.GetFileName(path));
+        if (key is "")
         {
             throw new ArgumentException("PclSceneOptions.ModelKey must not be empty; leave it null to use the file name.", nameof(options));
         }
 
-        using var document = PclFile.Open(path);
+        using var document = PclFile.Open(input);
+        key ??= DatasetFolderKey(input, document.FilePath);
+        if (string.IsNullOrEmpty(key))
+        {
+            throw new ArgumentException("A document without a file name needs PclSceneOptions.ModelKey.", nameof(options));
+        }
+
         return Convert(document, key, path, options ?? PclSceneOptions.Default);
+    }
+
+    // Windows drops the trailing spaces and periods of the last name of a path but keeps them in front of another name,
+    // so for "north \." some readers read "north " and others its sibling "north". With an ending separator all of them
+    // read the named folder. Any other path is returned as given.
+    internal static string DatasetInput(string path)
+    {
+        // A bare drive specifier such as "C:" names the current directory of that drive; with a separator it would name the root.
+        if (path is [_, ':'] && OperatingSystem.IsWindows())
+        {
+            try
+            {
+                return Path.GetFullPath(path);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return path;
+            }
+        }
+
+        string ended = path + Path.DirectorySeparatorChar;
+        if (path.Length == 0 || !Directory.Exists(ended)) return path;
+
+        string named;
+        string resolved;
+        try
+        {
+            named = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ended));
+            resolved = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // Leave an invalid spelling to the caller's input-path validation.
+            return path;
+        }
+
+        return named == resolved ? path : named + Path.DirectorySeparatorChar;
+    }
+
+    internal static string DatasetFolderKey(string path, string documentPath)
+    {
+        // Resolve the folder as the parent of a file inside it, as dataset readers do for their manifests.
+        // On Windows resolving the folder alone can discard the trailing space of its final name.
+        // Combining a file name also preserves the meaning of drive-relative paths such as C:.
+        string fullDirectory = Path.GetDirectoryName(Path.GetFullPath(Path.Combine(path, "manifest")))!;
+        string key = Path.GetFileName(Path.TrimEndingDirectorySeparator(fullDirectory));
+        return key.Length == 0 ? Path.GetFileName(documentPath) : key;
     }
 
     /// <summary>

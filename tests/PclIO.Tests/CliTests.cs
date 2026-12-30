@@ -378,6 +378,172 @@ public sealed class CliTests
         Assert.Equal("rcs", scene.Models[0].SourceFormat);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("/.")]
+    public void Export_Scene_Dataset_Folder_Uses_Folder_Key_Not_Manifest_Key(string suffix)
+    {
+        using var dir = new TempDirectory();
+        var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x(
+            [new(1, 2, 3), new(4, 5, 6)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+        foreach (string name in new[] { "north", "south" })
+        {
+            string manifest = dir.WriteText($"{name}/cloud.js", cloudJs);
+            dir.Write($"{name}/data/r/r.bin", rBin);
+            dir.Write($"{name}/data/r/r.hrc", rHrc);
+            string folder = dir.PathOf(name) + suffix;
+            string output = dir.PathOf($"{name}.scene.json");
+
+            var result = Run("export", folder, output, "--limit", "1");
+            Assert.Equal(Program.ExitOk, result.Exit);
+            var scene = IOScene.SceneJson.Load(output);
+            Assert.Equal(name, Assert.Single(scene.Models).Key);
+            Assert.Equal(name, scene.Models[0].Name);
+            var expected = PclIO.Scene.PclSceneReader.Read(folder, new PclIO.Scene.PclSceneOptions { MaxPoints = 1 }).Document;
+            Assert.Equal(Assert.Single(expected.Geometries).Vertices, Assert.Single(scene.Geometries).Vertices);
+            Assert.Equal(expected.Elements[1].SourceId, scene.Elements[1].SourceId);
+
+            string manifestOutput = dir.PathOf($"{name}-manifest.scene.json");
+            Assert.Equal(Program.ExitOk, Run("export", manifest, manifestOutput).Exit);
+            Assert.Equal("cloud.js", IOScene.SceneJson.Load(manifestOutput).Models[0].Key);
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("/.")]
+    public void Export_Scene_Reads_The_Named_Folder_Not_Its_Sibling_Without_The_Space(string suffix)
+    {
+        using var dir = new TempDirectory();
+        string plain = dir.PathOf("north");
+        string spaced = dir.PathOf("north ");
+        // Windows creates a name with a final space only through the verbatim spelling.
+        string exact = OperatingSystem.IsWindows() ? @"\\?\" + Path.GetFullPath(dir.Root) + Path.DirectorySeparatorChar + "north " : spaced;
+        try
+        {
+            foreach ((string folder, int x) in new[] { (plain, 1), (exact, 9) })
+            {
+                var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x(
+                    [new(x, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+                Directory.CreateDirectory(Path.Combine(folder, "data", "r"));
+                File.WriteAllText(Path.Combine(folder, "cloud.js"), cloudJs);
+                File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.bin"), rBin);
+                File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.hrc"), rHrc);
+            }
+
+            string output = dir.PathOf("spaced.scene.json");
+            Assert.Equal(Program.ExitOk, Run("export", spaced + suffix, output).Exit);
+            var scene = IOScene.SceneJson.Load(output);
+            Assert.Equal("north ", Assert.Single(scene.Models).Key);
+            Assert.Equal(9, Assert.Single(Assert.Single(scene.Geometries).Vertices).X, 3);
+
+            // The input folder is the one that is read: its sibling is an ordinary place for the output.
+            string inside = Path.Combine(spaced, "out.scene.json");
+            Assert.Equal(Program.ExitUsage, Run("export", spaced + suffix, inside).Exit);
+            Assert.Equal(Program.ExitOk, Run("export", spaced + suffix, Path.Combine(plain, "out.scene.json")).Exit);
+        }
+        finally
+        {
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Export_Scene_Drive_Specifier_Reads_The_Current_Directory_Of_That_Drive()
+    {
+        // A bare "C:" is the current directory of that drive. No files are created at the root.
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x(
+            [new(4, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+        string folder = dir.PathOf("north");
+        Directory.CreateDirectory(Path.Combine(folder, "data", "r"));
+        File.WriteAllText(Path.Combine(folder, "cloud.js"), cloudJs);
+        File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.bin"), rBin);
+        File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.hrc"), rHrc);
+
+        string original = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.SetCurrentDirectory(folder);
+            string drive = Path.GetPathRoot(Directory.GetCurrentDirectory())![..2];
+            string output = dir.PathOf("drive.scene.json");
+            Assert.Equal(Program.ExitOk, Run("export", drive, output).Exit);
+            var scene = IOScene.SceneJson.Load(output);
+            Assert.Equal("north", Assert.Single(scene.Models).Key);
+            Assert.Equal(4, Assert.Single(Assert.Single(scene.Geometries).Vertices).X, 3);
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(original);
+        }
+    }
+
+    [Theory]
+    [InlineData(" ", "")]
+    [InlineData(" ", "/")]
+    [InlineData(" ", "/.")]
+    [InlineData("...", "/.")]
+    public void Export_Scene_Reads_A_Child_Folder_Whose_Name_Is_Only_Spaces_Or_Periods(string leaf, string suffix)
+    {
+        using var dir = new TempDirectory();
+        string parent = dir.Root;
+        string child = dir.PathOf(leaf);
+        string exact = OperatingSystem.IsWindows() ? @"\\?\" + Path.GetFullPath(parent) + Path.DirectorySeparatorChar + leaf : child;
+        try
+        {
+            foreach ((string folder, int x) in new[] { (parent, 2), (exact, 4) })
+            {
+                var (cloudJs, rBin, rHrc) = SyntheticFixtures.CreateSyntheticPotree1x(
+                    [new(x, 2, 3)], new(0.001, 0.001, 0.001), new(0, 0, 0));
+                Directory.CreateDirectory(Path.Combine(folder, "data", "r"));
+                File.WriteAllText(Path.Combine(folder, "cloud.js"), cloudJs);
+                File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.bin"), rBin);
+                File.WriteAllBytes(Path.Combine(folder, "data", "r", "r.hrc"), rHrc);
+            }
+
+            string input = child + suffix;
+            string output = dir.PathOf("out.scene.json");
+            Assert.Equal(Program.ExitOk, Run("export", input, output).Exit);
+            var scene = IOScene.SceneJson.Load(output);
+            Assert.Equal(leaf, Assert.Single(scene.Models).Key);
+            Assert.Equal(4, Assert.Single(Assert.Single(scene.Geometries).Vertices).X, 3);
+
+            string inside = Path.Combine(child, "out.scene.json");
+            Assert.Equal(Program.ExitUsage, Run("export", input, inside).Exit);
+        }
+        finally
+        {
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
+    [SkippableFact]
+    public void Export_Scene_With_An_Invalid_Whitespace_Input_Is_A_Usage_Error_Next_To_A_Space_Child()
+    {
+        if (!OperatingSystem.IsWindows()) throw new SkipException("The invalid spelling and space child are Windows path behavior.");
+        using var dir = new TempDirectory();
+        string exact = @"\\?\" + Path.GetFullPath(dir.Root) + Path.DirectorySeparatorChar + " ";
+        string original = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.CreateDirectory(exact);
+            Directory.SetCurrentDirectory(dir.Root);
+            string output = dir.PathOf("out.scene.json");
+            var result = Run("export", " ", output);
+            Assert.Equal(Program.ExitUsage, result.Exit);
+            Assert.Contains("invalid input path", result.Err);
+            Assert.False(File.Exists(output));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(original);
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
     [Fact]
     public void Export_Scene_Format_Option_And_Limit()
     {

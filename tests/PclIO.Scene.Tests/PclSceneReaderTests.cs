@@ -168,6 +168,229 @@ public sealed class PclSceneReaderTests
         Assert.Null(instance.Color);
     }
 
+    private static string PotreeFolder(string folder, int x)
+    {
+        Directory.CreateDirectory(folder);
+        string manifest = Path.Combine(folder, "metadata.json");
+        File.WriteAllText(manifest, """
+            {"version":"2.0","encoding":"DEFAULT","points":1,
+             "scale":[1,1,1],"offset":[0,0,0],
+             "boundingBox":{"min":[0,0,0],"max":[10,10,10]},
+             "hierarchy":{"firstChunkSize":22},"attributes":[
+               {"name":"position","type":"int32","size":12}]}
+            """);
+        byte[] points = new byte[12];
+        BinaryPrimitives.WriteInt32LittleEndian(points.AsSpan(0, 4), x);
+        BinaryPrimitives.WriteInt32LittleEndian(points.AsSpan(4, 4), 2);
+        BinaryPrimitives.WriteInt32LittleEndian(points.AsSpan(8, 4), 3);
+        File.WriteAllBytes(Path.Combine(folder, "octree.bin"), points);
+        byte[] hierarchy = new byte[22];
+        BinaryPrimitives.WriteUInt32LittleEndian(hierarchy.AsSpan(2, 4), 1);
+        BinaryPrimitives.WriteInt64LittleEndian(hierarchy.AsSpan(14, 8), points.Length);
+        File.WriteAllBytes(Path.Combine(folder, "hierarchy.bin"), hierarchy);
+        return manifest;
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("//")]
+    [InlineData("/.")]
+    public void Read_Dataset_Folder_Derives_Key_From_Folder_Name(string suffix)
+    {
+        using var dir = new TempDirectory();
+        string manifest = PotreeFolder(dir.PathOf("cloud"), 1);
+
+        string folder = dir.PathOf("cloud") + suffix;
+        var scene = PclSceneReader.Read(folder).Document;
+        Assert.Equal("cloud", Assert.Single(scene.Models).Key);
+        Assert.Equal("cloud", scene.Models[0].Name);
+        Assert.Equal("cloud", scene.Title);
+        Assert.Equal(folder, scene.Models[0].Path);
+        Assert.Equal(new Vector3d(1, 2, 3), Assert.Single(Assert.Single(scene.Geometries).Vertices));
+        AssertNoErrors(scene);
+
+        // Explicit overrides and the established manifest/document-overload keys are unchanged.
+        Assert.Equal("custom", PclSceneReader.Read(folder, new PclSceneOptions { ModelKey = "custom" }).Document.Models[0].Key);
+        Assert.Equal("metadata.json", PclSceneReader.Read(manifest).Document.Models[0].Key);
+        using var document = PclFile.Open(folder);
+        Assert.Equal("metadata.json", PclSceneReader.Read(document).Document.Models[0].Key);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("/.")]
+    public void Read_Dataset_Folders_With_Significant_Spaces_Keep_Distinct_Keys(string suffix)
+    {
+        using var dir = new TempDirectory();
+        string plain = dir.PathOf("north");
+        string spaced = dir.PathOf("north ");
+        PotreeFolder(plain, 1);
+        // Create the literal trailing-space folder on Windows rather than its trimmed sibling.
+        // The ordinary path is then used for opening the dataset, not the verbatim spelling.
+        string exact = OperatingSystem.IsWindows() ? @"\\?\" + Path.GetFullPath(dir.Root) + Path.DirectorySeparatorChar + "north " : spaced;
+        try
+        {
+            PotreeFolder(exact, 9);
+            foreach ((string folder, string key, int x) in new[] { (plain, "north", 1), (spaced, "north ", 9) })
+            {
+                string input = folder + suffix;
+                var scene = PclSceneReader.Read(input).Document;
+                Assert.Equal(key, Assert.Single(scene.Models).Key);
+                Assert.Equal(key, scene.Models[0].Name);
+                Assert.Equal(key, scene.Title);
+                Assert.Equal(input, scene.Models[0].Path);
+                Assert.Equal("0", scene.Elements[1].SourceId);
+                Assert.Equal(new Vector3d(x, 2, 3), Assert.Single(Assert.Single(scene.Geometries).Vertices));
+                AssertNoErrors(scene);
+            }
+            Assert.Throws<ArgumentException>(() => PclSceneReader.Read(spaced, new PclSceneOptions { ModelKey = "" }));
+        }
+        finally
+        {
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("...")]
+    public void Read_Dataset_Folders_Whose_Name_Is_Only_Spaces_Or_Periods_Keep_Distinct_Keys(string leaf)
+    {
+        using var dir = new TempDirectory();
+        string parent = dir.Root;
+        string child = dir.PathOf(leaf);
+        string exact = OperatingSystem.IsWindows() ? @"\\?\" + Path.GetFullPath(parent) + Path.DirectorySeparatorChar + leaf : child;
+        try
+        {
+            PotreeFolder(parent, 2);
+            PotreeFolder(exact, 4);
+            foreach (string suffix in new[] { "", "/", "/." })
+            {
+                string input = child + suffix;
+                var scene = PclSceneReader.Read(input).Document;
+                Assert.Equal(leaf, Assert.Single(scene.Models).Key);
+                Assert.Equal(leaf, scene.Title);
+                Assert.Equal(input, scene.Models[0].Path);
+                Assert.Equal(new Vector3d(4, 2, 3), Assert.Single(Assert.Single(scene.Geometries).Vertices));
+                AssertNoErrors(scene);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("/.")]
+    public void Read_Faro_Folders_With_Significant_Spaces_Keep_Distinct_Keys(string suffix)
+    {
+        // The FARO reader resolves the folder itself, unlike the readers that open a manifest inside it.
+        using var dir = new TempDirectory();
+        string plain = dir.PathOf("north");
+        string spaced = dir.PathOf("north ");
+        string exact = OperatingSystem.IsWindows() ? @"\\?\" + Path.GetFullPath(dir.Root) + Path.DirectorySeparatorChar + "north " : spaced;
+        static void FaroFolder(string folder, ushort millimetres)
+        {
+            string scan = Path.Combine(folder, "Scans", "1");
+            Directory.CreateDirectory(scan);
+            File.WriteAllText(Path.Combine(scan, "Params"), """
+                Name "ScannerSerNo" Value "SN-1"
+                NumRows = 4
+                NumCols = 8
+                RowStartAngle = -1.0
+                RowEndAngle = 1.0
+                ColEndAngle = 6.28
+                """);
+            byte[] samples = new byte[4 * 8 * 8];
+            for (int i = 0; i < 4 * 8; i++)
+                BinaryPrimitives.WriteUInt16LittleEndian(samples.AsSpan(i * 8, 2), millimetres);
+            File.WriteAllBytes(Path.Combine(scan, "ScanDataStream0"), samples);
+        }
+
+        void AssertReads(string folder, string key, double metres)
+        {
+            var scene = PclSceneReader.Read(folder + suffix).Document;
+            Assert.Equal(key, Assert.Single(scene.Models).Key);
+            Assert.Equal(folder + suffix, scene.Models[0].Path);
+            Assert.Equal("SN-1", scene.Elements[1].SourceId);
+            var point = Assert.Single(scene.Geometries).Vertices[0];
+            Assert.Equal(metres, Math.Sqrt((point.X * point.X) + (point.Y * point.Y) + (point.Z * point.Z)), 3);
+        }
+
+        try
+        {
+            FaroFolder(plain, 1000);
+            FaroFolder(exact, 9000);
+            AssertReads(plain, "north", 1);
+            AssertReads(spaced, "north ", 9);
+
+            // The folder is found without the sibling that Windows would resolve its name to.
+            Directory.Delete(plain, recursive: true);
+            AssertReads(spaced, "north ", 9);
+        }
+        finally
+        {
+            if (Directory.Exists(exact)) Directory.Delete(exact, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Dataset_Folder_At_Root_Uses_Manifest_Key_Including_Relative_Path()
+    {
+        // No files are created at a filesystem root. Exercise the same key resolver as Read(path),
+        // including the relative "." spelling that resolves to the root.
+        string original = Directory.GetCurrentDirectory();
+        string root = Path.GetPathRoot(original)!;
+        string manifest = Path.Combine(root, "metadata.json");
+        try
+        {
+            Directory.SetCurrentDirectory(root);
+            Assert.Equal("metadata.json", PclSceneReader.DatasetFolderKey(".", manifest));
+            Assert.Equal("metadata.json", PclSceneReader.DatasetFolderKey(root, manifest));
+            Assert.Equal("metadata.json", PclSceneReader.DatasetFolderKey(Path.Combine(root, "."), manifest));
+            Assert.Throws<ArgumentException>(() => PclSceneReader.Read(".", new PclSceneOptions { ModelKey = "" }));
+            if (OperatingSystem.IsWindows() && root.Length == 3 && root[1] == ':')
+                Assert.Equal("metadata.json", PclSceneReader.DatasetFolderKey(root[..2], manifest));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(original);
+        }
+    }
+
+    [Fact]
+    public void Drive_Specifier_Reads_The_Current_Directory_Of_That_Drive_Not_Its_Root()
+    {
+        // A bare "C:" is the current directory of that drive. No files are created at the root.
+        if (!OperatingSystem.IsWindows()) return;
+        using var dir = new TempDirectory();
+        string folder = dir.PathOf("north");
+        PotreeFolder(folder, 4);
+        string original = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.SetCurrentDirectory(folder);
+            // The drive of the folder: its bare specifier names this current directory.
+            string drive = Path.GetPathRoot(Directory.GetCurrentDirectory())![..2];
+            Assert.Equal(Directory.GetCurrentDirectory(), PclSceneReader.DatasetInput(drive));
+            foreach (string input in new[] { drive, "." })
+            {
+                var scene = PclSceneReader.Read(input).Document;
+                Assert.Equal("north", Assert.Single(scene.Models).Key);
+                Assert.Equal(new Vector3d(4, 2, 3), Assert.Single(Assert.Single(scene.Geometries).Vertices));
+            }
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(original);
+        }
+    }
+
     [Fact]
     public void ModelKey_Override_And_Validation()
     {
