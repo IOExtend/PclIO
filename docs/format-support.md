@@ -88,7 +88,7 @@ The reader exposes the nonempty root `coordinateMetadata` string as `PclDocument
 or reprojecting it. Native E57 exports retain that string with transforms enabled; a CRS is not inferred from other
 formats. With `--no-transform`, local positions are written without a pose or the file-level CRS.
 LAS/LAZ 1.4 exports from E57 require a valid Cartesian WKT1 in metres from this metadata with transforms enabled;
-angular and non-metre CRS definitions are refused rather than labelling the unchanged coordinates incorrectly.
+angular and non-metre CRS definitions are refused rather than labelling the unchanged coordinates incorrectly. Projected CRS axes must be horizontal, and local CRS axes must not repeat a line (for example two Up axes or East with West).
 LAS/LAZ 1.2 do not derive GeoTIFF keys from E57 coordinate metadata. Scan names must contain only characters allowed in XML 1.0.
 The XML section, including escaping, is limited to 32 MiB, the limit the reader applies; a larger one is refused while it is
 written.

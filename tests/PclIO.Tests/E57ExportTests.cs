@@ -201,6 +201,56 @@ public sealed class E57ExportTests
         Assert.Single(projected.ReadAllPoints());
     }
 
+    [Theory]
+    [InlineData("las", "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"Easting\",EAST],AXIS[\"Northing\",UP]]")]
+    [InlineData("laz", "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"Easting\",UP],AXIS[\"Northing\",NORTH]]")]
+    [InlineData("las", "LOCAL_CS[\"Stacked\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],AXIS[\"X\",UP],AXIS[\"Y\",UP],AXIS[\"Z\",UP]]")]
+    [InlineData("laz", "LOCAL_CS[\"Opposed\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],AXIS[\"X\",EAST],AXIS[\"Y\",WEST]]")]
+    [InlineData("las", "COMPD_CS[\"Opposed XY and height\",LOCAL_CS[\"Local\",LOCAL_DATUM[\"Engineering\",10000],"
+        + "UNIT[\"metre\",1],AXIS[\"X\",NORTH],AXIS[\"Y\",SOUTH]],"
+        + "VERT_CS[\"Height\",VERT_DATUM[\"Height\",2005],UNIT[\"metre\",1],AXIS[\"Height\",UP]]]")]
+    public void E57ToLas14RejectsProjectedAndLocalAxesThatAreNotACartesianBasis(string extension, string wkt)
+    {
+        using var temp = new TempDirectory();
+        string source = temp.Write("source.e57", new E57Spec
+        {
+            RootXml = new XElement("coordinateMetadata", new XAttribute("type", "String"), wkt).ToString(),
+            Points = [new(1, 2, 3, 0, 0, 0, 0)],
+        }.Build());
+        string target = temp.PathOf("target." + extension);
+        using var stderr = new StringWriter();
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", source, target, "--las14"], TextWriter.Null, stderr));
+        Assert.Contains("WKT", stderr.ToString());
+        Assert.False(File.Exists(target));
+
+        // The native E57 copy keeps the declared string.
+        using var input = PclFile.Open(source);
+        using var native = new MemoryStream();
+        PclE57Exporter.Export(input, native);
+        using var reopened = PclFile.Open(temp.Write("native.e57", native.ToArray()));
+        Assert.Equal(wkt, reopened.CoordinateSystem);
+    }
+
+    [Theory]
+    [InlineData("las", "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH]]")]
+    [InlineData("laz", "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"Easting\",NORTH],AXIS[\"Northing\",SOUTH]]")]
+    [InlineData("las", "LOCAL_CS[\"Local\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],AXIS[\"X\",EAST],AXIS[\"Y\",NORTH],AXIS[\"Z\",UP]]")]
+    public void E57ToLas14KeepsHorizontalProjectedAndDistinctLocalAxes(string extension, string wkt)
+    {
+        using var temp = new TempDirectory();
+        string source = temp.Write("source.e57", new E57Spec
+        {
+            RootXml = new XElement("coordinateMetadata", new XAttribute("type", "String"), wkt).ToString(),
+            Points = [new(1, 2, 3, 0, 0, 0, 0)],
+        }.Build());
+        string target = temp.PathOf("target." + extension);
+        using var stderr = new StringWriter();
+        int exit = Program.Run(["export", source, target, "--las14"], TextWriter.Null, stderr);
+        Assert.True(exit == 0, stderr.ToString());
+        using var projected = PclFile.Open(target);
+        Assert.Equal(wkt, projected.CoordinateSystem);
+    }
+
     [Fact]
     public void E57ExportDoesNotInferACrsFromAnotherFormat()
     {

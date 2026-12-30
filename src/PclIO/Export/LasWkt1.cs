@@ -9,6 +9,8 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
     private ReadOnlySpan<char> _rest = text;
     private const int MaxDepth = 32;
     private enum AxisRole { Any, Horizontal, Vertical }
+    private const int AxisNorthSouth = 1, AxisEastWest = 2, AxisUpDown = 4;
+    private int _axisLine; // line of the AXIS direction read last; 0 when the direction has no known line
 
     public static bool IsCoordinateSystem(ReadOnlySpan<char> text)
     {
@@ -47,12 +49,13 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         bool valid = kind switch
         {
             "GEOGCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT") && Axes(2, 2, role) && Authority(),
+            // Projected XY axes are always horizontal, even when the CRS stands alone.
             "PROJCS" => Comma() && CrsNamed("GEOGCS", depth) && Child("PROJECTION") && Parameters()
-                && Child("UNIT", requireMetres: requireMetres) && Axes(2, 2, role) && Authority(),
+                && Child("UNIT", requireMetres: requireMetres) && Axes(2, 2, AxisRole.Horizontal) && Authority(),
             "GEOCCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT", requireMetres: requireMetres) && Axes(3, 3) && Authority(),
             "VERT_CS" => Child("VERT_DATUM") && Child("UNIT", requireMetres: requireMetres) && Axes(1, 1, role) && Authority(),
             "LOCAL_CS" => Child("LOCAL_DATUM") && Child("UNIT", requireMetres: requireMetres)
-                && AxesRange(2, role == AxisRole.Horizontal ? 2 : 3, role) && Authority(),
+                && LocalAxes(2, role == AxisRole.Horizontal ? 2 : 3, role) && Authority(),
             // LAS XYZ fits a two-axis horizontal CRS followed by a one-axis vertical CRS.
             "COMPD_CS" => Comma() && Crs(depth + 1, AxisRole.Horizontal, requireMetres) && Comma()
                 && CrsNamed("VERT_CS", depth, AxisRole.Vertical, requireMetres) && Authority(),
@@ -132,13 +135,25 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         return true;
     }
 
-    private bool AxisDirection(AxisRole role) => Word() switch
+    private bool AxisDirection(AxisRole role)
     {
-        "NORTH" or "SOUTH" or "EAST" or "WEST" => role is AxisRole.Any or AxisRole.Horizontal,
-        "UP" or "DOWN" => role is AxisRole.Any or AxisRole.Vertical,
-        "OTHER" => role == AxisRole.Any,
-        _ => false,
-    };
+        string direction = Word();
+        // Opposite directions share a line; OTHER has no known line.
+        _axisLine = direction switch
+        {
+            "NORTH" or "SOUTH" => AxisNorthSouth,
+            "EAST" or "WEST" => AxisEastWest,
+            "UP" or "DOWN" => AxisUpDown,
+            _ => 0,
+        };
+        return direction switch
+        {
+            "NORTH" or "SOUTH" or "EAST" or "WEST" => role is AxisRole.Any or AxisRole.Horizontal,
+            "UP" or "DOWN" => role is AxisRole.Any or AxisRole.Vertical,
+            "OTHER" => role == AxisRole.Any,
+            _ => false,
+        };
+    }
 
     private bool Axes(int minWhenPresent, int max, AxisRole role = AxisRole.Any)
     {
@@ -148,11 +163,17 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         return count == 0 || count >= minWhenPresent;
     }
 
-    private bool AxesRange(int min, int max, AxisRole role = AxisRole.Any)
+    // A local basis must not repeat a line: two Up axes, or East with West, do not define Cartesian axes.
+    private bool LocalAxes(int min, int max, AxisRole role)
     {
         int count = 0;
+        int lines = 0;
         while (HasChild("AXIS"))
+        {
             if (++count > max || !Child("AXIS", role)) return false;
+            if ((lines & _axisLine) != 0) return false;
+            lines |= _axisLine;
+        }
         return count >= min;
     }
 
