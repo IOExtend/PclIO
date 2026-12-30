@@ -148,6 +148,59 @@ public sealed class E57ExportTests
         Assert.Equal(0, las.Length);
     }
 
+    [Theory]
+    [InlineData("las", "LOCAL_CS[\"Baseline\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],AXIS[\"X\",EAST]]")]
+    [InlineData("laz", "LOCAL_CS[\"Baseline\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],AXIS[\"X\",EAST]]")]
+    [InlineData("las", "LOCAL_CS[\"Engineering\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],"
+        + "AXIS[\"X\",EAST],AXIS[\"Y\",NORTH],AXIS[\"Z\",UP],AXIS[\"W\",EAST]]")]
+    [InlineData("laz", "LOCAL_CS[\"Engineering\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],"
+        + "AXIS[\"X\",EAST],AXIS[\"Y\",NORTH],AXIS[\"Z\",UP],AXIS[\"W\",EAST]]")]
+    [InlineData("las", "COMPD_CS[\"Local XYZ plus height\",LOCAL_CS[\"Local\",LOCAL_DATUM[\"Engineering\",10000],"
+        + "UNIT[\"metre\",1],AXIS[\"X\",EAST],AXIS[\"Y\",NORTH],AXIS[\"Z\",UP]],"
+        + "VERT_CS[\"Height\",VERT_DATUM[\"Height\",2005],UNIT[\"metre\",1],AXIS[\"Height\",UP]]]")]
+    public void E57ToLas14RejectsLocalCrsWithoutTwoOrThreeAxes(string extension, string wkt)
+    {
+        using var temp = new TempDirectory();
+        using var input = PclFile.Open(temp.Write("source.e57", new E57Spec
+        {
+            RootXml = new XElement("coordinateMetadata", new XAttribute("type", "String"), wkt).ToString(),
+            Points = [new(1, 2, 3, 0, 0, 0, 0)],
+        }.Build()));
+        string target = temp.PathOf("target." + extension);
+        using var stderr = new StringWriter();
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", temp.PathOf("source.e57"), target, "--las14"],
+            TextWriter.Null, stderr));
+        Assert.Contains("WKT", stderr.ToString());
+        Assert.False(File.Exists(target));
+
+        using var native = new MemoryStream();
+        PclE57Exporter.Export(input, native);
+        using var reopened = PclFile.Open(temp.Write("native.e57", native.ToArray()));
+        Assert.Equal(wkt, reopened.CoordinateSystem);
+    }
+
+    [Theory]
+    [InlineData("las")]
+    [InlineData("laz")]
+    public void E57ToLas14AcceptsThreeAxisMetreLocalCrs(string extension)
+    {
+        const string wkt = "LOCAL_CS[\"Engineering\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],"
+            + "AXIS[\"X\",EAST],AXIS[\"Y\",NORTH],AXIS[\"Z\",UP]]";
+        using var temp = new TempDirectory();
+        string source = temp.Write("source.e57", new E57Spec
+        {
+            RootXml = new XElement("coordinateMetadata", new XAttribute("type", "String"), wkt).ToString(),
+            Points = [new(1, 2, 3, 0, 0, 0, 0)],
+        }.Build());
+        string target = temp.PathOf("target." + extension);
+        using var stderr = new StringWriter();
+        int exit = Program.Run(["export", source, target, "--las14"], TextWriter.Null, stderr);
+        Assert.True(exit == 0, stderr.ToString());
+        using var projected = PclFile.Open(target);
+        Assert.Equal(wkt, projected.CoordinateSystem);
+        Assert.Single(projected.ReadAllPoints());
+    }
+
     [Fact]
     public void E57ExportDoesNotInferACrsFromAnotherFormat()
     {

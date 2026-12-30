@@ -51,8 +51,8 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
                 && Child("UNIT", requireMetres: requireMetres) && Axes(2, 2, role) && Authority(),
             "GEOCCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT", requireMetres: requireMetres) && Axes(3, 3) && Authority(),
             "VERT_CS" => Child("VERT_DATUM") && Child("UNIT", requireMetres: requireMetres) && Axes(1, 1, role) && Authority(),
-            "LOCAL_CS" => Child("LOCAL_DATUM") && Child("UNIT", requireMetres: requireMetres) && Child("AXIS", role)
-                && (role == AxisRole.Horizontal ? Child("AXIS", role) : Axes(0, int.MaxValue)) && Authority(),
+            "LOCAL_CS" => Child("LOCAL_DATUM") && Child("UNIT", requireMetres: requireMetres)
+                && AxesRange(2, role == AxisRole.Horizontal ? 2 : 3, role) && Authority(),
             // LAS XYZ fits a two-axis horizontal CRS followed by a one-axis vertical CRS.
             "COMPD_CS" => Comma() && Crs(depth + 1, AxisRole.Horizontal, requireMetres) && Comma()
                 && CrsNamed("VERT_CS", depth, AxisRole.Vertical, requireMetres) && Authority(),
@@ -146,6 +146,14 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         while (HasChild("AXIS"))
             if (++count > max || !Child("AXIS", role)) return false;
         return count == 0 || count >= minWhenPresent;
+    }
+
+    private bool AxesRange(int min, int max, AxisRole role = AxisRole.Any)
+    {
+        int count = 0;
+        while (HasChild("AXIS"))
+            if (++count > max || !Child("AXIS", role)) return false;
+        return count >= min;
     }
 
     private bool Authority() => Optional("AUTHORITY");
