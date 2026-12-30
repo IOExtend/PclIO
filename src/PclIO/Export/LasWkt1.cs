@@ -12,6 +12,11 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
     private const int AxisNorthSouth = 1, AxisEastWest = 2, AxisUpDown = 4;
     private int _axisLine; // line of the AXIS direction read last; 0 when the direction has no known line
     private int _axisDirection; // bit unique to the AXIS direction word read last; 0 when the word is unknown
+    private const int North = 1, South = 2; // values of _axisDirection
+    private double _number; // number read last
+    private double _unit; // factor of the UNIT read last
+    private ReadOnlySpan<char> _projection; // name of the PROJECTION read last
+    private double _latitude; // origin or centre latitude of that projection; NaN when absent
 
     public static bool IsCoordinateSystem(ReadOnlySpan<char> text)
     {
@@ -50,9 +55,7 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         bool valid = kind switch
         {
             "GEOGCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT") && Axes(2, 2, role) && Authority(),
-            // Projected XY axes are always horizontal, even when the CRS stands alone.
-            "PROJCS" => Comma() && CrsNamed("GEOGCS", depth) && Child("PROJECTION") && Parameters()
-                && Child("UNIT", requireMetres: requireMetres) && ProjectedAxes(AxisRole.Horizontal) && Authority(),
+            "PROJCS" => Comma() && CrsNamed("GEOGCS", depth) && ProjectedBody(requireMetres),
             "GEOCCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT", requireMetres: requireMetres) && Axes(3, 3) && Authority(),
             "VERT_CS" => Child("VERT_DATUM") && Child("UNIT", requireMetres: requireMetres) && Axes(1, 1, role) && Authority(),
             "LOCAL_CS" => Child("LOCAL_DATUM") && Child("UNIT", requireMetres: requireMetres)
@@ -70,6 +73,32 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
     {
         var lookahead = this;
         return lookahead.Identifier().Equals(kind, StringComparison.OrdinalIgnoreCase) && Crs(depth + 1, role, requireMetres);
+    }
+
+    // The rest of a PROJCS after its base GEOGCS. Projected XY axes are always horizontal, even when the CRS
+    // stands alone.
+    private bool ProjectedBody(bool requireMetres)
+    {
+        double radiansPerUnit = _unit; // the base GEOGCS's UNIT, which angular parameters use
+        return Child("PROJECTION") && Parameters() && Child("UNIT", requireMetres: requireMetres)
+            && ProjectedAxes(AxisRole.Horizontal, PoleAxisDirection(radiansPerUnit)) && Authority();
+    }
+
+    // The direction both axes of a pole-centred projection may declare: away from the pole, so SOUTH around
+    // the north pole and NORTH around the south pole. 0 for any other projection.
+    private int PoleAxisDirection(double radiansPerUnit)
+    {
+        double latitude = _latitude * radiansPerUnit;
+        bool centredOnPole = Math.Abs(Math.Abs(latitude) - Math.PI / 2) < 1e-9;
+        return _projection.ToString().ToUpperInvariant() switch
+        {
+            // Its latitude of origin is the pole itself or a standard parallel in the same hemisphere.
+            "POLAR_STEREOGRAPHIC" => latitude > 0 ? South : latitude < 0 ? North : 0,
+            "STEREOGRAPHIC_NORTH_POLE" => South,
+            "STEREOGRAPHIC_SOUTH_POLE" => North,
+            "LAMBERT_AZIMUTHAL_EQUAL_AREA" or "AZIMUTHAL_EQUIDISTANT" when centredOnPole => latitude > 0 ? South : North,
+            _ => 0,
+        };
     }
 
     private bool Transform(int depth)
@@ -111,7 +140,7 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
             } while (Comma());
             return count is 3 or 7 && Take(end);
         }
-        if (!Quoted()) return false;
+        if (!Quoted(out var name)) return false;
         bool valid = kind switch
         {
             "DATUM" => Child("SPHEROID") && Optional("TOWGS84") && Authority(),
@@ -126,6 +155,11 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
             "AXIS" => Comma() && AxisDirection(role),
             _ => false,
         };
+        // Keep what decides whether a projected CRS is centred on a pole.
+        if (kind == "UNIT") _unit = _number;
+        else if (kind == "PROJECTION") { _projection = name; _latitude = double.NaN; }
+        else if (kind == "PARAMETER" && (name.Equals("latitude_of_origin", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("latitude_of_center", StringComparison.OrdinalIgnoreCase))) _latitude = _number;
         return valid && Take(end);
     }
 
@@ -149,8 +183,8 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         };
         _axisDirection = direction switch
         {
-            "NORTH" => 1,
-            "SOUTH" => 2,
+            "NORTH" => North,
+            "SOUTH" => South,
             "EAST" => 4,
             "WEST" => 8,
             "UP" => 16,
@@ -174,10 +208,9 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         return count == 0 || count >= minWhenPresent;
     }
 
-    // Projected XY axes must span the plane: opposite directions in one line, like North with South,
-    // do not form a basis. A polar projection may legitimately repeat one direction word, so only
-    // opposed directions in the same line are rejected, not repeated ones.
-    private bool ProjectedAxes(AxisRole role)
+    // Projected XY axes must span the plane, so they may not share a line. A pole-centred projection is the
+    // exception: its axes point away from the pole along different meridians, so WKT1 repeats one direction.
+    private bool ProjectedAxes(AxisRole role, int poleDirection)
     {
         int count = 0;
         int line = 0, direction = 0;
@@ -185,7 +218,7 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         {
             if (++count > 2 || !Child("AXIS", role)) return false;
             if (count == 1) (line, direction) = (_axisLine, _axisDirection);
-            else if (_axisLine == line && _axisDirection != direction) return false;
+            else if (_axisLine == line && (direction != poleDirection || _axisDirection != poleDirection)) return false;
         }
         return count == 0 || count == 2;
     }
@@ -243,9 +276,14 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         return true;
     }
 
-    private bool Quoted()
+    private bool Quoted() => Quoted(out _);
+
+    // The content is returned as written: a doubled quote stays doubled.
+    private bool Quoted(out ReadOnlySpan<char> content)
     {
+        content = default;
         if (!Take('"')) return false;
+        var start = _rest;
         bool hasText = false;
         while (true)
         {
@@ -253,7 +291,11 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
             if (quote < 0) return false;
             hasText |= !_rest[..quote].Trim().IsEmpty;
             _rest = _rest[(quote + 1)..];
-            if (_rest.IsEmpty || _rest[0] != '"') return hasText;
+            if (_rest.IsEmpty || _rest[0] != '"')
+            {
+                content = start[..(start.Length - _rest.Length - 1)];
+                return hasText;
+            }
             hasText = true; // a doubled quote is literal text
             _rest = _rest[1..];
         }
@@ -266,6 +308,7 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         while (i < _rest.Length && (char.IsAsciiDigit(_rest[i]) || _rest[i] is '+' or '-' or '.' or 'e' or 'E')) i++;
         bool valid = double.TryParse(_rest[..i], NumberStyles.Float, CultureInfo.InvariantCulture, out value)
             && double.IsFinite(value);
+        _number = value;
         _rest = _rest[i..];
         return valid;
     }

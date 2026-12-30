@@ -205,6 +205,8 @@ public sealed class E57ExportTests
     [InlineData("las", "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"Easting\",EAST],AXIS[\"Northing\",UP]]")]
     [InlineData("laz", "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"Easting\",UP],AXIS[\"Northing\",NORTH]]")]
     [InlineData("laz", "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"Easting\",NORTH],AXIS[\"Northing\",SOUTH]]")]
+    [InlineData("laz", "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"Easting\",NORTH],AXIS[\"Northing\",NORTH]]")]
+    [InlineData("las", "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"Easting\",NORTH],AXIS[\"Northing\",NORTH]]")]
     [InlineData("las", "LOCAL_CS[\"Stacked\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],AXIS[\"X\",UP],AXIS[\"Y\",UP],AXIS[\"Z\",UP]]")]
     [InlineData("laz", "LOCAL_CS[\"Opposed\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],AXIS[\"X\",EAST],AXIS[\"Y\",WEST]]")]
     [InlineData("las", "COMPD_CS[\"Opposed XY and height\",LOCAL_CS[\"Local\",LOCAL_DATUM[\"Engineering\",10000],"
@@ -235,8 +237,8 @@ public sealed class E57ExportTests
     [Theory]
     [InlineData("las", "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH]]")]
     [InlineData("laz", "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH]]")]
-    [InlineData("las", "PROJCS[\"WGS 84 / UPS North\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Polar_Stereographic\"],PARAMETER[\"latitude_of_origin\",90],PARAMETER[\"central_meridian\",0],PARAMETER[\"scale_factor\",0.994],PARAMETER[\"false_easting\",2000000],PARAMETER[\"false_northing\",2000000],UNIT[\"metre\",1],AXIS[\"Easting\",NORTH],AXIS[\"Northing\",NORTH]]")]
-    [InlineData("laz", "PROJCS[\"WGS 84 / UPS North\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Polar_Stereographic\"],PARAMETER[\"latitude_of_origin\",90],PARAMETER[\"central_meridian\",0],PARAMETER[\"scale_factor\",0.994],PARAMETER[\"false_easting\",2000000],PARAMETER[\"false_northing\",2000000],UNIT[\"metre\",1],AXIS[\"Easting\",NORTH],AXIS[\"Northing\",NORTH]]")]
+    [InlineData("las", "PROJCS[\"WGS 84 / UPS North\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Polar_Stereographic\"],PARAMETER[\"latitude_of_origin\",90],PARAMETER[\"central_meridian\",0],PARAMETER[\"scale_factor\",0.994],PARAMETER[\"false_easting\",2000000],PARAMETER[\"false_northing\",2000000],UNIT[\"metre\",1],AXIS[\"Easting\",SOUTH],AXIS[\"Northing\",SOUTH]]")]
+    [InlineData("laz", "PROJCS[\"WGS 84 / UPS North\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Polar_Stereographic\"],PARAMETER[\"latitude_of_origin\",90],PARAMETER[\"central_meridian\",0],PARAMETER[\"scale_factor\",0.994],PARAMETER[\"false_easting\",2000000],PARAMETER[\"false_northing\",2000000],UNIT[\"metre\",1],AXIS[\"Easting\",SOUTH],AXIS[\"Northing\",SOUTH]]")]
     [InlineData("las", "LOCAL_CS[\"Local\",LOCAL_DATUM[\"Engineering\",10000],UNIT[\"metre\",1],AXIS[\"X\",EAST],AXIS[\"Y\",NORTH],AXIS[\"Z\",UP]]")]
     public void E57ToLas14KeepsHorizontalProjectedAndDistinctLocalAxes(string extension, string wkt)
     {
@@ -252,6 +254,37 @@ public sealed class E57ExportTests
         Assert.True(exit == 0, stderr.ToString());
         using var projected = PclFile.Open(target);
         Assert.Equal(wkt, projected.CoordinateSystem);
+    }
+
+    // Only a pole-centred projection repeats an axis direction: both axes then point away from that pole.
+    [Theory]
+    [InlineData("Transverse_Mercator", "latitude_of_origin", 0, "EAST", "EAST", false)]
+    [InlineData("Transverse_Mercator", "latitude_of_origin", 0, "SOUTH", "SOUTH", false)]
+    [InlineData("Transverse_Mercator", "latitude_of_origin", 90, "SOUTH", "SOUTH", false)]
+    [InlineData("Polar_Stereographic", "latitude_of_origin", 90, "SOUTH", "SOUTH", true)]
+    [InlineData("Polar_Stereographic", "latitude_of_origin", 70, "SOUTH", "SOUTH", true)]
+    [InlineData("Polar_Stereographic", "latitude_of_origin", -71, "NORTH", "NORTH", true)]
+    [InlineData("Polar_Stereographic", "latitude_of_origin", 90, "NORTH", "NORTH", false)]
+    [InlineData("Polar_Stereographic", "latitude_of_origin", -90, "SOUTH", "SOUTH", false)]
+    [InlineData("Polar_Stereographic", "latitude_of_origin", 90, "EAST", "EAST", false)]
+    [InlineData("Polar_Stereographic", "latitude_of_origin", 90, "NORTH", "SOUTH", false)]
+    [InlineData("Polar_Stereographic", "false_easting", 90, "SOUTH", "SOUTH", false)]
+    [InlineData("Stereographic_North_Pole", "standard_parallel_1", 70, "SOUTH", "SOUTH", true)]
+    [InlineData("Stereographic_South_Pole", "standard_parallel_1", -71, "NORTH", "NORTH", true)]
+    [InlineData("Lambert_Azimuthal_Equal_Area", "latitude_of_center", 90, "SOUTH", "SOUTH", true)]
+    [InlineData("Lambert_Azimuthal_Equal_Area", "Latitude_Of_Origin", -90, "NORTH", "NORTH", true)]
+    [InlineData("Lambert_Azimuthal_Equal_Area", "latitude_of_center", 52, "SOUTH", "SOUTH", false)]
+    [InlineData("Lambert_Azimuthal_Equal_Area", "latitude_of_center", 100, "SOUTH", "SOUTH", true, 0.015707963267949)]
+    [InlineData("Azimuthal_Equidistant", "latitude_of_center", -90, "NORTH", "NORTH", true)]
+    [InlineData("Azimuthal_Equidistant", "latitude_of_center", 0, "NORTH", "NORTH", false)]
+    public void MetreProjectedCrsRepeatsAnAxisDirectionOnlyAroundAPole(string projection, string parameter,
+        double latitude, string first, string second, bool accepted, double radiansPerUnit = 0.0174532925199433)
+    {
+        string wkt = FormattableString.Invariant($"""
+            PROJCS["Grid",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["angle",{radiansPerUnit}]],
+            PROJECTION["{projection}"],PARAMETER["{parameter}",{latitude}],UNIT["metre",1],AXIS["X",{first}],AXIS["Y",{second}]]
+            """);
+        Assert.Equal(accepted, LasWkt1.IsMetreCartesianCoordinateSystem(wkt));
     }
 
     [Fact]
