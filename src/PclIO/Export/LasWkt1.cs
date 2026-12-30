@@ -11,6 +11,7 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
     private enum AxisRole { Any, Horizontal, Vertical }
     private const int AxisNorthSouth = 1, AxisEastWest = 2, AxisUpDown = 4;
     private int _axisLine; // line of the AXIS direction read last; 0 when the direction has no known line
+    private int _axisDirection; // bit unique to the AXIS direction word read last; 0 when the word is unknown
 
     public static bool IsCoordinateSystem(ReadOnlySpan<char> text)
     {
@@ -51,7 +52,7 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
             "GEOGCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT") && Axes(2, 2, role) && Authority(),
             // Projected XY axes are always horizontal, even when the CRS stands alone.
             "PROJCS" => Comma() && CrsNamed("GEOGCS", depth) && Child("PROJECTION") && Parameters()
-                && Child("UNIT", requireMetres: requireMetres) && Axes(2, 2, AxisRole.Horizontal) && Authority(),
+                && Child("UNIT", requireMetres: requireMetres) && ProjectedAxes(AxisRole.Horizontal) && Authority(),
             "GEOCCS" => Child("DATUM") && Child("PRIMEM") && Child("UNIT", requireMetres: requireMetres) && Axes(3, 3) && Authority(),
             "VERT_CS" => Child("VERT_DATUM") && Child("UNIT", requireMetres: requireMetres) && Axes(1, 1, role) && Authority(),
             "LOCAL_CS" => Child("LOCAL_DATUM") && Child("UNIT", requireMetres: requireMetres)
@@ -146,6 +147,16 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
             "UP" or "DOWN" => AxisUpDown,
             _ => 0,
         };
+        _axisDirection = direction switch
+        {
+            "NORTH" => 1,
+            "SOUTH" => 2,
+            "EAST" => 4,
+            "WEST" => 8,
+            "UP" => 16,
+            "DOWN" => 32,
+            _ => 0,
+        };
         return direction switch
         {
             "NORTH" or "SOUTH" or "EAST" or "WEST" => role is AxisRole.Any or AxisRole.Horizontal,
@@ -161,6 +172,22 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         while (HasChild("AXIS"))
             if (++count > max || !Child("AXIS", role)) return false;
         return count == 0 || count >= minWhenPresent;
+    }
+
+    // Projected XY axes must span the plane: opposite directions in one line, like North with South,
+    // do not form a basis. A polar projection may legitimately repeat one direction word, so only
+    // opposed directions in the same line are rejected, not repeated ones.
+    private bool ProjectedAxes(AxisRole role)
+    {
+        int count = 0;
+        int line = 0, direction = 0;
+        while (HasChild("AXIS"))
+        {
+            if (++count > 2 || !Child("AXIS", role)) return false;
+            if (count == 1) (line, direction) = (_axisLine, _axisDirection);
+            else if (_axisLine == line && _axisDirection != direction) return false;
+        }
+        return count == 0 || count == 2;
     }
 
     // A local basis must not repeat a line: two Up axes, or East with West, do not define Cartesian axes.
