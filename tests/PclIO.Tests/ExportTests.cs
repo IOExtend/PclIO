@@ -919,6 +919,26 @@ public sealed class ExportTests
     }
 
     [Theory]
+    [InlineData("las")]
+    [InlineData("laz")]
+    public void Cli_LasGrid_Keeps_Interior_Points_When_Only_One_Extreme_Overflows(string format)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("mixed.xyz", "-2e292 0 0\n0 0 0\n1.2e292 0 0\n"u8.ToArray());
+        string output = dir.PathOf("mixed." + format);
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output, "--las-scale", "1.0272532199213233e307",
+            "--las-offset", "-1.7976931348623157e308,0,0"], TextWriter.Null, TextWriter.Null));
+
+        // The middle quotient rounds to a false 17.5 in double arithmetic. Index 18 would decode to infinity.
+        double expected = 17 * 1.0272532199213233e307 - double.MaxValue;
+        using var reopened = PclFile.Open(output);
+        Assert.Equal(new[] { expected, expected, expected }, reopened.ReadAllPoints().Select(point => point.Position.X));
+        byte[] bytes = File.ReadAllBytes(output);
+        Assert.Equal(expected, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(179)));
+        Assert.Equal(expected, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(187)));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Las_Bounds_Use_Selected_Offset(bool explicitOffset)
