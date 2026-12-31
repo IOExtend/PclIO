@@ -117,7 +117,10 @@ file that exceeds a limit is rejected with `InvalidDataException`, with the exce
 - `SubsampleStep` is applied inside each format's internal blocks, so the spacing is approximate; `MaxPoints` limits one read call. Leica scans additionally accept `Blocks` (a file-order range of the scan's blocks) and `MaxDegreeOfParallelism` (above 1 decodes the selected blocks in parallel, keeping file order with consecutive `Index` values).
 - LAS, PTS, PLY and PCD export read the source twice; memory does not depend on the number of points. LAS and PTS write a point without intensity with full
   intensity and one without colour as white. LAS and LAZ use a default scale of 0.001 coordinate units (1 mm for metre-based input).
-  For a cloud in feet, the default grid spacing is 0.001 ft. The extent of each axis must fit signed 32-bit integers at the configured scale.
+  For a cloud in feet, the default grid spacing is 0.001 ft.
+  Each rounded grid index `(coordinate - offset) / scale` must fit a signed 32-bit integer.
+  For example, X values from 0 to 3,000,000 exceed the default grid with its origin at 0.
+  With `--las-offset 1500000,0,0` they fit: the X indices range from -1,500,000,000 to 1,500,000,000.
 - PLY writes optional normals and raw float intensity; default binary little endian, or ASCII with `--ply-ascii`. A channel present on some vertices gets white colour, zero intensity or a zero vector for missing entries.
 - PTS defaults to scaling intensity from [0, 1] to [0, 2047]. For an input with native signed PTS intensity, use
   `pclio export input.pts output.pts --pts-signed-intensity` to preserve integers from -2048 to 2047 without rescaling.
