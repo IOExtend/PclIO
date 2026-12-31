@@ -104,7 +104,10 @@ public sealed class RepositoryHygieneTests
             : null;
 
     /// <summary>The standard output of a git command in the repository, or null when git is missing or the command fails.</summary>
-    private static string? RunGit(string root, params string[] arguments)
+    private static string? RunGit(string root, params string[] arguments) =>
+        RunGitWithEnvironment(root, null, arguments);
+
+    private static string? RunGitWithEnvironment(string root, Action<ProcessStartInfo>? configure, params string[] arguments)
     {
         var info = new ProcessStartInfo("git")
         {
@@ -114,6 +117,7 @@ public sealed class RepositoryHygieneTests
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
         };
+        configure?.Invoke(info);
         foreach (string arg in new[] { "-C", root, "-c", "core.quotepath=false" }.Concat(arguments))
             info.ArgumentList.Add(arg);
 
@@ -372,21 +376,88 @@ public sealed class RepositoryHygieneTests
     public void Git_History_Uses_Public_Identities_UTC_Dates_And_Clean_Messages()
     {
         string root = FindRepoRoot();
+        if (RunGit(root, "rev-parse", "--git-dir") == null)
+            throw new SkipException("The git history is not available, so commit identities and messages were not checked.");
+        var problems = HistoryProblems(root, Environment.GetEnvironmentVariable("GITHUB_REF"));
+        Assert.True(problems.Count == 0, "History problems:" + Environment.NewLine + string.Join(Environment.NewLine, problems));
+    }
 
+    [SkippableFact]
+    public void Pull_Request_Audits_Both_Parents_But_Not_Unrelated_Refs()
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            if (RunGit(root, "--version") == null) throw new SkipException("Git is unavailable.");
+            string Git(params string[] args) => RunGit(root, args)?.Trim()
+                ?? throw new InvalidOperationException($"Fixture command failed: git {args[0]}");
+
+            Git("init", "-q");
+            // A tracked file named HEAD must not make a revision ambiguous.
+            File.WriteAllText(Path.Combine(root, "HEAD"), "fixture");
+            Git("add", "--", "HEAD");
+            string tree = Git("write-tree");
+            string Commit(string message, bool valid, params string[] parents)
+            {
+                void Configure(ProcessStartInfo info)
+                {
+                    foreach (string role in new[] { "AUTHOR", "COMMITTER" })
+                    {
+                        info.Environment[$"GIT_{role}_NAME"] = "Example Contributor";
+                        info.Environment[$"GIT_{role}_EMAIL"] = "contributor-1@" + "users.noreply.github.com";
+                        info.Environment[$"GIT_{role}_DATE"] = valid ? "1700000000 +0000" : "1700000000 +0300";
+                    }
+                }
+
+                return RunGitWithEnvironment(root, Configure,
+                    ["commit-tree", tree, "-m", message, .. parents.SelectMany(parent => new[] { "-p", parent })])?.Trim()
+                    ?? throw new InvalidOperationException("Cannot create fixture commit.");
+            }
+
+            string common = Commit("Common", true);
+            string left = Commit("Left", true, common);
+            string right = Commit("Right", true, common);
+            string bad = Commit("Local time", false, common);
+            Git("update-ref", "refs/heads/unrelated", bad);
+            const string pull = "refs/pull/1/merge";
+            void Merge(string first, string second) =>
+                Git("update-ref", "HEAD", Commit("Temporary merge", false, first, second));
+
+            Merge(left, right);
+            Assert.Empty(HistoryProblems(root, pull));
+            string error = bad[..7] + ": author date is not UTC";
+            Assert.Contains(error, HistoryProblems(root, "refs/heads/main"));
+            Assert.Contains(error, HistoryProblems(root, null));
+            Merge(bad, right);
+            Assert.Contains(error, HistoryProblems(root, pull));
+            Merge(left, bad);
+            Assert.Contains(error, HistoryProblems(root, pull));
+        }
+        finally
+        {
+            // Git may mark loose objects read-only on Windows.
+            if (OperatingSystem.IsWindows())
+                foreach (string file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                    File.SetAttributes(file, FileAttributes.Normal);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static List<string> HistoryProblems(string root, string? gitRef)
+    {
         // A full Actions checkout also fetches unrelated topic branches. On pull requests
         // walk both parents of the synthetic merge via HEAD, not every fetched ref.
         // Keep the repository-wide audit for local runs and pushes to main.
-        bool pullRequest = Environment.GetEnvironmentVariable("GITHUB_REF") is { } gitRef
-            && gitRef.StartsWith("refs/pull/", StringComparison.Ordinal);
+        bool pullRequest = gitRef?.StartsWith("refs/pull/", StringComparison.Ordinal) == true;
 
         // Record and field separators keep a multi-line message inside its record: hash, author, committer, dates, message.
-        string? log = RunGit(root, "log", pullRequest ? "HEAD" : "--all", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ai%x1f%ci%x1f%B%x1e");
-        if (log == null) throw new SkipException("The git history is not available, so commit identities and messages were not checked.");
+        string? log = RunGit(root, "log", pullRequest ? "HEAD" : "--all", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ai%x1f%ci%x1f%B%x1e", "--");
+        Assert.NotNull(log);
 
         // On a pull request run the checkout is the merge commit that GitHub makes for the check. It is not part of the
         // repository's history and carries the identity and time zone of whoever triggered the run, so it is left out.
         string? checkedOut = pullRequest
-            ? RunGit(root, "rev-parse", "HEAD")?.Trim()
+            ? RunGit(root, "rev-parse", "--verify", "HEAD")?.Trim()
             : null;
 
         var problems = new List<string>();
@@ -423,7 +494,7 @@ public sealed class RepositoryHygieneTests
 
         Assert.True(commits > 0, "git reported no commits");
         Assert.True(checkedCommits > 0, "Only the merge commit of the pull request run is in the clone, so no commit was checked; fetch the full history (fetch-depth: 0).");
-        Assert.True(problems.Count == 0, "History problems:" + Environment.NewLine + string.Join(Environment.NewLine, problems));
+        return problems;
     }
 
     [SkippableFact]
