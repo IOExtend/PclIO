@@ -96,7 +96,8 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
             "POLAR_STEREOGRAPHIC" => latitude > 0 ? South : latitude < 0 ? North : 0,
             "STEREOGRAPHIC_NORTH_POLE" => South,
             "STEREOGRAPHIC_SOUTH_POLE" => North,
-            "LAMBERT_AZIMUTHAL_EQUAL_AREA" or "AZIMUTHAL_EQUIDISTANT" when centredOnPole => latitude > 0 ? South : North,
+            "STEREOGRAPHIC" or "POLAR_STEREOGRAPHIC_VARIANT_A" or "LAMBERT_AZIMUTHAL_EQUAL_AREA" or "AZIMUTHAL_EQUIDISTANT"
+                when centredOnPole => latitude > 0 ? South : North,
             _ => 0,
         };
     }
@@ -159,7 +160,8 @@ internal ref struct LasWkt1(ReadOnlySpan<char> text)
         if (kind == "UNIT") _unit = _number;
         else if (kind == "PROJECTION") { _projection = name; _latitude = double.NaN; }
         else if (kind == "PARAMETER" && (name.Equals("latitude_of_origin", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("latitude_of_center", StringComparison.OrdinalIgnoreCase))) _latitude = _number;
+            || name.Equals("latitude_of_center", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("latitude of natural origin", StringComparison.OrdinalIgnoreCase))) _latitude = _number;
         return valid && Take(end);
     }
 

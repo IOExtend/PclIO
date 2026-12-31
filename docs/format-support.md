@@ -58,9 +58,10 @@ WKT2 (including dynamic CRS), and nonstandard extensions. A compound CRS must co
 or local CRS with a one-axis vertical CRS, in that order. A standalone local CRS must have two or three explicit axes.
 Explicit horizontal axes must point north, south, east or west;
 an explicit vertical axis must point up or down. The two axes of a projected CRS must not share a line, except in a
-projection centred on a pole (`Polar_Stereographic`, `Stereographic_North_Pole` or `Stereographic_South_Pole`, or
-`Lambert_Azimuthal_Equal_Area` or `Azimuthal_Equidistant` with its centre at a pole), where both may point south around
-the north pole or north around the south pole. Export does not resolve authority codes or projection methods.
+projection centred on a pole, where both may point south around the north pole or north around the south pole.
+The pole check recognizes `Polar_Stereographic`, `Stereographic_North_Pole`, `Stereographic_South_Pole`,
+`Stereographic`, `Polar_Stereographic_Variant_A`, `Lambert_Azimuthal_Equal_Area` and `Azimuthal_Equidistant`.
+Export does not resolve authority codes or projection methods.
 Legacy classes 8 (Model Key-Point) and 12 (Overlap) from LAS-family point
 formats 0 to 5 are written as class 0 with the Key-Point and Overlap flags in formats 6 to 8.
 LAS 1.0 files use the full classification byte without flags, and their codes are not translated.
