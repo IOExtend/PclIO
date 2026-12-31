@@ -17,7 +17,7 @@ public sealed record PclLasOptions
     private double _scale = 0.001;
     private PclVector3? _offset;
 
-    /// <summary>Default options: LAS 1.2, point format 2, 1 mm scale, offset from the data, no coordinate system record.</summary>
+    /// <summary>Default options: LAS 1.2, point format 2, scale of 0.001 coordinate units (1 mm for metre-based input), offset from the data, no coordinate system record.</summary>
     public static PclLasOptions Default { get; } = new();
 
     /// <summary>LAS version to write: 1.2 or 1.4.</summary>
