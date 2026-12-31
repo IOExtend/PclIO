@@ -296,6 +296,67 @@ public sealed class ExportTests
     private const int LasHeaderSize = 227;
     private const int LasRecordSize = 26;
 
+    [Theory]
+    [InlineData("las", false)]
+    [InlineData("las", true)]
+    [InlineData("laz", false)]
+    [InlineData("laz", true)]
+    public void Cli_LasGrid_Uses_The_Selected_Origin_And_Scale(string format, bool extended)
+    {
+        using var dir = new TempDirectory();
+        using var source = FakeDocument.WithCoordinateSystem(SampleWkt, At(-12.125, 4.25, 11), At(-9.25, 5, 12.125));
+        string input = dir.Write("input.las", Las(source, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 }));
+        string output = dir.PathOf("output." + format);
+        string[] args = ["export", input, output, "--las-scale", "1.25e-1", "--las-offset", "-10,5,12"];
+        if (extended) args = [.. args, "--las14"];
+        Assert.Equal(Program.ExitOk, Program.Run(args, TextWriter.Null, TextWriter.Null));
+
+        byte[] bytes = File.ReadAllBytes(output);
+        Assert.Equal(extended ? 7 : 2, bytes[104] & 63);
+        for (int i = 0; i < 3; i++)
+            Assert.Equal(0.125, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(131 + 8 * i)));
+        Assert.Equal(-10, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(155)));
+        Assert.Equal(5, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(163)));
+        Assert.Equal(12, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(171)));
+        using var reopened = PclFile.Open(output);
+        Assert.Equal(source.ReadAllPoints().Select(p => p.Position), reopened.ReadAllPoints().Select(p => p.Position));
+    }
+
+    [Theory]
+    [InlineData("--las-scale", "0.01")]
+    [InlineData("--las-offset", "1500000,0,0")]
+    public void Cli_LasGrid_Can_Fit_A_Wide_Survey_Without_Changing_Defaults(string option, string value)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("wide.xyz", "0 0 0\n3000000 0 0\n"u8.ToArray());
+        string output = dir.PathOf("wide.las");
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output], TextWriter.Null, TextWriter.Null));
+        Assert.False(File.Exists(output));
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output, option, value], TextWriter.Null, TextWriter.Null));
+        using var reopened = PclFile.Open(output);
+        Assert.Equal(new[] { 0d, 3_000_000d }, reopened.ReadAllPoints().Select(p => p.Position.X));
+    }
+
+    [Theory]
+    [InlineData("las", "--las-scale", "0")]
+    [InlineData("laz", "--las-scale", "-1")]
+    [InlineData("las", "--las-scale", "1e999")]
+    [InlineData("las", "--las-scale", "0,01")]
+    [InlineData("las", "--las-offset", "1,2")]
+    [InlineData("laz", "--las-offset", "1,2,NaN")]
+    [InlineData("las", "--las-offset", "1,2,3,4")]
+    [InlineData("ply", "--las-scale", "0.1")]
+    [InlineData("xyz", "--las-offset", "1,2,3")]
+    public void Cli_LasGrid_Rejects_Invalid_Options_Before_Opening_Input(string format, string option, string value)
+    {
+        using var dir = new TempDirectory();
+        using var error = new StringWriter();
+        string[] args = ["export", dir.PathOf("missing.xyz"), dir.PathOf("out." + format), option, value];
+        Assert.Equal(Program.ExitUsage, Program.Run(args, TextWriter.Null, error));
+        Assert.Contains(option, error.ToString());
+        Assert.Empty(Directory.GetFiles(dir.Root));
+    }
+
     private static byte[] Las(PclDocument doc, PclReadOptions? options = null)
     {
         using var ms = new MemoryStream();
