@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using PclIO.Formats.Copc;
+using PclIO.Formats.E57;
 using PclIO.Formats.Las;
 using PclIO.Formats.Laz;
 
@@ -133,9 +134,15 @@ public static class PclLasExporter
 
         // The GeoTIFF record is the coordinate system carrier of LAS 1.2. LAS 1.4 formats 6 to 8 require the source's
         // WKT coordinate system, which is written as an OGC WKT record before any output is produced.
+        // E57's declared CRS describes the file-level frame, not raw scanner-local positions.
+        bool nativeE57 = doc is E57Document;
+        string? coordinateSystem = nativeE57 && (!options.ApplyTransform || !is14) ? null : doc.CoordinateSystem;
+        if (nativeE57 && is14 && coordinateSystem != null &&
+            !LasWkt1.IsMetreCartesianCoordinateSystem(coordinateSystem.AsSpan().Trim()))
+            throw new NotSupportedException("E57 to LAS/LAZ 1.4 requires a Cartesian WKT1 CRS in metres; coordinates are not reprojected or rescaled.");
         byte[] vlrs = is14
-            ? WktVlr(doc.CoordinateSystem)
-            : lasOptions.WriteCoordinateSystem ? CoordinateSystemVlr(doc.CoordinateSystem) : [];
+            ? WktVlr(coordinateSystem)
+            : lasOptions.WriteCoordinateSystem ? CoordinateSystemVlr(coordinateSystem) : [];
         uint vlrCount = vlrs.Length > 0 ? 1u : 0u;
         if (compressed)
         {
