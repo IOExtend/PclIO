@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Text;
 using PclIO.Formats.Copc;
 using PclIO.Formats.Las;
@@ -330,13 +331,39 @@ public static class PclLasExporter
 
     private static int Quantize(double value, double offset, double scale)
     {
-        // The difference of two finite values can overflow; dividing first keeps a grid point that fits int32.
+        // The difference of two finite values can overflow although the grid point fits int32. Rounding the terms
+        // or the difference before the final rounding can cross a midpoint, so that case is computed exactly.
         double difference = value - offset;
-        double quotient = double.IsFinite(difference) ? difference / scale : value / scale - offset / scale;
-        double rounded = Math.Round(quotient);
+        double rounded = double.IsFinite(difference) ? Math.Round(difference / scale) : RoundExactly(value, offset, scale);
         if (!(rounded >= int.MinValue && rounded <= int.MaxValue))
             throw new NotSupportedException("The rounded coordinates do not fit int32 with the configured LAS scale and offset.");
         return (int)rounded;
+    }
+
+    // (value - offset) / scale rounded half to even: all three are whole numbers of the smallest power of two among them.
+    private static double RoundExactly(double value, double offset, double scale)
+    {
+        var (v, ve) = Split(value);
+        var (o, oe) = Split(offset);
+        var (s, se) = Split(scale);
+        int unit = Math.Min(Math.Min(ve, oe), se);
+        BigInteger difference = (v << (ve - unit)) - (o << (oe - unit));
+        BigInteger step = s << (se - unit);
+        BigInteger steps = BigInteger.DivRem(BigInteger.Abs(difference), step, out BigInteger rest);
+        int half = (rest << 1).CompareTo(step);
+        if (half > 0 || (half == 0 && !steps.IsEven)) steps++;
+        return (double)(difference.Sign < 0 ? -steps : steps);
+    }
+
+    // A finite double as mantissa * 2^exponent, with an exponent bias that cancels between operands.
+    private static (BigInteger Mantissa, int Exponent) Split(double number)
+    {
+        long bits = BitConverter.DoubleToInt64Bits(number);
+        int exponent = (int)(bits >> 52) & 0x7FF;
+        long mantissa = bits & 0xF_FFFF_FFFF_FFFF;
+        if (exponent == 0) exponent = 1; // subnormal
+        else mantissa |= 1L << 52;
+        return (bits < 0 ? -mantissa : mantissa, exponent);
     }
 
     private static double Decode(int value, double offset, double scale) => offset + value * scale;

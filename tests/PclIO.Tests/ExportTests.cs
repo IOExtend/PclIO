@@ -838,6 +838,58 @@ public sealed class ExportTests
         Assert.InRange(decoded, 7.89e307, 7.91e307);
     }
 
+    // Every difference below overflows. In turn: just below index 1.5 and its mirror, just below 2.5 although the rounded
+    // operands give 2.5000000000000004, and exactly 2.5.
+    [Theory]
+    [InlineData(5.1e307, 1.2e308, -1.2899999999999998e308, 1)]
+    [InlineData(-5.1e307, 1.2e308, 1.2899999999999998e308, -1)]
+    [InlineData(5.735199132217728e307, 7.730010411246852e307, -1.3589826895899401e308, 2)]
+    [InlineData(9.83113433127829e307, 7.864907465022632e307, -9.83113433127829e307, 2)]
+    public void Las_Rounds_An_Overflowing_Difference_Toward_Its_Nearest_Index(double x, double scale, double offset, int index)
+    {
+        using var doc = FakeDocument.Of(At(x, 0, 0));
+        byte[] bytes = Las(doc, new PclLasOptions { Scale = scale, Offset = new PclVector3(offset, 0, 0) });
+
+        int start = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4)));
+        Assert.Equal(index, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(start, 4)));
+        Assert.True(double.IsFinite(offset + index * scale));
+    }
+
+    // The nearest index is 3 (or -3), although dividing the terms first gives 2.5; that bin has no finite coordinate.
+    [Theory]
+    [InlineData(1e307, -1.7000000000000001e308)]
+    [InlineData(-1e307, 1.7000000000000001e308)]
+    public void Las_Rejects_An_Overflowing_Difference_Above_The_Midpoint_Of_A_Non_Finite_Bin(double x, double offset)
+    {
+        using var doc = FakeDocument.Of(At(x, 0, 0));
+        using var output = new NonSeekableOutput();
+        var options = new PclLasOptions { Scale = 7.2e307, Offset = new PclVector3(offset, 0, 0) };
+
+        var error = Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output, null, options));
+        Assert.Contains("not finite", error.Message);
+        Assert.Equal(0, output.Length);
+    }
+
+    [Theory]
+    [InlineData("las")]
+    [InlineData("laz")]
+    public void Cli_LasGrid_Rounds_Both_Sides_Of_An_Overflowing_Midpoint(string format)
+    {
+        using var dir = new TempDirectory();
+        string below = dir.Write("below.xyz", "5.1e307 0 0\n"u8.ToArray());
+        string output = dir.PathOf("below." + format);
+        Assert.Equal(Program.ExitOk, Program.Run(["export", below, output, "--las-scale", "1.2e308", "--las-offset", "-1.2899999999999998e308,0,0"],
+            TextWriter.Null, TextWriter.Null));
+        using (var reopened = PclFile.Open(output))
+            Assert.InRange(Assert.Single(reopened.ReadAllPoints()).Position.X, -9.1e306, -8.9e306);
+
+        string above = dir.Write("above.xyz", "1e307 0 0\n"u8.ToArray());
+        string rejected = dir.PathOf("above." + format);
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", above, rejected, "--las-scale", "7.2e307", "--las-offset", "-1.7000000000000001e308,0,0"],
+            TextWriter.Null, TextWriter.Null));
+        Assert.False(File.Exists(rejected));
+    }
+
     [Fact]
     public void Las_Still_Rejects_A_Grid_Point_Outside_Int32_After_The_Overflow_Fix()
     {
