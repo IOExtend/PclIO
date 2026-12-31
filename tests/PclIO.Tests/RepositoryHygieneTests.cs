@@ -401,7 +401,20 @@ public sealed class RepositoryHygieneTests
         string temp = Directory.CreateTempSubdirectory().FullName;
         try
         {
-            if (RunGitWithEnvironment(temp, ClearFixtureGitEnvironment, "--version") == null)
+            // Neither repository may see the config, ignore lists, templates or hooks of the caller or the machine.
+            string isolated = Directory.CreateDirectory(Path.Combine(temp, "isolated")).FullName;
+            void IsolateFixtureGit(ProcessStartInfo info)
+            {
+                ClearFixtureGitEnvironment(info);
+                info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+                info.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(isolated, "gitconfig");
+                info.Environment["GIT_ATTR_NOSYSTEM"] = "1";
+                info.Environment["GIT_TEMPLATE_DIR"] = isolated;
+                info.Environment["HOME"] = isolated;
+                info.Environment["XDG_CONFIG_HOME"] = isolated;
+            }
+
+            if (RunGitWithEnvironment(temp, IsolateFixtureGit, "--version") == null)
                 throw new SkipException("Git is unavailable.");
             string GitIn(string directory, Action<ProcessStartInfo> configure, params string[] args) =>
                 RunGitWithEnvironment(directory, configure, args)?.Trim()
@@ -426,12 +439,12 @@ public sealed class RepositoryHygieneTests
             }
 
             string external = Directory.CreateDirectory(Path.Combine(temp, "external")).FullName;
-            string ExternalGit(params string[] args) => GitIn(external, ClearFixtureGitEnvironment, args);
+            string ExternalGit(params string[] args) => GitIn(external, IsolateFixtureGit, args);
             ExternalGit("init", "-q", "--initial-branch=external");
             string externalFile = Path.Combine(external, "HEAD");
             File.WriteAllText(externalFile, "external");
-            ExternalGit("add", "--", "HEAD");
-            string externalTip = Commit(external, ClearFixtureGitEnvironment, ExternalGit("write-tree"), "External", true);
+            ExternalGit("add", "--force", "--", "HEAD");
+            string externalTip = Commit(external, IsolateFixtureGit, ExternalGit("write-tree"), "External", true);
             ExternalGit("update-ref", "HEAD", externalTip);
             string externalGitDir = Path.Combine(external, ".git");
             string externalIndex = Path.Combine(externalGitDir, "index");
@@ -444,7 +457,7 @@ public sealed class RepositoryHygieneTests
                 info.Environment["GIT_DIR"] = externalGitDir;
                 info.Environment["GIT_WORK_TREE"] = external;
                 info.Environment["GIT_INDEX_FILE"] = externalIndex;
-                ClearFixtureGitEnvironment(info);
+                IsolateFixtureGit(info);
             }
 
             string root = Directory.CreateDirectory(Path.Combine(temp, "fixture")).FullName;
@@ -453,7 +466,7 @@ public sealed class RepositoryHygieneTests
             Git("-c", "init.defaultBranch=unrelated", "init", "-q", "--initial-branch=fixture");
             // A tracked file named HEAD must not make a revision ambiguous.
             File.WriteAllText(Path.Combine(root, "HEAD"), "fixture");
-            Git("add", "--", "HEAD");
+            Git("add", "--force", "--", "HEAD");
             string tree = Git("write-tree");
             string FixtureCommit(string message, bool valid, params string[] parents) =>
                 Commit(root, ConfigureFixtureGit, tree, message, valid, parents);
