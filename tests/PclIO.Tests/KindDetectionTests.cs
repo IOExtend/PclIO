@@ -231,6 +231,16 @@ public sealed class KindDetectionTests
         Assert.Equal(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
     }
 
+    [Fact]
+    public void Detects_And_Reads_Ply_With_Blanks_At_The_End_Of_Header_Lines()
+    {
+        byte[] file = "ply \nformat ascii 1.0\t\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z \n \nend_header \n 1 2 3 \n"u8.ToArray();
+        Assert.Equal(PclFileKind.Ply, Detect(file, "sample.ply"));
+        using var dir = new TempDirectory();
+        using var doc = PclFile.Open(dir.Write("sample.ply", file));
+        Assert.Equal(new PclVector3(1, 2, 3), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
     [Theory]
     [InlineData("elementvertex 1")]
     [InlineData("element")]

@@ -468,7 +468,7 @@ internal static class KindDetector
                 if (lineLength > 0 && buffer[end - 1] == (byte)'\r') lineLength--;
                 if (lineLength > 4096) return false;
 
-                string line = System.Text.Encoding.ASCII.GetString(buffer, position, lineLength);
+                string line = System.Text.Encoding.ASCII.GetString(buffer, position, lineLength).TrimEnd(' ', '\t');
                 if (first)
                 {
                     if (!line.Equals("ply", StringComparison.Ordinal)) return false;

@@ -323,7 +323,7 @@ public sealed class PlyDocument : PclDocument
             }
         }
 
-        return System.Text.Encoding.ASCII.GetString(bytes.ToArray());
+        return System.Text.Encoding.ASCII.GetString(bytes.ToArray()).TrimEnd(' ', '\t');   // some writers leave blanks there
     }
 }
 
