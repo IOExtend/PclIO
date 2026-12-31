@@ -373,13 +373,19 @@ public sealed class RepositoryHygieneTests
     {
         string root = FindRepoRoot();
 
+        // A full Actions checkout also fetches unrelated topic branches. On pull requests
+        // walk both parents of the synthetic merge via HEAD, not every fetched ref.
+        // Keep the repository-wide audit for local runs and pushes to main.
+        bool pullRequest = Environment.GetEnvironmentVariable("GITHUB_REF") is { } gitRef
+            && gitRef.StartsWith("refs/pull/", StringComparison.Ordinal);
+
         // Record and field separators keep a multi-line message inside its record: hash, author, committer, dates, message.
-        string? log = RunGit(root, "log", "--all", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ai%x1f%ci%x1f%B%x1e");
+        string? log = RunGit(root, "log", pullRequest ? "HEAD" : "--all", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ai%x1f%ci%x1f%B%x1e");
         if (log == null) throw new SkipException("The git history is not available, so commit identities and messages were not checked.");
 
         // On a pull request run the checkout is the merge commit that GitHub makes for the check. It is not part of the
         // repository's history and carries the identity and time zone of whoever triggered the run, so it is left out.
-        string? checkedOut = Environment.GetEnvironmentVariable("GITHUB_REF") is { } gitRef && gitRef.StartsWith("refs/pull/", StringComparison.Ordinal)
+        string? checkedOut = pullRequest
             ? RunGit(root, "rev-parse", "HEAD")?.Trim()
             : null;
 
