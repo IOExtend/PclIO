@@ -50,6 +50,12 @@ The CLI writes LAS 1.2 point format 2 by default. Use `--las14` to write LAS 1.4
 `--format laz`, or an output ending in `.laz`, writes the same records LASzip compressed with `PclLazExporter`; everything
 in this section holds for LAZ too. The CLI rejects `.copc.laz` output names because it writes ordinary LAZ, not COPC, and
 requires a `.laz` file name for `--format laz`, since readers choose the LAZ decoder from the name.
+Use `--las-scale <s>` (finite and positive, default 0.001 metres) and/or `--las-offset <x,y,z>` (three finite
+metre values separated by commas, default per-axis minima of retained points). Use a decimal point.
+The stored integer on each axis is the rounded difference from its offset divided by the scale. It must fit
+a signed 32-bit integer. A common origin aligns the grids of separate exports; a larger scale trades precision
+for range. These options also work with `--las14` and do not change input units or scan transforms.
+
 LAS 1.2 has a five-bit classification field; export rejects retained points with codes above 31 instead of
 turning them into different classes. LAS 1.4 retains the full 0–255 code. It writes the source's OGC WKT1 coordinate
 system (`LASF_Projection`, record 2112) and sets the WKT bit in Global Encoding. Export checks the WKT1 structure
