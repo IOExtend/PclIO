@@ -92,6 +92,12 @@ public static class PclLasExporter
         if (lasOptions.Version is not (LasVersion.V12 or LasVersion.V14))
             throw new NotSupportedException($"LAS version {lasOptions.Version:d} is not supported.");
 
+        bool exact = lasOptions.Rounding switch
+        {
+            LasGridRounding.Historical => false,
+            LasGridRounding.Exact => true,
+            _ => throw new NotSupportedException($"LAS grid rounding mode {lasOptions.Rounding:d} is not supported."),
+        };
         double scale = lasOptions.Scale;
         int headerSize = is14 ? HeaderSize14 : HeaderSize12;
         int recordSize = format switch { 2 => 26, 6 => 30, 7 => 36, _ => 38 };
@@ -121,7 +127,6 @@ public static class PclLasExporter
         double offsetZ = lasOptions.Offset?.Z ?? bounds.Min.Z;
 
         // The rounding rule is chosen by the caller, never inferred from the scale or offset values.
-        bool exact = lasOptions.Rounding == LasGridRounding.Exact;
         int GridIndex(double value, double offset) => Quantize(value, offset, scale, exact);
 
         // A coordinate is rounded by the same rule whatever other points are exported (see Quantize), so a point keeps its
