@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Set the LAS and LAZ coordinate grid from the export CLI with `--las-scale` and `--las-offset`, including LAS 1.4.
+
 ### Fixed
 
 - Derive the scene model key from the dataset folder named on the CLI rather than its internal manifest (for example `north` and `south` instead of two `cloud.js` keys). The path overload of `PclSceneReader.Read` also accepts trailing separators and resolves final dot segments on dataset folders, preserving significant folder-name characters and using the document key for a filesystem root. It and the CLI scene export read the folder that gives the key, also when a Windows folder name ends in a space. Explicit manifest inputs, opened-document keys and model-key overrides retain their behavior.
