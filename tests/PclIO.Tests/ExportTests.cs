@@ -949,7 +949,9 @@ public sealed class ExportTests
         using var source = FakeDocument.WithCoordinateSystem(SampleWkt, At(0, 0, 0), At(0.1875, 0, 0));
         string input = dir.Write("input.las", Las(source, new PclLasOptions
         {
-            Version = LasVersion.V14, PointFormat = 7, Scale = 0.0625,
+            Version = LasVersion.V14,
+            PointFormat = 7,
+            Scale = 0.0625,
         }));
         string output = dir.PathOf("default." + format);
         string[] args = ["export", input, output];
