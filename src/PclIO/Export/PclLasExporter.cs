@@ -120,16 +120,21 @@ public static class PclLasExporter
         double offsetY = lasOptions.Offset?.Y ?? bounds.Min.Y;
         double offsetZ = lasOptions.Offset?.Z ?? bounds.Min.Z;
 
+        // Preserve the historical double midpoint rule for the default grid, including LAS 1.4.
+        // A configured origin or non-default spacing instead selects exact grid rounding.
+        bool defaultGrid = lasOptions.Offset is null && scale == PclLasOptions.Default.Scale;
+        int GridIndex(double value, double offset) => Quantize(value, offset, scale, defaultGrid);
+
         // A coordinate is rounded by the same rule whatever other points are exported (see Quantize), so a point keeps its
         // index for a given scale and offset. LAS bounds describe the decoded point records, not the unquantized source
         // positions. Positive scale makes the rule monotonic, so only the six extrema need to be rounded.
         PclBounds encodedBounds = count == 0 ? bounds : new PclBounds(
-            new PclVector3(Decode(Quantize(bounds.Min.X, offsetX, scale), offsetX, scale),
-                Decode(Quantize(bounds.Min.Y, offsetY, scale), offsetY, scale),
-                Decode(Quantize(bounds.Min.Z, offsetZ, scale), offsetZ, scale)),
-            new PclVector3(Decode(Quantize(bounds.Max.X, offsetX, scale), offsetX, scale),
-                Decode(Quantize(bounds.Max.Y, offsetY, scale), offsetY, scale),
-                Decode(Quantize(bounds.Max.Z, offsetZ, scale), offsetZ, scale)));
+            new PclVector3(Decode(GridIndex(bounds.Min.X, offsetX), offsetX, scale),
+                Decode(GridIndex(bounds.Min.Y, offsetY), offsetY, scale),
+                Decode(GridIndex(bounds.Min.Z, offsetZ), offsetZ, scale)),
+            new PclVector3(Decode(GridIndex(bounds.Max.X, offsetX), offsetX, scale),
+                Decode(GridIndex(bounds.Max.Y, offsetY), offsetY, scale),
+                Decode(GridIndex(bounds.Max.Z, offsetZ), offsetZ, scale)));
         if (!ExportValues.IsFinite(encodedBounds.Min) || !ExportValues.IsFinite(encodedBounds.Max))
             throw new NotSupportedException("The quantized LAS coordinates are not finite with the configured scale and offset.");
 
@@ -201,9 +206,9 @@ public static class PclLasExporter
                 throw new InvalidOperationException("The point source changed between the two export passes.");
 
             var rec = buf.AsSpan(used, recordSize);
-            BinaryPrimitives.WriteInt32LittleEndian(rec[..4], Quantize(pt.Position.X, offsetX, scale));
-            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(4, 4), Quantize(pt.Position.Y, offsetY, scale));
-            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(8, 4), Quantize(pt.Position.Z, offsetZ, scale));
+            BinaryPrimitives.WriteInt32LittleEndian(rec[..4], GridIndex(pt.Position.X, offsetX));
+            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(4, 4), GridIndex(pt.Position.Y, offsetY));
+            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(8, 4), GridIndex(pt.Position.Z, offsetZ));
 
             float intensity = ExportValues.Intensity01(pt.Intensity) ?? 1.0f;
             BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(12, 2), (ushort)MathF.Round(intensity * 65535f));
@@ -330,11 +335,9 @@ public static class PclLasExporter
         return vlr;
     }
 
-    // The index of a coordinate is the integer nearest to (value - offset) / scale, halves to even, taken on the exact
-    // quotient of the three doubles. It depends on that coordinate and the grid only, never on the other points.
-    private static int Quantize(double value, double offset, double scale)
+    private static int Quantize(double value, double offset, double scale, bool defaultGrid)
     {
-        double rounded = RoundQuotient(value, offset, scale);
+        double rounded = defaultGrid ? Math.Round((value - offset) / scale) : RoundQuotient(value, offset, scale);
         if (!(rounded >= int.MinValue && rounded <= int.MaxValue))
             throw new NotSupportedException("The rounded coordinates do not fit int32 with the configured LAS scale and offset.");
         return (int)rounded;
@@ -366,9 +369,25 @@ public static class PclLasExporter
         var (v, ve) = Split(value);
         var (o, oe) = Split(offset);
         var (s, se) = Split(scale);
+        // Zero can use any exponent. Do not shift ordinary values down to the subnormal
+        // exponent just because the origin (or the coordinate) is zero.
+        if (v == 0) ve = se;
+        if (o == 0) oe = se;
         int unit = Math.Min(Math.Min(ve, oe), se);
-        BigInteger difference = (v << (ve - unit)) - (o << (oe - unit));
-        BigInteger step = s << (se - unit);
+        // 53 mantissa bits + 72 shift bits leave room for subtraction and twice the remainder.
+        if (Math.Max(Math.Max(ve, oe), se) - unit <= 72)
+        {
+            Int128 delta = ((Int128)v << (ve - unit)) - ((Int128)o << (oe - unit));
+            Int128 divisor = (Int128)s << (se - unit);
+            var (index, remainder) = Int128.DivRem(Int128.Abs(delta), divisor);
+            Int128 twice = remainder << 1;
+            if (twice > divisor || (twice == divisor && Int128.IsOddInteger(index))) index++;
+            return (double)(delta < 0 ? -index : index);
+        }
+
+
+        BigInteger difference = ((BigInteger)v << (ve - unit)) - ((BigInteger)o << (oe - unit));
+        BigInteger step = (BigInteger)s << (se - unit);
         BigInteger steps = BigInteger.DivRem(BigInteger.Abs(difference), step, out BigInteger rest);
         int half = (rest << 1).CompareTo(step);
         if (half > 0 || (half == 0 && !steps.IsEven)) steps++;
@@ -376,7 +395,7 @@ public static class PclLasExporter
     }
 
     // A finite double as mantissa * 2^exponent, with an exponent bias that cancels between operands.
-    private static (BigInteger Mantissa, int Exponent) Split(double number)
+    private static (long Mantissa, int Exponent) Split(double number)
     {
         long bits = BitConverter.DoubleToInt64Bits(number);
         int exponent = (int)(bits >> 52) & 0x7FF;
