@@ -104,7 +104,10 @@ public sealed class RepositoryHygieneTests
             : null;
 
     /// <summary>The standard output of a git command in the repository, or null when git is missing or the command fails.</summary>
-    private static string? RunGit(string root, params string[] arguments)
+    private static string? RunGit(string root, params string[] arguments) =>
+        RunGitWithEnvironment(root, null, arguments);
+
+    private static string? RunGitWithEnvironment(string root, Action<ProcessStartInfo>? configure, params string[] arguments)
     {
         var info = new ProcessStartInfo("git")
         {
@@ -114,6 +117,7 @@ public sealed class RepositoryHygieneTests
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
         };
+        configure?.Invoke(info);
         foreach (string arg in new[] { "-C", root, "-c", "core.quotepath=false" }.Concat(arguments))
             info.ArgumentList.Add(arg);
 
@@ -136,6 +140,19 @@ public sealed class RepositoryHygieneTests
             // git is not installed; the caller falls back to scanning the folder or skips.
             return null;
         }
+    }
+
+    private static void ClearFixtureGitEnvironment(ProcessStartInfo info)
+    {
+        // git -C changes the working directory, not repository paths or ref overrides inherited from the caller.
+        foreach (string name in new[]
+        {
+            "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
+            "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS",
+            "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+        })
+            info.Environment.Remove(name);
     }
 
     /// <summary>The text of every file that is not an allowed image: small enough to be read and free of NUL bytes. Binary
@@ -372,15 +389,134 @@ public sealed class RepositoryHygieneTests
     public void Git_History_Uses_Public_Identities_UTC_Dates_And_Clean_Messages()
     {
         string root = FindRepoRoot();
+        if (RunGit(root, "rev-parse", "--git-dir") == null)
+            throw new SkipException("The git history is not available, so commit identities and messages were not checked.");
+        var problems = HistoryProblems(root, Environment.GetEnvironmentVariable("GITHUB_REF"));
+        Assert.True(problems.Count == 0, "History problems:" + Environment.NewLine + string.Join(Environment.NewLine, problems));
+    }
+
+    [SkippableFact]
+    public void Pull_Request_Audits_Both_Parents_But_Not_Unrelated_Refs()
+    {
+        string temp = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            // Neither repository may see the config, ignore lists, templates or hooks of the caller or the machine.
+            string isolated = Directory.CreateDirectory(Path.Combine(temp, "isolated")).FullName;
+            void IsolateFixtureGit(ProcessStartInfo info)
+            {
+                ClearFixtureGitEnvironment(info);
+                info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+                info.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(isolated, "gitconfig");
+                info.Environment["GIT_ATTR_NOSYSTEM"] = "1";
+                info.Environment["GIT_TEMPLATE_DIR"] = isolated;
+                info.Environment["HOME"] = isolated;
+                info.Environment["XDG_CONFIG_HOME"] = isolated;
+            }
+
+            if (RunGitWithEnvironment(temp, IsolateFixtureGit, "--version") == null)
+                throw new SkipException("Git is unavailable.");
+            string GitIn(string directory, Action<ProcessStartInfo> configure, params string[] args) =>
+                RunGitWithEnvironment(directory, configure, args)?.Trim()
+                ?? throw new InvalidOperationException($"Fixture command failed: git {args[0]}");
+
+            string Commit(string directory, Action<ProcessStartInfo> configure, string tree, string message,
+                bool valid, params string[] parents)
+            {
+                void Configure(ProcessStartInfo info)
+                {
+                    configure(info);
+                    foreach (string role in new[] { "AUTHOR", "COMMITTER" })
+                    {
+                        info.Environment[$"GIT_{role}_NAME"] = "Example Contributor";
+                        info.Environment[$"GIT_{role}_EMAIL"] = "contributor-1@" + "users.noreply.github.com";
+                        info.Environment[$"GIT_{role}_DATE"] = valid ? "1700000000 +0000" : "1700000000 +0300";
+                    }
+                }
+
+                return GitIn(directory, Configure,
+                    ["commit-tree", tree, "-m", message, .. parents.SelectMany(parent => new[] { "-p", parent })]);
+            }
+
+            string external = Directory.CreateDirectory(Path.Combine(temp, "external")).FullName;
+            string ExternalGit(params string[] args) => GitIn(external, IsolateFixtureGit, args);
+            ExternalGit("init", "-q", "--initial-branch=external");
+            string externalFile = Path.Combine(external, "HEAD");
+            File.WriteAllText(externalFile, "external");
+            ExternalGit("add", "--force", "--", "HEAD");
+            string externalTip = Commit(external, IsolateFixtureGit, ExternalGit("write-tree"), "External", true);
+            ExternalGit("update-ref", "HEAD", externalTip);
+            string externalGitDir = Path.Combine(external, ".git");
+            string externalIndex = Path.Combine(externalGitDir, "index");
+            byte[] indexBefore = File.ReadAllBytes(externalIndex);
+            File.WriteAllText(externalFile, "unstaged external edit");
+
+            void ConfigureFixtureGit(ProcessStartInfo info)
+            {
+                // Model a caller in another checkout without changing the test host's environment.
+                info.Environment["GIT_DIR"] = externalGitDir;
+                info.Environment["GIT_WORK_TREE"] = external;
+                info.Environment["GIT_INDEX_FILE"] = externalIndex;
+                IsolateFixtureGit(info);
+            }
+
+            string root = Directory.CreateDirectory(Path.Combine(temp, "fixture")).FullName;
+            string Git(params string[] args) => GitIn(root, ConfigureFixtureGit, args);
+            // Even with a caller default of 'unrelated', updates to HEAD must not replace that ref.
+            Git("-c", "init.defaultBranch=unrelated", "init", "-q", "--initial-branch=fixture");
+            // A tracked file named HEAD must not make a revision ambiguous.
+            File.WriteAllText(Path.Combine(root, "HEAD"), "fixture");
+            Git("add", "--force", "--", "HEAD");
+            string tree = Git("write-tree");
+            string FixtureCommit(string message, bool valid, params string[] parents) =>
+                Commit(root, ConfigureFixtureGit, tree, message, valid, parents);
+            string common = FixtureCommit("Common", true);
+            string left = FixtureCommit("Left", true, common);
+            string right = FixtureCommit("Right", true, common);
+            string bad = FixtureCommit("Local time", false, common);
+            Git("update-ref", "refs/heads/unrelated", bad);
+            const string pull = "refs/pull/1/merge";
+            void Merge(string first, string second) =>
+                Git("update-ref", "HEAD", FixtureCommit("Temporary merge", false, first, second));
+
+            Merge(left, right);
+            Assert.Empty(HistoryProblems(root, pull, ConfigureFixtureGit));
+            string error = bad[..7] + ": author date is not UTC";
+            Assert.Contains(error, HistoryProblems(root, "refs/heads/main", ConfigureFixtureGit));
+            Assert.Contains(error, HistoryProblems(root, null, ConfigureFixtureGit));
+            Merge(bad, right);
+            Assert.Contains(error, HistoryProblems(root, pull, ConfigureFixtureGit));
+            Merge(left, bad);
+            Assert.Contains(error, HistoryProblems(root, pull, ConfigureFixtureGit));
+            Assert.Equal(indexBefore, File.ReadAllBytes(externalIndex));
+            Assert.Equal(externalTip, ExternalGit("rev-parse", "--verify", "HEAD"));
+        }
+        finally
+        {
+            // Git may mark loose objects read-only on Windows.
+            if (OperatingSystem.IsWindows())
+                foreach (string file in Directory.EnumerateFiles(temp, "*", SearchOption.AllDirectories))
+                    File.SetAttributes(file, FileAttributes.Normal);
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    private static List<string> HistoryProblems(string root, string? gitRef, Action<ProcessStartInfo>? configure = null)
+    {
+        // A full Actions checkout also fetches unrelated topic branches. On pull requests
+        // walk both parents of the synthetic merge via HEAD, not every fetched ref.
+        // Keep the repository-wide audit for local runs and pushes to main.
+        bool pullRequest = gitRef?.StartsWith("refs/pull/", StringComparison.Ordinal) == true;
 
         // Record and field separators keep a multi-line message inside its record: hash, author, committer, dates, message.
-        string? log = RunGit(root, "log", "--all", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ai%x1f%ci%x1f%B%x1e");
-        if (log == null) throw new SkipException("The git history is not available, so commit identities and messages were not checked.");
+        string? log = RunGitWithEnvironment(root, configure, "log", pullRequest ? "HEAD" : "--all",
+            "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ai%x1f%ci%x1f%B%x1e", "--");
+        Assert.NotNull(log);
 
         // On a pull request run the checkout is the merge commit that GitHub makes for the check. It is not part of the
         // repository's history and carries the identity and time zone of whoever triggered the run, so it is left out.
-        string? checkedOut = Environment.GetEnvironmentVariable("GITHUB_REF") is { } gitRef && gitRef.StartsWith("refs/pull/", StringComparison.Ordinal)
-            ? RunGit(root, "rev-parse", "HEAD")?.Trim()
+        string? checkedOut = pullRequest
+            ? RunGitWithEnvironment(root, configure, "rev-parse", "--verify", "HEAD")?.Trim()
             : null;
 
         var problems = new List<string>();
@@ -417,7 +553,7 @@ public sealed class RepositoryHygieneTests
 
         Assert.True(commits > 0, "git reported no commits");
         Assert.True(checkedCommits > 0, "Only the merge commit of the pull request run is in the clone, so no commit was checked; fetch the full history (fetch-depth: 0).");
-        Assert.True(problems.Count == 0, "History problems:" + Environment.NewLine + string.Join(Environment.NewLine, problems));
+        return problems;
     }
 
     [SkippableFact]
