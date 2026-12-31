@@ -58,7 +58,7 @@ public static class Program
           pclio info <file> [--json]
           pclio scans <file> [--json]
           pclio points <file> [--scan <id>] [--limit <n> | --sample <n> [--seed <n>]] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform] [--pts-signed-intensity]
-          pclio export <input> <output> [--format <las|laz|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--las14] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--pcd-rgba] [--e57-byte-intensity] [--force]
+          pclio export <input> <output> [--format <las|laz|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--las14] [--las-scale <s>] [--las-offset <x,y,z>] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--pcd-rgba] [--e57-byte-intensity] [--force]
           pclio <input> [--json]               same as 'info'
           pclio <input> <output> [options]     same as 'export'
           pclio --help | -h
@@ -128,6 +128,8 @@ public static class Program
           --no-transform    Return coordinates as stored, without the scan transform
           --pts-signed-intensity  preserve source integers in -2048..2047 (PTS only)
           --las14           export LAS 1.4 point format 7 instead of LAS 1.2 (LAS and LAZ)
+          --las-scale <s>   positive metres per coordinate unit (LAS and LAZ, default 0.001)
+          --las-offset <x,y,z>  coordinate origin in metres (LAS and LAZ, default axis minima)
           --ply-ascii       export PLY as ASCII instead of binary little endian
           --pcd-ascii       export PCD as ASCII instead of binary little endian
           --pcd-double      export PCD XYZ and normals as float64 (default float32)
@@ -478,9 +480,40 @@ public static class Program
         return enabled;
     }
 
+    private static PclLasOptions ParseLasOptions(ParsedArgs parsed, string format)
+    {
+        var options = PclLasOptions.Default;
+        bool las = format is "las" or "laz";
+        if (parsed.Flags.Contains("--las14"))
+        {
+            if (!las) throw Usage("--las14 is only supported with --format las or laz");
+            options = options with { Version = LasVersion.V14, PointFormat = 7 };
+        }
+        if (parsed.Values.TryGetValue("--las-scale", out string? scaleText))
+        {
+            if (!las) throw Usage("--las-scale is only supported with --format las or laz");
+            if (!double.TryParse(scaleText, NumberStyles.Float, CultureInfo.InvariantCulture, out double scale)
+                || !double.IsFinite(scale) || scale <= 0)
+                throw Usage("--las-scale expects a finite positive number");
+            options = options with { Scale = scale };
+        }
+        if (parsed.Values.TryGetValue("--las-offset", out string? offsetText))
+        {
+            if (!las) throw Usage("--las-offset is only supported with --format las or laz");
+            string[] fields = offsetText.Split(',');
+            if (fields.Length != 3) throw Usage("--las-offset expects x,y,z");
+            var values = new double[3];
+            for (int i = 0; i < values.Length; i++)
+                if (!double.TryParse(fields[i], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]) || !double.IsFinite(values[i]))
+                    throw Usage("--las-offset coordinates must be finite numbers");
+            options = options with { Offset = new PclVector3(values[0], values[1], values[2]) };
+        }
+        return options;
+    }
+
     private static int RunExport(string command, string[] args, TextWriter stdout, TextWriter stderr)
     {
-        var parsed = Parse(command, args, ["--format", "--limit", "--step", "--bounds", "--class"],
+        var parsed = Parse(command, args, ["--format", "--limit", "--step", "--bounds", "--class", "--las-scale", "--las-offset"],
             ["--no-transform", "--force", "--pts-signed-intensity", "--las14", "--ply-ascii", "--pcd-ascii", "--pcd-double", "--pcd-rgba", "--e57-byte-intensity"]);
         ExpectPositionals(command, parsed, 2, "<input> <output>");
 
@@ -489,8 +522,7 @@ public static class Program
         bool signedPtsIntensity = SignedPtsIntensity(parsed, format);
         var options = BuildOptions(parsed, defaultLimit: null);
 
-        if (parsed.Flags.Contains("--las14") && format is not ("las" or "laz"))
-            throw Usage("--las14 is only supported with --format las or laz");
+        var lasOptions = ParseLasOptions(parsed, format);
 
         if (parsed.Flags.Contains("--ply-ascii") && format != "ply")
             throw Usage("--ply-ascii is only supported with --format ply");
@@ -568,19 +600,13 @@ public static class Program
         {
             case "las":
                 label = "ASPRS LAS";
-                var lasOptions = parsed.Flags.Contains("--las14")
-                    ? new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 }
-                    : null;
                 count = WriteThroughTempFile(output, stderr, force,
                     fs => PclLasExporter.Export(doc, fs, options, lasOptions, out skipped));
                 break;
             case "laz":
                 label = "LASzip compressed LAS";
-                var lazOptions = parsed.Flags.Contains("--las14")
-                    ? new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 }
-                    : null;
                 count = WriteThroughTempFile(output, stderr, force,
-                    fs => PclLazExporter.Export(doc, fs, options, lazOptions, out skipped));
+                    fs => PclLazExporter.Export(doc, fs, options, lasOptions, out skipped));
                 break;
             case "ply":
                 label = "PLY";
