@@ -142,6 +142,19 @@ public sealed class RepositoryHygieneTests
         }
     }
 
+    private static void ClearFixtureGitEnvironment(ProcessStartInfo info)
+    {
+        // git -C changes the working directory, not repository paths or ref overrides inherited from the caller.
+        foreach (string name in new[]
+        {
+            "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
+            "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS",
+            "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+        })
+            info.Environment.Remove(name);
+    }
+
     /// <summary>The text of every file that is not an allowed image: small enough to be read and free of NUL bytes. Binary
     /// files and large files are reported by the test that checks the file types, not here.</summary>
     private static IEnumerable<(string File, string Text)> TextFiles(string root)
@@ -385,22 +398,21 @@ public sealed class RepositoryHygieneTests
     [SkippableFact]
     public void Pull_Request_Audits_Both_Parents_But_Not_Unrelated_Refs()
     {
-        string root = Directory.CreateTempSubdirectory().FullName;
+        string temp = Directory.CreateTempSubdirectory().FullName;
         try
         {
-            if (RunGit(root, "--version") == null) throw new SkipException("Git is unavailable.");
-            string Git(params string[] args) => RunGit(root, args)?.Trim()
+            if (RunGitWithEnvironment(temp, ClearFixtureGitEnvironment, "--version") == null)
+                throw new SkipException("Git is unavailable.");
+            string GitIn(string directory, Action<ProcessStartInfo> configure, params string[] args) =>
+                RunGitWithEnvironment(directory, configure, args)?.Trim()
                 ?? throw new InvalidOperationException($"Fixture command failed: git {args[0]}");
 
-            Git("init", "-q");
-            // A tracked file named HEAD must not make a revision ambiguous.
-            File.WriteAllText(Path.Combine(root, "HEAD"), "fixture");
-            Git("add", "--", "HEAD");
-            string tree = Git("write-tree");
-            string Commit(string message, bool valid, params string[] parents)
+            string Commit(string directory, Action<ProcessStartInfo> configure, string tree, string message,
+                bool valid, params string[] parents)
             {
                 void Configure(ProcessStartInfo info)
                 {
+                    configure(info);
                     foreach (string role in new[] { "AUTHOR", "COMMITTER" })
                     {
                         info.Environment[$"GIT_{role}_NAME"] = "Example Contributor";
@@ -409,41 +421,73 @@ public sealed class RepositoryHygieneTests
                     }
                 }
 
-                return RunGitWithEnvironment(root, Configure,
-                    ["commit-tree", tree, "-m", message, .. parents.SelectMany(parent => new[] { "-p", parent })])?.Trim()
-                    ?? throw new InvalidOperationException("Cannot create fixture commit.");
+                return GitIn(directory, Configure,
+                    ["commit-tree", tree, "-m", message, .. parents.SelectMany(parent => new[] { "-p", parent })]);
             }
 
-            string common = Commit("Common", true);
-            string left = Commit("Left", true, common);
-            string right = Commit("Right", true, common);
-            string bad = Commit("Local time", false, common);
+            string external = Directory.CreateDirectory(Path.Combine(temp, "external")).FullName;
+            string ExternalGit(params string[] args) => GitIn(external, ClearFixtureGitEnvironment, args);
+            ExternalGit("init", "-q", "--initial-branch=external");
+            string externalFile = Path.Combine(external, "HEAD");
+            File.WriteAllText(externalFile, "external");
+            ExternalGit("add", "--", "HEAD");
+            string externalTip = Commit(external, ClearFixtureGitEnvironment, ExternalGit("write-tree"), "External", true);
+            ExternalGit("update-ref", "HEAD", externalTip);
+            string externalGitDir = Path.Combine(external, ".git");
+            string externalIndex = Path.Combine(externalGitDir, "index");
+            byte[] indexBefore = File.ReadAllBytes(externalIndex);
+            File.WriteAllText(externalFile, "unstaged external edit");
+
+            void ConfigureFixtureGit(ProcessStartInfo info)
+            {
+                // Model a caller in another checkout without changing the test host's environment.
+                info.Environment["GIT_DIR"] = externalGitDir;
+                info.Environment["GIT_WORK_TREE"] = external;
+                info.Environment["GIT_INDEX_FILE"] = externalIndex;
+                ClearFixtureGitEnvironment(info);
+            }
+
+            string root = Directory.CreateDirectory(Path.Combine(temp, "fixture")).FullName;
+            string Git(params string[] args) => GitIn(root, ConfigureFixtureGit, args);
+            Git("init", "-q");
+            // A tracked file named HEAD must not make a revision ambiguous.
+            File.WriteAllText(Path.Combine(root, "HEAD"), "fixture");
+            Git("add", "--", "HEAD");
+            string tree = Git("write-tree");
+            string FixtureCommit(string message, bool valid, params string[] parents) =>
+                Commit(root, ConfigureFixtureGit, tree, message, valid, parents);
+            string common = FixtureCommit("Common", true);
+            string left = FixtureCommit("Left", true, common);
+            string right = FixtureCommit("Right", true, common);
+            string bad = FixtureCommit("Local time", false, common);
             Git("update-ref", "refs/heads/unrelated", bad);
             const string pull = "refs/pull/1/merge";
             void Merge(string first, string second) =>
-                Git("update-ref", "HEAD", Commit("Temporary merge", false, first, second));
+                Git("update-ref", "HEAD", FixtureCommit("Temporary merge", false, first, second));
 
             Merge(left, right);
-            Assert.Empty(HistoryProblems(root, pull));
+            Assert.Empty(HistoryProblems(root, pull, ConfigureFixtureGit));
             string error = bad[..7] + ": author date is not UTC";
-            Assert.Contains(error, HistoryProblems(root, "refs/heads/main"));
-            Assert.Contains(error, HistoryProblems(root, null));
+            Assert.Contains(error, HistoryProblems(root, "refs/heads/main", ConfigureFixtureGit));
+            Assert.Contains(error, HistoryProblems(root, null, ConfigureFixtureGit));
             Merge(bad, right);
-            Assert.Contains(error, HistoryProblems(root, pull));
+            Assert.Contains(error, HistoryProblems(root, pull, ConfigureFixtureGit));
             Merge(left, bad);
-            Assert.Contains(error, HistoryProblems(root, pull));
+            Assert.Contains(error, HistoryProblems(root, pull, ConfigureFixtureGit));
+            Assert.Equal(indexBefore, File.ReadAllBytes(externalIndex));
+            Assert.Equal(externalTip, ExternalGit("rev-parse", "--verify", "HEAD"));
         }
         finally
         {
             // Git may mark loose objects read-only on Windows.
             if (OperatingSystem.IsWindows())
-                foreach (string file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                foreach (string file in Directory.EnumerateFiles(temp, "*", SearchOption.AllDirectories))
                     File.SetAttributes(file, FileAttributes.Normal);
-            Directory.Delete(root, recursive: true);
+            Directory.Delete(temp, recursive: true);
         }
     }
 
-    private static List<string> HistoryProblems(string root, string? gitRef)
+    private static List<string> HistoryProblems(string root, string? gitRef, Action<ProcessStartInfo>? configure = null)
     {
         // A full Actions checkout also fetches unrelated topic branches. On pull requests
         // walk both parents of the synthetic merge via HEAD, not every fetched ref.
@@ -451,13 +495,14 @@ public sealed class RepositoryHygieneTests
         bool pullRequest = gitRef?.StartsWith("refs/pull/", StringComparison.Ordinal) == true;
 
         // Record and field separators keep a multi-line message inside its record: hash, author, committer, dates, message.
-        string? log = RunGit(root, "log", pullRequest ? "HEAD" : "--all", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ai%x1f%ci%x1f%B%x1e", "--");
+        string? log = RunGitWithEnvironment(root, configure, "log", pullRequest ? "HEAD" : "--all",
+            "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ai%x1f%ci%x1f%B%x1e", "--");
         Assert.NotNull(log);
 
         // On a pull request run the checkout is the merge commit that GitHub makes for the check. It is not part of the
         // repository's history and carries the identity and time zone of whoever triggered the run, so it is left out.
         string? checkedOut = pullRequest
-            ? RunGit(root, "rev-parse", "--verify", "HEAD")?.Trim()
+            ? RunGitWithEnvironment(root, configure, "rev-parse", "--verify", "HEAD")?.Trim()
             : null;
 
         var problems = new List<string>();
