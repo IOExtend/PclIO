@@ -10,6 +10,23 @@ public enum LasVersion : byte
     V14 = 4,
 }
 
+/// <summary>How a coordinate is rounded to its integer grid index.</summary>
+public enum LasGridRounding : byte
+{
+    /// <summary>
+    /// Rounds the double quotient <c>(value - offset) / scale</c> half to even, as the exporter always has for library
+    /// callers. A quotient that is exactly 0.5 short of a whole number in double arithmetic can round up, although the
+    /// stored scale and value are slightly off that tie. This is the default.
+    /// </summary>
+    Historical = 0,
+
+    /// <summary>
+    /// Rounds the exact quotient of the stored double values half to even, so a point's index follows the true position
+    /// of its coordinate on the grid whatever the scale and offset. The CLI selects it with <c>--las-rounding exact</c>.
+    /// </summary>
+    Exact = 1,
+}
+
 /// <summary>Options selecting the LAS version, point format, scale, offset and coordinate system of <see cref="PclLasExporter"/>.</summary>
 public sealed record PclLasOptions
 {
@@ -71,6 +88,13 @@ public sealed record PclLasOptions
             _offset = value;
         }
     }
+
+    /// <summary>
+    /// How coordinates are rounded to grid indices. The rule depends only on this setting, never on whether the scale
+    /// or offset is the default, so an explicit offset equal to the inferred one writes the same indices. The default is
+    /// <see cref="LasGridRounding.Historical"/>, which matches earlier releases for library callers.
+    /// </summary>
+    public LasGridRounding Rounding { get; init; } = LasGridRounding.Historical;
 
     /// <summary>
     /// Whether to write the coordinate system of the source as a GeoTIFF variable length record for LAS 1.2 when it

@@ -58,7 +58,7 @@ public static class Program
           pclio info <file> [--json]
           pclio scans <file> [--json]
           pclio points <file> [--scan <id>] [--limit <n> | --sample <n> [--seed <n>]] [--step <s>] [--bounds <box>] [--class <n>] [--format <xyz|pts|json>] [--no-transform] [--pts-signed-intensity]
-          pclio export <input> <output> [--format <las|laz|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--las14] [--las-scale <s>] [--las-offset <x,y,z>] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--pcd-rgba] [--e57-byte-intensity] [--force]
+          pclio export <input> <output> [--format <las|laz|xyz|pts|ply|pcd|e57|json|scene>] [--limit <n>] [--step <s>] [--bounds <box>] [--class <n>] [--no-transform] [--pts-signed-intensity] [--las14] [--las-scale <s>] [--las-offset <x,y,z>] [--las-rounding <historical|exact>] [--ply-ascii] [--pcd-ascii] [--pcd-double] [--pcd-rgba] [--e57-byte-intensity] [--force]
           pclio <input> [--json]               same as 'info'
           pclio <input> <output> [options]     same as 'export'
           pclio --help | -h
@@ -130,6 +130,7 @@ public static class Program
           --las14           export LAS 1.4 point format 7 instead of LAS 1.2 (LAS and LAZ)
           --las-scale <s>   positive grid spacing in the units of the exported coordinates (LAS and LAZ, default 0.001)
           --las-offset <x,y,z>  coordinate origin in the units of the exported coordinates (LAS and LAZ, default axis minima)
+          --las-rounding <historical|exact>  grid rounding of LAS and LAZ coordinates (default historical; exact rounds the stored scale and offset exactly)
           --ply-ascii       export PLY as ASCII instead of binary little endian
           --pcd-ascii       export PCD as ASCII instead of binary little endian
           --pcd-double      export PCD XYZ and normals as float64 (default float32)
@@ -508,12 +509,22 @@ public static class Program
                     throw Usage("--las-offset coordinates must be finite numbers");
             options = options with { Offset = new PclVector3(values[0], values[1], values[2]) };
         }
+        if (parsed.Values.TryGetValue("--las-rounding", out string? roundingText))
+        {
+            if (!las) throw Usage("--las-rounding is only supported with --format las or laz");
+            options = roundingText switch
+            {
+                "historical" => options with { Rounding = LasGridRounding.Historical },
+                "exact" => options with { Rounding = LasGridRounding.Exact },
+                _ => throw Usage("--las-rounding expects historical or exact"),
+            };
+        }
         return options;
     }
 
     private static int RunExport(string command, string[] args, TextWriter stdout, TextWriter stderr)
     {
-        var parsed = Parse(command, args, ["--format", "--limit", "--step", "--bounds", "--class", "--las-scale", "--las-offset"],
+        var parsed = Parse(command, args, ["--format", "--limit", "--step", "--bounds", "--class", "--las-scale", "--las-offset", "--las-rounding"],
             ["--no-transform", "--force", "--pts-signed-intensity", "--las14", "--ply-ascii", "--pcd-ascii", "--pcd-double", "--pcd-rgba", "--e57-byte-intensity"]);
         ExpectPositionals(command, parsed, 2, "<input> <output>");
 

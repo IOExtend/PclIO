@@ -120,10 +120,9 @@ public static class PclLasExporter
         double offsetY = lasOptions.Offset?.Y ?? bounds.Min.Y;
         double offsetZ = lasOptions.Offset?.Z ?? bounds.Min.Z;
 
-        // Preserve the historical double midpoint rule for the default grid, including LAS 1.4.
-        // A configured origin or non-default spacing instead selects exact grid rounding.
-        bool defaultGrid = lasOptions.Offset is null && scale == PclLasOptions.Default.Scale;
-        int GridIndex(double value, double offset) => Quantize(value, offset, scale, defaultGrid);
+        // The rounding rule is chosen by the caller, never inferred from the scale or offset values.
+        bool exact = lasOptions.Rounding == LasGridRounding.Exact;
+        int GridIndex(double value, double offset) => Quantize(value, offset, scale, exact);
 
         // A coordinate is rounded by the same rule whatever other points are exported (see Quantize), so a point keeps its
         // index for a given scale and offset. LAS bounds describe the decoded point records, not the unquantized source
@@ -335,9 +334,9 @@ public static class PclLasExporter
         return vlr;
     }
 
-    private static int Quantize(double value, double offset, double scale, bool defaultGrid)
+    private static int Quantize(double value, double offset, double scale, bool exact)
     {
-        double rounded = defaultGrid ? Math.Round((value - offset) / scale) : RoundQuotient(value, offset, scale);
+        double rounded = exact ? RoundQuotient(value, offset, scale) : Math.Round((value - offset) / scale);
         if (!(rounded >= int.MinValue && rounded <= int.MaxValue))
             throw new NotSupportedException("The rounded coordinates do not fit int32 with the configured LAS scale and offset.");
         return (int)rounded;
@@ -349,6 +348,11 @@ public static class PclLasExporter
     private const double FastQuotientLimit = 1L << 40;
     private const double FastQuotientMargin = 1.0 / (1L << 50);
 
+    // A near tie is resolved with three exact products and a short expansion sum, which needs k * scale and scale / 2
+    // to stay normal and finite. Scales outside this range take the wide path.
+    private static readonly double NearTieMinScale = Math.ScaleB(1.0, -900);
+    private static readonly double NearTieMaxScale = Math.ScaleB(1.0, 900);
+
     private static double RoundQuotient(double value, double offset, double scale)
     {
         double difference = value - offset;
@@ -357,12 +361,54 @@ public static class PclLasExporter
             && (difference == 0 || double.IsNormal(difference)))
         {
             double tolerance = (Math.Abs(quotient) + 1) * FastQuotientMargin;
-            double fraction = quotient - Math.Floor(quotient);
-            if (Math.Abs(fraction - 0.5) > tolerance) return Math.Round(quotient);
+            double lower = Math.Floor(quotient);
+            if (Math.Abs(quotient - lower - 0.5) > tolerance) return Math.Round(quotient);
+            // Near a half step, the floor of the quotient is the floor of the exact quotient, so only the side
+            // of the half step is open.
+            if (scale >= NearTieMinScale && scale <= NearTieMaxScale) return RoundNearTie(value, offset, scale, lower);
         }
         return RoundExactly(value, offset, scale);
     }
 
+    // Half to even of (value - offset) / scale, given that the exact quotient lies in [lower, lower + 1) and close to
+    // lower + 0.5. The side is the sign of value - offset - (lower + 0.5) * scale, computed exactly from doubles.
+    private static double RoundNearTie(double value, double offset, double scale, double lower)
+    {
+        // lower * scale = product + productError exactly (FMA error term; no underflow with the scale range above).
+        double product = lower * scale;
+        double productError = Math.FusedMultiplyAdd(lower, scale, -product);
+        ReadOnlySpan<double> terms = [value, -offset, -product, -productError, -(scale / 2)];
+        int side = SignOfSum(terms);
+        if (side < 0) return lower;
+        if (side > 0) return lower + 1;
+        return lower % 2 == 0 ? lower : lower + 1;
+    }
+
+    // Sign of the exact sum of doubles, by Shewchuk's grow-expansion: the components stay non-overlapping in increasing
+    // magnitude, so the sign of the sum is the sign of the largest one. A sum of n terms has at most n components.
+    private static int SignOfSum(ReadOnlySpan<double> terms)
+    {
+        Span<double> expansion = stackalloc double[terms.Length];
+        int length = 0;
+        foreach (double term in terms)
+        {
+            double carry = term;
+            int kept = 0;
+            for (int i = 0; i < length; i++)
+            {
+                double sum = carry + expansion[i];
+                double virtualPart = sum - carry;
+                double roundingError = (carry - (sum - virtualPart)) + (expansion[i] - virtualPart);
+                carry = sum;
+                if (roundingError != 0) expansion[kept++] = roundingError;
+            }
+            if (carry != 0) expansion[kept++] = carry;
+            length = kept;
+        }
+        return length == 0 ? 0 : Math.Sign(expansion[length - 1]);
+    }
+
+    // Wide path for the exact quotient: out-of-range or overflowing differences, subnormal values and extreme scales.
     // (value - offset) / scale rounded half to even: all three are whole numbers of the smallest power of two among them.
     private static double RoundExactly(double value, double offset, double scale)
     {

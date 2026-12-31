@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Set the LAS and LAZ coordinate grid from the export CLI with `--las-scale` and `--las-offset`, including LAS 1.4.
+- Set the LAS and LAZ coordinate grid from the export CLI with `--las-scale` and `--las-offset`, including LAS 1.4. `--las-rounding exact` selects exact grid rounding; the default keeps the earlier rule.
 
 ### Fixed
 

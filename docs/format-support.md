@@ -59,7 +59,13 @@ For metre-based input, the default scale is 0.001 m (1 mm), and `--las-offset 15
 from 0 to 3,000,000 m.
 The stored integer on each axis is the rounded difference from its offset divided by the scale, in those units. It must fit
 a signed 32-bit integer. A common origin aligns the grids of separate exports; a larger scale trades precision
-for range. These options also work with `--las14` and do not change input units or scan transforms.
+for range.
+`--las-rounding` selects one of two rules; the rule never depends on whether the scale or offset is the default.
+`historical` (the default) rounds the double quotient `(value - offset) / scale` half to even, as earlier releases did.
+`exact` rounds the exact quotient of the stored double values half to even, so a value just below a half step rounds
+down even when its double quotient is exactly half. An explicit `--las-offset` equal to the inferred origin writes the
+same indices as no offset under the same rule. Export fails for a value whose index does not fit int32 under either rule.
+The library exposes the same choice as `PclLasOptions.Rounding`. These options also work with `--las14` and do not change input units or scan transforms.
 
 LAS 1.2 has a five-bit classification field; export rejects retained points with codes above 31 instead of
 turning them into different classes. LAS 1.4 retains the full 0–255 code. It writes the source's OGC WKT1 coordinate
