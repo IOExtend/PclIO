@@ -1536,6 +1536,25 @@ public sealed class ExportTests
             PclLasExporter.Export(doc, new MemoryStream(), null, new PclLasOptions { Version = version, PointFormat = format }));
     }
 
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    [InlineData(false, 255)]
+    [InlineData(true, 255)]
+    public void Las_Rejects_Unknown_Rounding_Before_Reading_Or_Writing(bool compressed, int code)
+    {
+        using var doc = new FakeDocument(() => throw new InvalidOperationException("Unexpected point read."), declaredCount: 1);
+        using var output = new MemoryStream();
+        var grid = new PclLasOptions { Rounding = (LasGridRounding)code };
+
+        var error = Assert.Throws<NotSupportedException>(() => compressed
+            ? PclLazExporter.Export(doc, output, null, grid)
+            : PclLasExporter.Export(doc, output, null, grid));
+
+        Assert.Contains("rounding", error.Message);
+        Assert.Equal(0, output.Length);
+    }
+
     [Fact]
     public void Las_Writes_The_Configured_Scale_And_Offset()
     {
