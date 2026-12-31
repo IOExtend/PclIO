@@ -128,8 +128,8 @@ public static class Program
           --no-transform    Return coordinates as stored, without the scan transform
           --pts-signed-intensity  preserve source integers in -2048..2047 (PTS only)
           --las14           export LAS 1.4 point format 7 instead of LAS 1.2 (LAS and LAZ)
-          --las-scale <s>   positive metres per coordinate unit (LAS and LAZ, default 0.001)
-          --las-offset <x,y,z>  coordinate origin in metres (LAS and LAZ, default axis minima)
+          --las-scale <s>   positive grid spacing in the units of the exported coordinates (LAS and LAZ, default 0.001)
+          --las-offset <x,y,z>  coordinate origin in the units of the exported coordinates (LAS and LAZ, default axis minima)
           --ply-ascii       export PLY as ASCII instead of binary little endian
           --pcd-ascii       export PCD as ASCII instead of binary little endian
           --pcd-double      export PCD XYZ and normals as float64 (default float32)

@@ -50,9 +50,14 @@ The CLI writes LAS 1.2 point format 2 by default. Use `--las14` to write LAS 1.4
 `--format laz`, or an output ending in `.laz`, writes the same records LASzip compressed with `PclLazExporter`; everything
 in this section holds for LAZ too. The CLI rejects `.copc.laz` output names because it writes ordinary LAZ, not COPC, and
 requires a `.laz` file name for `--format laz`, since readers choose the LAZ decoder from the name.
-Use `--las-scale <s>` (finite and positive, default 0.001 metres) and/or `--las-offset <x,y,z>` (three finite
-metre values separated by commas, default per-axis minima of retained points). Use a decimal point.
-The stored integer on each axis is the rounded difference from its offset divided by the scale. It must fit
+Use `--las-scale <s>` (finite and positive, default 0.001) and/or `--las-offset <x,y,z>` (three finite
+values separated by commas, default per-axis minima of retained points). Use a decimal point.
+Both values are in the units of the coordinates being exported, which are the source's coordinate units
+(after the scan transform unless `--no-transform` is given). The CLI does not convert units: for a cloud in
+feet, the default scale is 0.001 ft, and `--las-scale 0.3048` stores 0.3048 ft steps (0.09290304 m).
+For metre-based input, the default scale is 0.001 m (1 mm), and `--las-offset 1500000,0,0` fits X coordinates
+from 0 to 3,000,000 m.
+The stored integer on each axis is the rounded difference from its offset divided by the scale, in those units. It must fit
 a signed 32-bit integer. A common origin aligns the grids of separate exports; a larger scale trades precision
 for range. These options also work with `--las14` and do not change input units or scan transforms.
 

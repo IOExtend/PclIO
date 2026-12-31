@@ -40,8 +40,9 @@ public sealed record PclLasOptions
     }
 
     /// <summary>
-    /// Metres per stored coordinate unit, applied to every axis. Record coordinates are 32-bit integers, so the extent
-    /// of each axis must not exceed about 2147 km times the scale in millimetres. Must be finite and above zero.
+    /// Coordinate units per stored integer step, applied to every axis. The units are those of the exported coordinates
+    /// (metres for metre-based input); the value is not converted. Record coordinates are 32-bit integers, so the extent
+    /// of each axis must not exceed about 4.29 billion steps of this scale. Must be finite and above zero.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The value is not finite or not above zero.</exception>
     public double Scale
