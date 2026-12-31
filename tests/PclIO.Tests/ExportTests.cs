@@ -821,6 +821,52 @@ public sealed class ExportTests
     }
 
     [Theory]
+    [InlineData(LasVersion.V12, 2)]
+    [InlineData(LasVersion.V14, 7)]
+    public void Las_Quantizes_A_Coordinate_Whose_Offset_Difference_Overflows(LasVersion version, int format)
+    {
+        // 9.1e307 - (-9.1e307) overflows to infinity; the grid point 1 still fits int32 and decodes to a finite value.
+        using var doc = FakeDocument.WithCoordinateSystem(SampleWkt, At(9.1e307, 0, 0));
+        var options = new PclLasOptions { Version = version, PointFormat = format, Scale = 1.7e308, Offset = new PclVector3(-9.1e307, 0, 0) };
+        byte[] bytes = Las(doc, options);
+
+        int start = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4)));
+        int x = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(start, 4));
+        Assert.Equal(1, x);
+        double decoded = options.Offset!.Value.X + x * options.Scale;
+        Assert.True(double.IsFinite(decoded));
+        Assert.InRange(decoded, 7.89e307, 7.91e307);
+    }
+
+    [Fact]
+    public void Las_Still_Rejects_A_Grid_Point_Outside_Int32_After_The_Overflow_Fix()
+    {
+        // The difference overflows, and the quotient (about 6e9) is outside int32, so the export must still fail.
+        using var doc = FakeDocument.Of(At(1e308, 0, 0));
+        using var output = new NonSeekableOutput();
+        var options = new PclLasOptions { Scale = 3.3333e298, Offset = new PclVector3(-1e308, 0, 0) };
+
+        Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output, null, options));
+        Assert.Equal(0, output.Length);
+    }
+
+    [Theory]
+    [InlineData("las")]
+    [InlineData("laz")]
+    public void Cli_LasGrid_Quantizes_An_Overflowing_Offset_Difference(string format)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("huge.xyz", "9.1e307 0 0\n"u8.ToArray());
+        string output = dir.PathOf("huge." + format);
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output, "--las-scale", "1.7e308", "--las-offset", "-9.1e307,0,0"],
+            TextWriter.Null, TextWriter.Null));
+
+        using var reopened = PclFile.Open(output);
+        double x = Assert.Single(reopened.ReadAllPoints()).Position.X;
+        Assert.InRange(x, 7.89e307, 7.91e307);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Las_Bounds_Use_Selected_Offset(bool explicitOffset)

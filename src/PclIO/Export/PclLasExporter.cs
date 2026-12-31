@@ -330,7 +330,10 @@ public static class PclLasExporter
 
     private static int Quantize(double value, double offset, double scale)
     {
-        double rounded = Math.Round((value - offset) / scale);
+        // The difference of two finite values can overflow; dividing first keeps a grid point that fits int32.
+        double difference = value - offset;
+        double quotient = double.IsFinite(difference) ? difference / scale : value / scale - offset / scale;
+        double rounded = Math.Round(quotient);
         if (!(rounded >= int.MinValue && rounded <= int.MaxValue))
             throw new NotSupportedException("The rounded coordinates do not fit int32 with the configured LAS scale and offset.");
         return (int)rounded;
