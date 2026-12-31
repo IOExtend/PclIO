@@ -449,7 +449,8 @@ public sealed class RepositoryHygieneTests
 
             string root = Directory.CreateDirectory(Path.Combine(temp, "fixture")).FullName;
             string Git(params string[] args) => GitIn(root, ConfigureFixtureGit, args);
-            Git("init", "-q");
+            // Even with a caller default of 'unrelated', updates to HEAD must not replace that ref.
+            Git("-c", "init.defaultBranch=unrelated", "init", "-q", "--initial-branch=fixture");
             // A tracked file named HEAD must not make a revision ambiguous.
             File.WriteAllText(Path.Combine(root, "HEAD"), "fixture");
             Git("add", "--", "HEAD");
