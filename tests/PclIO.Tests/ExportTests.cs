@@ -505,6 +505,49 @@ public sealed class ExportTests
         Assert.Equal(new PclVector3(1, 2, 3), Assert.Single(readback.ReadAllPoints()).Position);
     }
 
+    [Theory]
+    [InlineData("Stereographic", "Latitude_Of_Origin", 90, "SOUTH", true)]
+    [InlineData("Polar_Stereographic_Variant_A", "latitude_of_origin", -90, "NORTH", true)]
+    [InlineData("Lambert_Azimuthal_Equal_Area", "Latitude of natural origin", 90, "SOUTH", true)]
+    [InlineData("Polar_Stereographic", "latitude_of_origin", 90, "SOUTH", true)]
+    [InlineData("Stereographic", "Latitude_Of_Origin", 70, "SOUTH", false)]
+    [InlineData("Polar_Stereographic_Variant_A", "latitude_of_origin", -71, "NORTH", false)]
+    [InlineData("Lambert_Azimuthal_Equal_Area", "Latitude of natural origin", 52, "SOUTH", false)]
+    [InlineData("Stereographic", "Latitude_Of_Origin", 90, "NORTH", false)]
+    [InlineData("Transverse_Mercator", "latitude_of_origin", 0, "NORTH", false)]
+    public void Las14_Exports_Repeated_Projected_Axis_Directions_Only_At_A_Pole(
+        string projection, string latitudeParameter, int latitude, string direction, bool accepted)
+    {
+        string wkt = FormattableString.Invariant($"""
+            PROJCS["Synthetic grid",{GeographicWkt},PROJECTION["{projection}"],PARAMETER["{latitudeParameter}",{latitude}],PARAMETER["central_meridian",0],UNIT["metre",1],AXIS["X",{direction}],AXIS["Y",{direction}]]
+            """);
+        using var dir = new TempDirectory();
+        var position = new PclVector3(1234.5, 6789.25, 12.75);
+        string input = dir.Write("input.las", SyntheticFixtures.CreateSyntheticLas([new(position.X, position.Y, position.Z)],
+            versionMinor: 4, pointFormat: 7, vlrs: [SyntheticFixtures.LasWktVlr(wkt)],
+            globalEncoding: 0x10, legacyCountOverride: 0));
+
+        foreach (string extension in new[] { "las", "laz" })
+        {
+            byte[] original = [1, 2, 3];
+            string output = dir.Write("output." + extension, original);
+            using var stderr = new StringWriter();
+            int exit = Program.Run(["export", input, output, "--las14", "--force"], TextWriter.Null, stderr);
+            if (!accepted)
+            {
+                Assert.Equal(Program.ExitFormatError, exit);
+                Assert.Contains("WKT", stderr.ToString());
+                Assert.Equal(original, File.ReadAllBytes(output));
+                continue;
+            }
+
+            Assert.True(exit == 0, stderr.ToString());
+            using var readback = PclFile.Open(output);
+            Assert.Equal(wkt, readback.CoordinateSystem);
+            Assert.Equal(position, Assert.Single(readback.ReadAllPoints()).Position);
+        }
+    }
+
     [Fact]
     public void Las14_Preserves_Delimiters_Inside_Quoted_Wkt_Names()
     {

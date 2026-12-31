@@ -55,8 +55,13 @@ turning them into different classes. LAS 1.4 retains the full 0–255 code. It w
 system (`LASF_Projection`, record 2112) and sets the WKT bit in Global Encoding. Export checks the WKT1 structure
 and required fields, accepting either delimiter and writing square brackets for interoperability. It rejects missing or malformed WKT,
 WKT2 (including dynamic CRS), and nonstandard extensions. A compound CRS must combine a two-axis geographic, projected
-or local CRS with a one-axis vertical CRS, in that order. Explicit horizontal axes must point north, south, east or west;
-an explicit vertical axis must point up or down. Export does not resolve authority codes or projection methods.
+or local CRS with a one-axis vertical CRS, in that order. A standalone local CRS must have two or three explicit axes.
+Explicit horizontal axes must point north, south, east or west;
+an explicit vertical axis must point up or down. The two axes of a projected CRS must not share a line, except in a
+projection centred on a pole, where both may point south around the north pole or north around the south pole.
+The pole check recognizes `Polar_Stereographic`, `Stereographic_North_Pole`, `Stereographic_South_Pole`,
+`Stereographic`, `Polar_Stereographic_Variant_A`, `Lambert_Azimuthal_Equal_Area` and `Azimuthal_Equidistant`.
+Export does not resolve authority codes or projection methods.
 Legacy classes 8 (Model Key-Point) and 12 (Overlap) from LAS-family point
 formats 0 to 5 are written as class 0 with the Key-Point and Overlap flags in formats 6 to 8.
 LAS 1.0 files use the full classification byte without flags, and their codes are not translated.
@@ -76,13 +81,18 @@ source scan, even if a filter leaves a scan empty. It writes float64 XYZ, option
 without rescaling, with per-channel validity flags only when some points in that channel have no value. The optional `--e57-byte-intensity` packs
 intensity into 256 uniformly spaced levels over the valid intensity range of each scan; the stored scale and offset
 restore the original unit to within half a step. It does not store images, grids, normals,
-alpha, classification, or other source-specific metadata. Coordinates are stored as metres; the exporter does not
+alpha, classification, or other source-specific metadata except native E57 coordinate metadata. Coordinates are stored as metres; the exporter does not
 infer a different unit or reproject the source coordinates.
 
 With transforms enabled, a native E57 scan keeps its rigid pose and local coordinates. The bounds filter still applies
 in project coordinates. A rotation that is a unit quaternion to within 1e-6 is written as read, so the copy places points
 exactly as the source does; any other rotation is written normalized, and placed coordinates can then differ in the last
 digits. Other sources supply already-transformed coordinates and do not store a separate pose.
-With `--no-transform`, local positions are written without a pose. Scan names must contain only characters allowed in XML 1.0.
+The reader exposes the nonempty root `coordinateMetadata` string as `PclDocument.CoordinateSystem` without parsing
+or reprojecting it. Native E57 exports retain that string with transforms enabled; a CRS is not inferred from other
+formats. With `--no-transform`, local positions are written without a pose or the file-level CRS.
+LAS/LAZ 1.4 exports from E57 require a valid Cartesian WKT1 in metres from this metadata with transforms enabled;
+angular and non-metre CRS definitions are refused rather than labelling the unchanged coordinates incorrectly. Projected CRS axes must be horizontal, and local CRS axes must not repeat a line (for example two Up axes or East with West).
+LAS/LAZ 1.2 do not derive GeoTIFF keys from E57 coordinate metadata. Scan names must contain only characters allowed in XML 1.0.
 The XML section, including escaping, is limited to 32 MiB, the limit the reader applies; a larger one is refused while it is
 written.

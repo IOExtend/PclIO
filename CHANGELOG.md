@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Read the native E57 file-level coordinate metadata and preserve it when re-exporting an E57 in project coordinates. A Cartesian WKT1 in metres can also be carried into LAS/LAZ 1.4. Raw scanner-local exports omit the project CRS (LAS/LAZ 1.4 still require a valid CRS); no coordinate conversion or CRS inference is added.
 - Derive the scene model key from the dataset folder named on the CLI rather than its internal manifest (for example `north` and `south` instead of two `cloud.js` keys). The path overload of `PclSceneReader.Read` also accepts trailing separators and resolves final dot segments on dataset folders, preserving significant folder-name characters and using the document key for a filesystem root. It and the CLI scene export read the folder that gives the key, also when a Windows folder name ends in a space. Explicit manifest inputs, opened-document keys and model-key overrides retain their behavior.
 
 ## [0.1.5] - 2026-12-29

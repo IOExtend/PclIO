@@ -11,8 +11,8 @@ namespace PclIO.Export;
 /// <remarks>
 /// Enumerates each scan twice without buffering the cloud. Saves double-precision coordinates (in metres),
 /// optional byte RGB and single-precision intensity. Native E57 poses are preserved unless transforms are
-/// disabled; transforms for other formats are baked into the returned positions. Grids, images, and
-/// other point channels are not exported.
+/// disabled; native E57 coordinate metadata is retained in project coordinates only. Transforms for other formats
+/// are baked into the returned positions. Grids, images, and other point channels are not exported.
 /// </remarks>
 public static class PclE57Exporter
 {
@@ -59,6 +59,18 @@ public static class PclE57Exporter
             new XAttribute("allowHeterogeneousChildren", "1"));
         int xmlElements = 7;
         long entryBytes = 0;
+        // Only a native E57 source guarantees that its metadata describes the same file-level coordinates.
+        // With transforms disabled, its points are instead in their individual scanner frames.
+        XElement? coordinateMetadata = options.ApplyTransform && doc is E57Document && doc.CoordinateSystem is { } crs
+            ? CDataString("coordinateMetadata", crs) : null;
+        if (coordinateMetadata is not null)
+        {
+            // Include the CRS in the deterministic file GUID, and charge its serialized size to the XML budget.
+            using var sink = new XmlSink(MaxXmlBytes + NamespaceDeclarationBytes, fileHash);
+            WriteXml(coordinateMetadata, includeDeclaration: false, sink);
+            entryBytes = sink.Written - NamespaceDeclarationBytes;
+            xmlElements++;
+        }
         foreach (var source in doc.Scans)
         {
             var pose = options.ApplyTransform ? (source as E57Scan)?.Pose : null;
@@ -84,6 +96,7 @@ public static class PclE57Exporter
             String("e57LibraryVersion", "PclIO"), data,
             new XElement(Ns + "images2D", new XAttribute("type", "Vector"),
                 new XAttribute("allowHeterogeneousChildren", "1")));
+        if (coordinateMetadata is not null) xml.Add(coordinateMetadata);
         byte[] xmlBytes = SerializeDocument(xml);
 
         var pages = new E57PageWriter(output);
@@ -371,6 +384,9 @@ public static class PclE57Exporter
     private static XElement Structure(string name, params object[] children) =>
         new(Ns + name, new XAttribute("type", "Structure"), children);
     private static XElement String(string name, string value) => new(Ns + name, new XAttribute("type", "String"), value);
+    // E57 String values are XML CDATA; the writer splits a literal "]]>" across adjacent sections as it writes.
+    private static XElement CDataString(string name, string value) =>
+        new(Ns + name, new XAttribute("type", "String"), new XCData(value));
     private static XElement Float(string name, double value, bool single = false) =>
         new(Ns + name, new XAttribute("type", "Float"), new XAttribute("precision", single ? "single" : "double"), value);
     private static XElement Integer(string name, int value, int? maximum = null) =>
