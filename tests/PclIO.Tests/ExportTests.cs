@@ -938,6 +938,34 @@ public sealed class ExportTests
         Assert.Equal(expected, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(187)));
     }
 
+    // A point gets the same index whether or not another point that overflows the offset difference is exported with it, and
+    // whatever the order of the points. The first grid is the review's case (the probe is at the midpoint of index 1 and 2 in
+    // double arithmetic; its exact quotient is below 1.5); the second is the three-point regression, with the probe at 0.
+    [Theory]
+    [InlineData(3.9999999999999984e307, 1.1e308, 8e307, -8e307, 1)]
+    [InlineData(0.0, 1.2e292, 1.0272532199213233e307, -1.7976931348623157e308, 17)]
+    [InlineData(0.0, -2e292, 1.0272532199213233e307, -1.7976931348623157e308, 17)]
+    public void Las_Index_Of_A_Point_Does_Not_Depend_On_Other_Retained_Points(double probe, double other, double scale, double offset, int index)
+    {
+        var las = new PclLasOptions { Scale = scale, Offset = new PclVector3(offset, 0, 0) };
+        using var alone = FakeDocument.Of(At(probe, 0, 0));
+        using var probeFirst = FakeDocument.Of(At(probe, 0, 0), At(other, 0, 0));
+        using var otherFirst = FakeDocument.Of(At(other, 0, 0), At(probe, 0, 0));
+
+        Assert.Equal(new[] { index }, LasXIndices(Las(alone, las)));
+        Assert.Equal(index, LasXIndices(Las(probeFirst, las))[0]);
+        Assert.Equal(index, LasXIndices(Las(otherFirst, las))[1]);
+    }
+
+    // The X index of every point record, read from the header's point data offset, record length and point count.
+    private static int[] LasXIndices(byte[] bytes)
+    {
+        int start = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4)));
+        int size = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(105, 2));
+        int count = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(107, 4)));
+        return Enumerable.Range(0, count).Select(i => BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(start + i * size, 4))).ToArray();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

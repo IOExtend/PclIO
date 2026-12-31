@@ -120,22 +120,16 @@ public static class PclLasExporter
         double offsetY = lasOptions.Offset?.Y ?? bounds.Min.Y;
         double offsetZ = lasOptions.Offset?.Z ?? bounds.Min.Z;
 
-        // Choose one rounding rule per axis for both passes. Switching from double to
-        // exact rounding inside an axis can reverse the order at a midpoint and put
-        // an interior point outside the encoded bounds (or even decode it to infinity).
-        bool exactX = NeedsExactGrid(bounds.Min.X, bounds.Max.X, offsetX);
-        bool exactY = NeedsExactGrid(bounds.Min.Y, bounds.Max.Y, offsetY);
-        bool exactZ = NeedsExactGrid(bounds.Min.Z, bounds.Max.Z, offsetZ);
-
-        // LAS bounds describe the decoded point records, not the unquantized source positions.
-        // Positive scale makes quantization monotonic, so only the six extrema need to be rounded.
+        // A coordinate is rounded by the same rule whatever other points are exported (see Quantize), so a point keeps its
+        // index for a given scale and offset. LAS bounds describe the decoded point records, not the unquantized source
+        // positions. Positive scale makes the rule monotonic, so only the six extrema need to be rounded.
         PclBounds encodedBounds = count == 0 ? bounds : new PclBounds(
-            new PclVector3(Decode(Quantize(bounds.Min.X, offsetX, scale, exactX), offsetX, scale),
-                Decode(Quantize(bounds.Min.Y, offsetY, scale, exactY), offsetY, scale),
-                Decode(Quantize(bounds.Min.Z, offsetZ, scale, exactZ), offsetZ, scale)),
-            new PclVector3(Decode(Quantize(bounds.Max.X, offsetX, scale, exactX), offsetX, scale),
-                Decode(Quantize(bounds.Max.Y, offsetY, scale, exactY), offsetY, scale),
-                Decode(Quantize(bounds.Max.Z, offsetZ, scale, exactZ), offsetZ, scale)));
+            new PclVector3(Decode(Quantize(bounds.Min.X, offsetX, scale), offsetX, scale),
+                Decode(Quantize(bounds.Min.Y, offsetY, scale), offsetY, scale),
+                Decode(Quantize(bounds.Min.Z, offsetZ, scale), offsetZ, scale)),
+            new PclVector3(Decode(Quantize(bounds.Max.X, offsetX, scale), offsetX, scale),
+                Decode(Quantize(bounds.Max.Y, offsetY, scale), offsetY, scale),
+                Decode(Quantize(bounds.Max.Z, offsetZ, scale), offsetZ, scale)));
         if (!ExportValues.IsFinite(encodedBounds.Min) || !ExportValues.IsFinite(encodedBounds.Max))
             throw new NotSupportedException("The quantized LAS coordinates are not finite with the configured scale and offset.");
 
@@ -207,9 +201,9 @@ public static class PclLasExporter
                 throw new InvalidOperationException("The point source changed between the two export passes.");
 
             var rec = buf.AsSpan(used, recordSize);
-            BinaryPrimitives.WriteInt32LittleEndian(rec[..4], Quantize(pt.Position.X, offsetX, scale, exactX));
-            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(4, 4), Quantize(pt.Position.Y, offsetY, scale, exactY));
-            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(8, 4), Quantize(pt.Position.Z, offsetZ, scale, exactZ));
+            BinaryPrimitives.WriteInt32LittleEndian(rec[..4], Quantize(pt.Position.X, offsetX, scale));
+            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(4, 4), Quantize(pt.Position.Y, offsetY, scale));
+            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(8, 4), Quantize(pt.Position.Z, offsetZ, scale));
 
             float intensity = ExportValues.Intensity01(pt.Intensity) ?? 1.0f;
             BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(12, 2), (ushort)MathF.Round(intensity * 65535f));
@@ -336,15 +330,34 @@ public static class PclLasExporter
         return vlr;
     }
 
-    private static bool NeedsExactGrid(double min, double max, double offset) =>
-        !double.IsFinite(min - offset) || !double.IsFinite(max - offset);
-
-    private static int Quantize(double value, double offset, double scale, bool exact)
+    // The index of a coordinate is the integer nearest to (value - offset) / scale, halves to even, taken on the exact
+    // quotient of the three doubles. It depends on that coordinate and the grid only, never on the other points.
+    private static int Quantize(double value, double offset, double scale)
     {
-        double rounded = exact ? RoundExactly(value, offset, scale) : Math.Round((value - offset) / scale);
+        double rounded = RoundQuotient(value, offset, scale);
         if (!(rounded >= int.MinValue && rounded <= int.MaxValue))
             throw new NotSupportedException("The rounded coordinates do not fit int32 with the configured LAS scale and offset.");
         return (int)rounded;
+    }
+
+    // The double quotient is used only when it lies on the same side of every half-integer as the exact quotient. Its
+    // error is at most about |quotient| * 2^-51 for a normal difference and scale, so a margin of (|quotient| + 1) * 2^-50
+    // is safe. Inside the margin, or outside the range checked here, the exact quotient is rounded instead.
+    private const double FastQuotientLimit = 1L << 40;
+    private const double FastQuotientMargin = 1.0 / (1L << 50);
+
+    private static double RoundQuotient(double value, double offset, double scale)
+    {
+        double difference = value - offset;
+        double quotient = difference / scale;
+        if (double.IsFinite(quotient) && Math.Abs(quotient) < FastQuotientLimit && double.IsNormal(scale)
+            && (difference == 0 || double.IsNormal(difference)))
+        {
+            double tolerance = (Math.Abs(quotient) + 1) * FastQuotientMargin;
+            double fraction = quotient - Math.Floor(quotient);
+            if (Math.Abs(fraction - 0.5) > tolerance) return Math.Round(quotient);
+        }
+        return RoundExactly(value, offset, scale);
     }
 
     // (value - offset) / scale rounded half to even: all three are whole numbers of the smallest power of two among them.
