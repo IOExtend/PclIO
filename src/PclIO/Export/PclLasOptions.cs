@@ -58,8 +58,9 @@ public sealed record PclLasOptions
 
     /// <summary>
     /// Coordinate units per stored integer step, applied to every axis. The units are those of the exported coordinates
-    /// (metres for metre-based input); the value is not converted. Record coordinates are 32-bit integers, so the extent
-    /// of each axis must not exceed about 4.29 billion steps of this scale. Must be finite and above zero.
+    /// (metres for metre-based input); the value is not converted. The scale must be finite and above zero.
+    /// Each rounded (coordinate - offset) / scale must fit a signed 32-bit integer. The default minimum offset
+    /// uses only nonnegative indices; an offset inside the data range can use both signs.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The value is not finite or not above zero.</exception>
     public double Scale
