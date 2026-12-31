@@ -64,7 +64,9 @@ for range.
 `historical` (the default) rounds the double quotient `(value - offset) / scale` half to even, as earlier releases did.
 `exact` rounds the exact quotient of the stored double values half to even, so a value just below a half step rounds
 down even when its double quotient is exactly half. An explicit `--las-offset` equal to the inferred origin writes the
-same indices as no offset under the same rule. Export fails for a value whose index does not fit int32 under either rule.
+same indices as no offset under the same rule. With either rule, export fails if the rounded index
+does not fit a signed 32-bit integer or if decoding it as `index * scale + offset` produces a non-finite double.
+Even a small index can overflow when multiplied by a very large scale, before the offset is added.
 The library exposes the same choice as `PclLasOptions.Rounding`. These options also work with `--las14` and do not change input units or scan transforms.
 
 LAS 1.2 has a five-bit classification field; export rejects retained points with codes above 31 instead of
