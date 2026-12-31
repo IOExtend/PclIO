@@ -938,6 +938,30 @@ public sealed class ExportTests
         Assert.Equal(expected, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(187)));
     }
 
+    [Theory]
+    [InlineData("las", false)]
+    [InlineData("las", true)]
+    [InlineData("laz", false)]
+    [InlineData("laz", true)]
+    public void Cli_LasGrid_Preserves_Default_Double_Midpoints(string format, bool extended)
+    {
+        using var dir = new TempDirectory();
+        using var source = FakeDocument.WithCoordinateSystem(SampleWkt, At(0, 0, 0), At(0.1875, 0, 0));
+        string input = dir.Write("input.las", Las(source, new PclLasOptions
+        {
+            Version = LasVersion.V14, PointFormat = 7, Scale = 0.0625,
+        }));
+        string output = dir.PathOf("default." + format);
+        string[] args = ["export", input, output];
+        if (extended) args = [.. args, "--las14"];
+        Assert.Equal(Program.ExitOk, Program.Run(args, TextWriter.Null, TextWriter.Null));
+
+        // The historical double quotient is exactly 187.5, even though the exact ratio is slightly smaller.
+        using var reopened = PclFile.Open(output);
+        Assert.Equal(new[] { 0.0, 188 * 0.001 }, reopened.ReadAllPoints().Select(p => p.Position.X));
+        Assert.Equal(188 * 0.001, BinaryPrimitives.ReadDoubleLittleEndian(File.ReadAllBytes(output).AsSpan(179)));
+    }
+
     // A point gets the same index whether or not another point that overflows the offset difference is exported with it, and
     // whatever the order of the points. The first grid is the review's case (the probe is at the midpoint of index 1 and 2 in
     // double arithmetic; its exact quotient is below 1.5); the second is the three-point regression, with the probe at 0.
