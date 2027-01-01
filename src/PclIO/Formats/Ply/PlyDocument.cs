@@ -14,8 +14,9 @@ namespace PclIO.Formats.Ply;
 /// </para>
 /// <para>
 /// Not read (reported with <see cref="NotSupportedException"/> when the file is opened): files without a vertex
-/// element or without x, y and z properties, vertex elements with list properties, and files whose first vertex
-/// element is preceded by an element of unpredictable size.
+/// element or without x, y and z properties, and vertex elements with list properties.
+/// Lists preceding the vertices require integer counts, checked at open for binary files and during ASCII reads.
+/// A binary layout with a leading list must account for every byte after the header.
 /// </para>
 /// </remarks>
 public sealed class PlyDocument : PclDocument
@@ -50,7 +51,7 @@ public sealed class PlyDocument : PclDocument
         _metadata["Data"] = data;
     }
 
-    /// <summary>Opens a PLY file and reads its header.</summary>
+    /// <summary>Opens a PLY file and locates its vertices, scanning any preceding binary lists.</summary>
     /// <param name="path">Path of the .ply file.</param>
     /// <param name="options">Currently unused; accepted for symmetry with the other readers.</param>
     /// <exception cref="FileNotFoundException">The file does not exist.</exception>
@@ -64,8 +65,9 @@ public sealed class PlyDocument : PclDocument
         using var fs = File.OpenRead(path);
         var header = ReadHeader(fs);
 
-        var vertex = header.Elements.FirstOrDefault(e => e.Name.Equals("vertex", StringComparison.Ordinal));
-        if (vertex == null) throw FormatError.Unsupported("PLY file has no vertex element.");
+        int vertexIndex = Array.FindIndex(header.Elements, e => e.Name.Equals("vertex", StringComparison.Ordinal));
+        if (vertexIndex < 0) throw FormatError.Unsupported("PLY file has no vertex element.");
+        var vertex = header.Elements[vertexIndex];
 
         int x = Find(vertex, "x");
         int y = Find(vertex, "y");
@@ -76,43 +78,69 @@ public sealed class PlyDocument : PclDocument
         if (vertex.Properties.Any(p => p.IsList))
             throw FormatError.Unsupported("PLY vertex element has list properties.");
 
-        // Elements before the vertices are skipped; only fixed-size ones can be.
+        // ASCII leading records are checked when read. Binary lists must be scanned to locate the vertices.
         long vertexDataOffset = header.DataStart;
-        long vertexLineSkip = 0;
-        foreach (var element in header.Elements)
+        long vertexDataLimit = fs.Length;
+        bool binary = header.Data != PlyData.Ascii;
+        if (binary) vertexDataLimit = ReserveBinaryRecords(vertexDataLimit, vertex);
+        bool reservedTrailingBytes = false;
+        long leadingAsciiRows = 0;
+        bool hasLeadingAsciiList = false;
+        foreach (var element in header.Elements.AsSpan(0, vertexIndex))
         {
-            if (element == vertex) break;
-            if (element.Properties.Any(p => p.IsList))
-                throw FormatError.Unsupported($"PLY element '{element.Name}' before the vertices has list properties.");
+            if (element.Count == 0) continue;
+            if (binary && element.Properties.Any(p => p.IsList))
+            {
+                if (!reservedTrailingBytes)
+                {
+                    // A corrupt list must not borrow space from the vertices or the declared suffix.
+                    foreach (var trailing in header.Elements.AsSpan(vertexIndex + 1))
+                        vertexDataLimit = ReserveBinaryRecords(vertexDataLimit, trailing);
+                    reservedTrailingBytes = true;
+                }
+                if (vertexDataOffset > vertexDataLimit) throw FormatError.Truncated("PLY element before vertices");
+                fs.Position = vertexDataOffset;
+                SkipBinaryElement(fs, element, vertexDataLimit, header.Data == PlyData.LittleEndian);
+                vertexDataOffset = fs.Position;
+                continue;
+            }
             try
             {
                 checked
                 {
-                    vertexDataOffset += element.Count * (long)element.Stride;
-                    vertexLineSkip += element.Count;
+                    if (!binary)
+                    {
+                        leadingAsciiRows += element.Count;
+                        hasLeadingAsciiList |= element.Properties.Any(p => p.IsList);
+                    }
+                    else vertexDataOffset += element.Count * (long)element.Stride;
                 }
             }
             catch (OverflowException)
             {
-                throw FormatError.Corrupted("PLY elements declare more bytes than can be counted.");
+                throw FormatError.Corrupted("PLY element sizes before vertices overflow.");
             }
-            if (vertexDataOffset < 0 || vertexLineSkip < 0)
-                throw FormatError.Corrupted("PLY elements declare more bytes than can be counted.");
         }
 
-        if (header.Data != PlyData.Ascii)
+        if (binary && vertexDataOffset > vertexDataLimit) throw FormatError.Truncated("vertex data");
+        if (reservedTrailingBytes)
         {
-            if (vertexDataOffset > fs.Length) throw FormatError.Truncated("vertex data");
-            long need;
-            try
+            // A suffix can have room for its count prefixes but not for their payloads.
+            fs.Position = vertexDataOffset + vertex.Count * vertex.Stride;
+            foreach (var trailing in header.Elements.AsSpan(vertexIndex + 1))
             {
-                checked { need = vertex.Count * (long)vertex.Stride; }
+                if (trailing.Properties.Any(p => p.IsList))
+                    SkipBinaryElement(fs, trailing, fs.Length, header.Data == PlyData.LittleEndian);
+                else
+                {
+                    if (fs.Position > ReserveBinaryRecords(fs.Length, trailing))
+                        throw FormatError.Truncated("PLY trailing records");
+                    fs.Position += trailing.Count * trailing.Stride;
+                }
             }
-            catch (OverflowException)
-            {
-                throw FormatError.Corrupted("PLY vertices declare more bytes than can be counted.");
-            }
-            if (need > fs.Length - vertexDataOffset) throw FormatError.Truncated("vertex data");
+            // A shifted vertex offset can still make the trailing lists fit while leaving bytes unclaimed.
+            if (fs.Position != fs.Length)
+                throw FormatError.Corrupted("PLY binary records do not reach the end of the file.");
         }
 
         var document = new PlyDocument(path, fs.Length, header.Version, header.Data switch
@@ -123,8 +151,44 @@ public sealed class PlyDocument : PclDocument
         });
 
         string name = Path.GetFileNameWithoutExtension(path);
-        document._scans.Add(new PlyScan("0", name, vertex.Count, path, header, vertex, vertexDataOffset, vertexLineSkip, document));
+        document._scans.Add(new PlyScan("0", name, vertex.Count, path, header, vertex, vertexDataOffset, hasLeadingAsciiList, document));
         return document;
+    }
+
+    private static long ReserveBinaryRecords(long limit, PlyElement element)
+    {
+        int minimumStride = element.Stride;
+        foreach (var property in element.Properties)
+            minimumStride += property.ListCount?.Size ?? 0;
+        if (minimumStride == 0) return limit;
+        if (element.Count > limit / minimumStride) throw FormatError.Truncated("PLY binary records");
+        return limit - element.Count * minimumStride;
+    }
+
+    // Consume short fields through the stream buffer; seek over large lists without allocating their payload.
+    private static void SkipBinaryElement(FileStream fs, PlyElement element, long limit, bool littleEndian)
+    {
+        Span<byte> scratch = stackalloc byte[256];
+        for (long i = 0; i < element.Count; i++)
+        {
+            foreach (var property in element.Properties)
+            {
+                long count = 1;
+                if (property.ListCount is { } prefix)
+                {
+                    if (prefix.IsFloat) throw FormatError.Unsupported("PLY list counts must be integers.");
+                    if (limit - fs.Position < prefix.Size) throw FormatError.Truncated("PLY list count");
+                    fs.ReadExactly(scratch[..prefix.Size]);
+                    count = (long)PlyScan.ReadValue(scratch[..prefix.Size], prefix, littleEndian);
+                    if (count < 0) throw FormatError.Corrupted("PLY list count is negative.");
+                }
+
+                long bytes = count * property.Size;
+                if (bytes > limit - fs.Position) throw FormatError.Truncated("PLY binary element");
+                if (bytes <= scratch.Length) fs.ReadExactly(scratch[..(int)bytes]);
+                else fs.Position += bytes;
+            }
+        }
     }
 
     /// <summary>Adds a warning to the document, once per distinct message.</summary>
@@ -152,7 +216,10 @@ public sealed class PlyDocument : PclDocument
     }
 
     /// <summary>One property: its name, size, kind, signedness, list shape and byte offset in a record.</summary>
-    internal sealed record PlyProperty(string Name, int Size, bool IsFloat, bool IsSigned, bool IsList, int Offset);
+    internal sealed record PlyProperty(string Name, int Size, bool IsFloat, bool IsSigned, PlyProperty? ListCount, int Offset = 0)
+    {
+        internal bool IsList => ListCount != null;
+    }
 
     /// <summary>One element: its name, record count, properties and record stride.</summary>
     internal sealed record PlyElement(string Name, long Count, PlyProperty[] Properties, int Stride);
@@ -233,7 +300,7 @@ public sealed class PlyDocument : PclDocument
         line.Length > keyword.Length && line.StartsWith(keyword, StringComparison.Ordinal) && line[keyword.Length] is ' ' or '\t';
 
     // One property line: a scalar type and name, or a list with count and item types.
-    private static (string Name, int Size, bool IsFloat, bool IsSigned, bool IsList) ParseProperty(string line)
+    private static PlyProperty ParseProperty(string line)
     {
         string[] parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
         if (parts is ["property", "list", _, _, _])
@@ -242,14 +309,15 @@ public sealed class PlyDocument : PclDocument
             int itemSize = ScalarSize(parts[3]);
             if (countSize == 0 || itemSize == 0)
                 throw FormatError.Corrupted($"PLY list property '{line}' has an unknown type.");
-            return (parts[4], itemSize, false, false, true);
+            var count = new PlyProperty(parts[4], countSize, IsFloatType(parts[2]), IsSignedType(parts[2]), null);
+            return new PlyProperty(parts[4], itemSize, IsFloatType(parts[3]), IsSignedType(parts[3]), count);
         }
 
         if (parts is ["property", _, _])
         {
             int size = ScalarSize(parts[1]);
             if (size == 0) throw FormatError.Corrupted($"PLY property type '{parts[1]}' is not supported.");
-            return (parts[2], size, IsFloatType(parts[1]), IsSignedType(parts[1]), false);
+            return new PlyProperty(parts[2], size, IsFloatType(parts[1]), IsSignedType(parts[1]), null);
         }
 
         throw FormatError.Corrupted($"PLY property line '{line}' is not recognised.");
@@ -275,9 +343,9 @@ public sealed class PlyDocument : PclDocument
 
     private sealed class PlyElementBuilder(string name)
     {
-        private readonly List<(string Name, int Size, bool IsFloat, bool IsSigned, bool IsList)> _properties = [];
+        private readonly List<PlyProperty> _properties = [];
 
-        public void Add((string Name, int Size, bool IsFloat, bool IsSigned, bool IsList) property)
+        public void Add(PlyProperty property)
         {
             if (_properties.Count >= MaxProperties) throw FormatError.Corrupted("PLY element declares too many properties.");
             if (_properties.Any(p => p.Name.Equals(property.Name, StringComparison.Ordinal)))
@@ -291,12 +359,11 @@ public sealed class PlyDocument : PclDocument
             int offset = 0;
             for (int i = 0; i < _properties.Count; i++)
             {
-                var (propName, size, isFloat, isSigned, isList) = _properties[i];
-                // List properties have no fixed stride; the reader rejects them where it cannot skip them.
-                properties[i] = new PlyProperty(propName, size, isFloat, isSigned, isList, offset);
-                if (!isList)
+                var property = _properties[i];
+                properties[i] = property with { Offset = offset };
+                if (!property.IsList)
                 {
-                    offset += size;
+                    offset += property.Size;
                     if (offset < 0 || offset > MaxVertexStride)
                         throw FormatError.Corrupted("PLY properties declare more bytes than can be counted.");
                 }
@@ -357,7 +424,7 @@ public sealed class PlyScan : PclScan
     private readonly PlyDocument.PlyHeader _header;
     private readonly PlyDocument.PlyElement _vertex;
     private readonly long _vertexDataOffset;
-    private readonly long _vertexLineSkip;
+    private readonly bool _hasLeadingAsciiList;
     private readonly int _x;
     private readonly int _y;
     private readonly int _z;
@@ -371,7 +438,7 @@ public sealed class PlyScan : PclScan
     private readonly int _normalZ;
 
     internal PlyScan(string id, string name, long pointCount, string filePath,
-        PlyDocument.PlyHeader header, PlyDocument.PlyElement vertex, long vertexDataOffset, long vertexLineSkip,
+        PlyDocument.PlyHeader header, PlyDocument.PlyElement vertex, long vertexDataOffset, bool hasLeadingAsciiList,
         PlyDocument? document = null)
     {
         Id = id;
@@ -381,7 +448,7 @@ public sealed class PlyScan : PclScan
         _header = header;
         _vertex = vertex;
         _vertexDataOffset = vertexDataOffset;
-        _vertexLineSkip = vertexLineSkip;
+        _hasLeadingAsciiList = hasLeadingAsciiList;
         _x = Find("x");
         _y = Find("y");
         _z = Find("z");
@@ -420,16 +487,18 @@ public sealed class PlyScan : PclScan
     /// <see cref="PclReadOptions.Blocks"/> and <see cref="PclReadOptions.MaxDegreeOfParallelism"/> are ignored:
     /// the vertex stream has no independent blocks to select or decode in parallel.
     /// </remarks>
-    /// <exception cref="InvalidDataException">The vertex data is truncated or malformed.</exception>
+    /// <exception cref="InvalidDataException">The vertex data or a preceding ASCII record is truncated or malformed.</exception>
+    /// <exception cref="NotSupportedException">A preceding ASCII list declares a non-integer count type.</exception>
     public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
         PclReadOptions.ReadFiltered(options, ReadPointsCore);
 
     private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
-        long targetCount = options.MaxPoints ?? PointCount;
-        if (targetCount <= 0) yield break;
-        targetCount = Math.Min(targetCount, PointCount);
+        if (options.MaxPoints == 0) yield break;
+        // Unlike binary lists, leading ASCII records have not yet been checked on an empty scan.
+        if (PointCount == 0 && _header.Data != PlyDocument.PlyData.Ascii) yield break;
+        long targetCount = Math.Min(options.MaxPoints ?? PointCount, PointCount);
         int step = Math.Max(1, options.SubsampleStep);
 
         using var fs = File.OpenRead(FilePath);
@@ -441,8 +510,15 @@ public sealed class PlyScan : PclScan
             fs.Position = _header.DataStart;
             using var reader = new StreamReader(fs, System.Text.Encoding.ASCII, detectEncodingFromByteOrderMarks: false,
                 bufferSize: 65536, leaveOpen: true);
-            for (long s = 0; s < _vertexLineSkip; s++)
-                if (reader.ReadLine() == null) throw FormatError.Truncated("vertex data");
+            if (_hasLeadingAsciiList)
+            {
+                // A vertex may itself be a valid list. Check the entire layout before even a
+                // limited read can mistake the next vertex or a suffix record for point zero.
+                CheckAsciiLayout(reader);
+                reader.DiscardBufferedData();
+                fs.Position = _header.DataStart;
+            }
+            SkipAsciiPrefix(reader);
             // The limit counts returned points, so a step or skipped vertices read past it.
             for (long i = 0; i < PointCount; i++)
             {
@@ -495,6 +571,105 @@ public sealed class PlyScan : PclScan
             }
         }
     }
+
+    // Preserve the scalar-only fast path: ignored rows need neither parsing nor a line-sized string.
+    private void SkipAsciiPrefix(StreamReader reader)
+    {
+        foreach (var element in _header.Elements)
+        {
+            if (element == _vertex) break;
+            for (long row = 0; row < element.Count; row++)
+            {
+                int next = reader.Read();
+                if (next < 0) throw FormatError.Truncated("PLY element before vertices");
+                while (!IsAsciiRecordEnd(next)) next = reader.Read();
+                if (next == '\r' && reader.Peek() == '\n') reader.Read();
+            }
+        }
+    }
+
+    // Stay on the current record and consume through the reader's fixed buffer, not a row-sized string.
+    private void CheckAsciiLayout(StreamReader reader)
+    {
+        bool leading = true;
+        Span<char> token = stackalloc char[4096];
+        foreach (var element in _header.Elements)
+        {
+            if (element == _vertex) leading = false;
+            for (long row = 0; row < element.Count; row++)
+            {
+                if (reader.Peek() < 0) throw FormatError.Truncated("PLY ASCII record");
+                foreach (var property in element.Properties)
+                {
+                    long count = property.ListCount is { } prefix ? ReadAsciiListCount(reader, prefix) : 1;
+                    for (long i = 0; i < count; i++)
+                    {
+                        int next = SkipAsciiSeparators(reader);
+                        if (IsAsciiRecordEnd(next)) throw WrongAsciiValueCount();
+                        int length = 0;
+                        do
+                        {
+                            if (leading && length == token.Length)
+                                throw FormatError.Corrupted("PLY value before vertices exceeds 4096 characters.");
+                            if (leading) token[length++] = (char)next;
+                            reader.Read();
+                            next = reader.Peek();
+                        }
+                        while (next is not (' ' or '\t') && !IsAsciiRecordEnd(next));
+                        if (leading) _ = ParseNumber(token[..length], property);
+                    }
+                }
+
+                int end = SkipAsciiSeparators(reader);
+                if (!IsAsciiRecordEnd(end)) throw WrongAsciiValueCount();
+                if (end >= 0) reader.Read();
+                if (end == '\r' && reader.Peek() == '\n') reader.Read();
+            }
+        }
+    }
+
+    private static long ReadAsciiListCount(StreamReader reader, PlyDocument.PlyProperty prefix)
+    {
+        if (prefix.IsFloat) throw FormatError.Unsupported("PLY list counts must be integers.");
+        int next = SkipAsciiSeparators(reader);
+        bool negative = next == '-';
+        if (next is '+' or '-')
+        {
+            reader.Read();
+            next = reader.Peek();
+        }
+        if (next is < '0' or > '9') throw InvalidCount();
+
+        long count = 0;
+        long max = IntegerRange(prefix).Max; // PLY count types are at most 32 bits.
+        do
+        {
+            count = count * 10 + (next - '0');
+            if (count > max) throw InvalidCount();
+            reader.Read();
+            next = reader.Peek();
+        }
+        while (next is >= '0' and <= '9');
+
+        if ((negative && count != 0) || (next is not (' ' or '\t') && !IsAsciiRecordEnd(next)))
+            throw InvalidCount();
+        return count;
+
+        static InvalidDataException InvalidCount() =>
+            FormatError.Corrupted("PLY list count is not a nonnegative integer in its declared range.");
+    }
+
+    private static int SkipAsciiSeparators(StreamReader reader)
+    {
+        int next;
+        while ((next = reader.Peek()) is ' ' or '\t') reader.Read();
+        return next;
+    }
+
+    private static bool IsAsciiRecordEnd(int next) => next is -1 or '\r' or '\n';
+
+    private static InvalidDataException WrongAsciiValueCount() =>
+        FormatError.Corrupted("PLY ASCII line holds the wrong number of values.");
 
     // Parses one ASCII vertex line with exactly one value per property.
     private PclPoint ParseAsciiVertex(ReadOnlySpan<char> line, double[] numbers, out bool valid)
@@ -581,7 +756,7 @@ public sealed class PlyScan : PclScan
         return AssemblePoint(numbers, out valid);
     }
 
-    private static double ReadValue(ReadOnlySpan<byte> bytes, PlyDocument.PlyProperty property, bool littleEndian)
+    internal static double ReadValue(ReadOnlySpan<byte> bytes, PlyDocument.PlyProperty property, bool littleEndian)
     {
         if (property.IsFloat)
         {

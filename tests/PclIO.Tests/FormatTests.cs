@@ -3710,7 +3710,7 @@ public sealed class FormatTests
     }
 
     [Fact]
-    public void Ply_Variable_Element_Before_Vertices_Is_Not_Read()
+    public void Ply_Ascii_List_Before_Vertices_Is_Skipped()
     {
         using var dir = new TempDirectory();
         byte[] bytes = SyntheticFixtures.CreatePlyFile(
@@ -3728,7 +3728,329 @@ public sealed class FormatTests
             "1 2 3",
         ], []);
 
-        Assert.Throws<NotSupportedException>(() => PlyDocument.Open(dir.Write("sample.ply", bytes)));
+        var scan = PlyDocument.Open(dir.Write("sample.ply", bytes)).Scans[0];
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(scan.ReadPoints(NoTransform)).Position);
+    }
+
+    [Theory]
+    [InlineData("1 0\n", true)]
+    [InlineData("", false)]
+    [InlineData("3 0 1\n", false)]
+    [InlineData("256\n", false)]
+    [InlineData("-1\n", false)]
+    [InlineData("1.0 0\n", false)]
+    public void Ply_Ascii_Leading_List_Cannot_Shift_Vertices_Into_Trailing_Element(string face, bool valid)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format ascii 1.0", "element face 1", "property list uchar int indices",
+            "element vertex 1", "property float x", "property float y", "property float z",
+            "element trailing 1", "property float a", "property float b", "property float c", "end_header",
+        ], System.Text.Encoding.ASCII.GetBytes(face + "1 2 3\n7 8 9\n"));
+        using var doc = PlyDocument.Open(dir.Write("sample.ply", bytes));
+        var points = doc.Scans[0].ReadPoints(new PclReadOptions { Strict = true, MaxPoints = 1 });
+        if (valid)
+        {
+            AssertNear(new PclVector3(1, 2, 3), Assert.Single(points).Position);
+            Assert.Empty(doc.Warnings);
+        }
+        else
+        {
+            Assert.Throws<InvalidDataException>(() => points.ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData("\n", 0)]
+    [InlineData("\r", 0)]
+    [InlineData("\r\n", 4090)]
+    public void Ply_Ascii_Matching_Leading_List_Leaves_Room_For_Trailing_Records(string newline, int padding)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", "format ascii 1.0", "element face 1", "property list uchar uchar indices",
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z",
+            "element trailing 1", "property uchar a", "property uchar b", "property uchar c", "end_header",
+        ];
+        string records = "2 2 3" + new string(' ', padding) + newline + "7 8 9";
+        foreach (string suffix in new[] { "", newline + newline, newline + " \t ", newline + " \t " + newline })
+        {
+            using var missing = Open("missing.ply", records + suffix);
+            using var complete = Open("complete.ply", "1 0" + newline + records + suffix);
+            foreach (long? limit in new long?[] { null, 1 })
+            {
+                var options = new PclReadOptions { Strict = true, MaxPoints = limit };
+                Assert.Equal(new PclVector3(2, 2, 3), Assert.Single(complete.ReadAllPoints(options)).Position);
+                Assert.Empty(complete.Warnings);
+                using var points = missing.ReadAllPoints(options).GetEnumerator();
+                Assert.Throws<InvalidDataException>(() => points.MoveNext());
+            }
+        }
+
+        PlyDocument Open(string name, string body) => PlyDocument.Open(dir.Write(name,
+            SyntheticFixtures.CreatePlyFile(header, System.Text.Encoding.ASCII.GetBytes(body))));
+    }
+
+    [Theory]
+    [InlineData("", "7 8 9")]
+    [InlineData("element tail 1\nproperty uchar a\nproperty uchar b\nproperty uchar c", "7 8 9\n6")]
+    [InlineData("element tail 1\nproperty list uchar uchar values", "7 8 9\n2 6")]
+    public void Ply_Ascii_List_Checks_All_Widths_Before_First_Point(string tail, string incomplete)
+    {
+        using var dir = new TempDirectory();
+        var header = new List<string>
+        {
+            "ply", "format ascii 1.0", "element face 1", "property list uchar uchar indices",
+            tail.Length == 0 ? "element vertex 2" : "element vertex 1",
+            "property uchar x", "property uchar y", "property uchar z",
+        };
+        if (tail.Length != 0) header.AddRange(tail.Split('\n'));
+        header.Add("end_header");
+        using var missing = Open("missing.ply", "2 2 3\n" + incomplete);
+        using var complete = Open("complete.ply", "0\n2 2 3\n" + (tail.Contains("list") ? "2 8 9" : "7 8 9"));
+        foreach (long? limit in new long?[] { null, 1 })
+        {
+            var options = new PclReadOptions { Strict = true, MaxPoints = limit };
+            using var points = missing.ReadAllPoints(options).GetEnumerator();
+            Assert.Throws<InvalidDataException>(() => points.MoveNext());
+            var actual = complete.ReadAllPoints(options).ToArray();
+            Assert.Equal(tail.Length == 0 && limit == null ? 2 : 1, actual.Length);
+            Assert.Equal(new PclVector3(2, 2, 3), actual[0].Position);
+        }
+
+        PlyDocument Open(string name, string body) => PlyDocument.Open(dir.Write(name,
+            SyntheticFixtures.CreatePlyFile(header.ToArray(), System.Text.Encoding.ASCII.GetBytes(body))));
+    }
+
+    [Fact]
+    public void Ply_Ascii_Long_Scalar_Prefix_Still_Streams()
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format ascii 1.0", "element camera 1", "property float scale",
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z", "end_header",
+        ], System.Text.Encoding.ASCII.GetBytes("0.5" + new string('0', 70000) + "\r\n2 3 4"));
+        using var doc = PlyDocument.Open(dir.Write("camera.ply", bytes));
+        Assert.Equal(new PclVector3(2, 3, 4), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Theory]
+    [InlineData("property uchar id", "1\n2 3 4\n")]
+    [InlineData("property list uchar int ids", "0\n2 3 4\n\n1 0\n")]
+    public void Ply_Ascii_Scalar_Prefix_Streams_And_Propertyless_Rows_Need_No_Value(string property, string body)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format ascii 1.0", "element prefix 1", property,
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z",
+            "element empty 1", "element face 1", "property list uchar int indices", "end_header",
+        ], System.Text.Encoding.ASCII.GetBytes(body));
+        using var doc = PlyDocument.Open(dir.Write("sample.ply", bytes));
+        Assert.Equal(new PclVector3(2, 3, 4), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Theory]
+    [InlineData("binary_little_endian", 1, 0)]
+    [InlineData("binary_big_endian", 0, 1)]
+    public void Ply_Binary_Leading_List_Leaves_Room_For_Actual_Trailing_List_Items(string format, byte x, byte y)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", $"format {format} 1.0", "element face 1", "property list ushort uchar indices",
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z",
+            "element tail 1", "property list uchar uchar data", "end_header",
+        ];
+        // Without the face, the apparent vertex is (3,7,8). The count byte fits but its nine items do not.
+        byte[] records = [x, y, 3, 3, 7, 8, 9];
+        using var doc = PlyDocument.Open(dir.Write("complete.ply", SyntheticFixtures.CreatePlyFile(header, [x, y, 0, .. records])));
+        Assert.Equal(new PclVector3(x, y, 3), Assert.Single(doc.ReadAllPoints()).Position);
+        string missing = dir.Write("missing.ply", SyntheticFixtures.CreatePlyFile(header, records));
+        Assert.Throws<InvalidDataException>(() => PlyDocument.Open(missing));
+    }
+
+    [Theory]
+    [InlineData("list uchar int indices", "", false)]
+    [InlineData("list uchar int indices", "2 -1 0\n", true)]
+    [InlineData("list uchar float weights", "2 1e-2 -3.5\n", true)]
+    [InlineData("list uchar float weights", "2 1 bad\n", false)]
+    [InlineData("list uchar ushort indices", "1 65536\n", false)]
+    [InlineData("uchar label", "-1\n", false)]
+    [InlineData("double weight", "1.25e-10\n", true)]
+    public void Ply_Ascii_Leading_Values_Must_Match_Declared_Types(string property, string face, bool valid)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format ascii 1.0", "element prefix 1", "property list uchar int ids",
+            "element face 1", "property " + property,
+            "element vertex 1", "property float x", "property float y", "property float z",
+            "element trailing 1", "property float a", "property float b", "property float c", "end_header",
+        ], System.Text.Encoding.ASCII.GetBytes("0\n" + face + "2 2.5 3.5\n7 8 9\n"));
+        using var doc = PlyDocument.Open(dir.Write("sample.ply", bytes));
+        var points = doc.Scans[0].ReadPoints(new PclReadOptions { Strict = true, MaxPoints = 1 });
+        if (valid)
+            AssertNear(new PclVector3(2, 2.5, 3.5), Assert.Single(points).Position);
+        else
+            Assert.Throws<InvalidDataException>(() => points.ToArray());
+    }
+
+    [Theory]
+    [InlineData("1\n", false)]
+    [InlineData("0\n", true)]
+    public void Ply_Ascii_Validates_Leading_Lists_With_No_Vertices(string body, bool valid)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", "format ascii 1.0", "element face 1", "property list uchar int indices",
+            "element vertex 0", "property uchar x", "property uchar y", "property uchar z", "end_header",
+        ];
+        using var doc = PlyDocument.Open(dir.Write("sample.ply",
+            SyntheticFixtures.CreatePlyFile(header, System.Text.Encoding.ASCII.GetBytes(body))));
+        var scan = Assert.Single(doc.Scans);
+        Assert.Equal(0, scan.PointCount);
+        var strict = new PclReadOptions { Strict = true };
+        Assert.Empty(scan.ReadPoints(strict with { MaxPoints = 0 }));
+        var unlimited = doc.ReadAllPoints(strict);
+        var limited = scan.ReadPoints(strict with { MaxPoints = 1 });
+        if (valid)
+        {
+            Assert.Empty(unlimited);
+            Assert.Empty(limited);
+            Assert.Empty(doc.Warnings);
+        }
+        else
+        {
+            Assert.Throws<InvalidDataException>(() => limited.ToArray());
+            Assert.Throws<InvalidDataException>(() => unlimited.ToArray());
+        }
+    }
+
+    [Fact]
+    public void Ply_Ascii_Large_Leading_List_Uses_Bounded_Allocations()
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", "format ascii 1.0", "element face 1", "property list uint int indices",
+            "element vertex 1", "property float x", "property float y", "property float z", "end_header",
+        ];
+        const int itemCount = 1 << 20;
+        string large = FormattableString.Invariant($"{itemCount} ") + string.Concat(Enumerable.Repeat("0 ", itemCount));
+        using var shortDoc = PlyDocument.Open(Write("short.ply", "1 0"));
+        using var largeDoc = PlyDocument.Open(Write("large.ply", large));
+        var options = new PclReadOptions { MaxPoints = 1 };
+        _ = shortDoc.Scans[0].ReadPoints(options).Single();
+        _ = largeDoc.Scans[0].ReadPoints(options).Single();
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var shortPoint = shortDoc.Scans[0].ReadPoints(options).Single();
+        long shortBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var largePoint = largeDoc.Scans[0].ReadPoints(options).Single();
+        long largeBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        AssertNear(new PclVector3(1, 2, 3), shortPoint.Position);
+        Assert.Equal(shortPoint, largePoint);
+        Assert.True(largeBytes <= shortBytes + 64 * 1024, $"Short list: {shortBytes} bytes; large list: {largeBytes} bytes.");
+
+        string Write(string name, string face) => dir.Write(name, SyntheticFixtures.CreatePlyFile(header,
+            System.Text.Encoding.ASCII.GetBytes(face + "\r\n1 2 3")));
+    }
+
+    [Theory]
+    [InlineData("binary_little_endian", true)]
+    [InlineData("binary_big_endian", false)]
+    public void Ply_Skips_Mixed_Binary_Lists_Before_Vertices(string format, bool littleEndian)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", $"format {format} 1.0", "element camera 1", "property double focal",
+            "element face 2", "property uchar tag", "property list ushort int indices",
+            "property list char float weights", "property uchar end",
+            "element vertex 2", "property uchar x", "property uchar y", "property uchar z", "end_header",
+        ];
+        // Camera, 65 indices (larger than the scratch buffer), empty weights,
+        // then no indices and one weight. Counts and payloads are interleaved.
+        byte[] body = new byte[8 + 5 + 65 * 4 + 5 + 4 + 6];
+        body[littleEndian ? 9 : 10] = 65;
+        body[^12] = 1;
+        new byte[] { 1, 2, 3, 4, 5, 6 }.CopyTo(body, body.Length - 6);
+        var scan = PlyDocument.Open(dir.Write("sample.ply", SyntheticFixtures.CreatePlyFile(header, body))).Scans[0];
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(scan.ReadPoints(new PclReadOptions { MaxPoints = 1 })).Position);
+        AssertNear(new PclVector3(4, 5, 6), scan.ReadPoints(NoTransform).Last().Position);
+    }
+
+    [Theory]
+    [InlineData("binary_little_endian", 1, 0, false)]
+    [InlineData("binary_big_endian", 0, 1, false)]
+    [InlineData("binary_little_endian", 1, 0, true)]
+    [InlineData("binary_big_endian", 0, 1, true)]
+    public void Ply_Binary_Leading_List_Leaves_Room_For_Trailing_Records(string format, byte x, byte y, bool trailingList)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", $"format {format} 1.0", "element face 1", "property list ushort uchar indices",
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z",
+            "element trailing 1", "property uchar a", "property uchar b",
+            trailingList ? "property list uchar uchar c" : "property uchar c", "end_header",
+        ];
+        byte[] records = [x, y, 3, 7, 8, trailingList ? (byte)0 : (byte)9];
+        string missing = dir.Write("missing.ply", SyntheticFixtures.CreatePlyFile(header, records));
+        string complete = dir.Write("complete.ply", SyntheticFixtures.CreatePlyFile(header, [0, 0, .. records]));
+        using var doc = PlyDocument.Open(complete);
+        Assert.Equal(new PclVector3(x, y, 3), Assert.Single(doc.ReadAllPoints()).Position);
+        Assert.Empty(doc.Warnings);
+        Assert.Throws<InvalidDataException>(() => PlyDocument.Open(missing));
+    }
+
+    [Theory]
+    [InlineData("binary_little_endian", 1, 0)]
+    [InlineData("binary_big_endian", 0, 1)]
+    public void Ply_Binary_Leading_List_Rejects_Shifted_Tail_With_Unclaimed_Bytes(string format, byte x, byte y)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", $"format {format} 1.0", "element face 1", "property list ushort uchar indices",
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z",
+            "element trailing 1", "property list uchar uchar values", "end_header",
+        ];
+        // Without the empty face, the vertex looks like a one-item face, and the shifted tail
+        // looks like an empty list even though two bytes remain.
+        byte[] records = [x, y, 3, 5, 7, 8, 0, 6, 9];
+        string complete = dir.Write("complete.ply", SyntheticFixtures.CreatePlyFile(header, [0, 0, .. records]));
+        string missing = dir.Write("missing.ply", SyntheticFixtures.CreatePlyFile(header, records));
+        using var doc = PlyDocument.Open(complete);
+        foreach (long? maxPoints in new long?[] { null, 1 })
+        {
+            var options = new PclReadOptions { Strict = true, MaxPoints = maxPoints };
+            Assert.Equal(new PclVector3(x, y, 3), Assert.Single(doc.ReadAllPoints(options)).Position);
+        }
+        Assert.Empty(doc.Warnings);
+        Assert.Throws<InvalidDataException>(() => PlyDocument.Open(missing));
+    }
+
+    [Theory]
+    [InlineData("char", 255)]
+    [InlineData("uchar", 3)]
+    [InlineData("uint", 1)]
+    public void Ply_Rejects_Negative_Or_Truncated_Binary_List_Prefix(string type, byte first)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format binary_little_endian 1.0", "element face 1", $"property list {type} int indices",
+            "element vertex 0", "property uchar x", "property uchar y", "property uchar z", "end_header",
+        ], [first]);
+        Assert.Throws<InvalidDataException>(() => PlyDocument.Open(dir.Write("sample.ply", bytes)));
     }
 
     [Theory]

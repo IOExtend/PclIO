@@ -83,7 +83,7 @@ drop points that fail a plausibility rule (see the README), so a scan can yield 
 | EdgeWise | A `.c3db` database node: the count the database declares. A `.c3ptx` file: computed by walking the cluster headers when the file is opened. |
 | LAS | The header count (the extended count in 1.4 and 1.5 when stated). Point reads stop at a valid extended record boundary and fail if the requested records are truncated. |
 | PCD | WIDTH times HEIGHT, validated against POINTS when the file is opened. Points with non-finite coordinates are skipped, so a read can yield fewer points. |
-| PLY | The vertex count the header declares. It is not checked against the vertex data until the vertices are read; a truncated read fails then. Vertices with non-finite coordinates are skipped, so a read can yield fewer points. |
+| PLY | The vertex count the header declares. The minimum binary size is checked at open; ASCII record data is checked during enumeration, including leading records on empty scans unless the caller asks for zero points. Vertices with non-finite coordinates are skipped, so a read can yield fewer points. |
 | PTS | The count declared by the count line of each section (one scan per section, at most 10,000 sections), or counted by scanning lines for headerless files. A lone number inside a section whose count is not reached yet is an error. Points with non-finite coordinates are skipped. |
 | PTX | Total valid returns across all gridded scans. Empty grid cells (0, 0, 0) and non-finite coordinates are skipped. |
 | XYZ | The number of valid data point lines in the file. Non-finite coordinates and comment lines are skipped. |
