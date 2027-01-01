@@ -532,6 +532,7 @@ public sealed class PlyScan : PclScan
     // Stay on the current record and consume through the reader's fixed buffer, not a row-sized string.
     private void SkipAsciiLeadingRecords(StreamReader reader)
     {
+        Span<char> token = stackalloc char[4096];
         foreach (var element in _header.Elements)
         {
             if (element == _vertex) break;
@@ -545,12 +546,16 @@ public sealed class PlyScan : PclScan
                     {
                         int next = SkipAsciiSeparators(reader);
                         if (IsAsciiRecordEnd(next)) throw WrongLeadingValueCount();
+                        int length = 0;
                         do
                         {
-                            reader.Read();
+                            if (length == token.Length)
+                                throw FormatError.Corrupted("PLY value before vertices exceeds 4096 characters.");
+                            token[length++] = (char)reader.Read();
                             next = reader.Peek();
                         }
                         while (next is not (' ' or '\t') && !IsAsciiRecordEnd(next));
+                        _ = ParseNumber(token[..length], property);
                     }
                 }
 
