@@ -3761,6 +3761,31 @@ public sealed class FormatTests
         }
     }
 
+    [Theory]
+    [InlineData("list uchar int indices", "", false)]
+    [InlineData("list uchar int indices", "2 -1 0\n", true)]
+    [InlineData("list uchar float weights", "2 1e-2 -3.5\n", true)]
+    [InlineData("list uchar float weights", "2 1 bad\n", false)]
+    [InlineData("list uchar ushort indices", "1 65536\n", false)]
+    [InlineData("uchar label", "-1\n", false)]
+    [InlineData("double weight", "1.25e-10\n", true)]
+    public void Ply_Ascii_Leading_Values_Must_Match_Declared_Types(string property, string face, bool valid)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format ascii 1.0", "element face 1", "property " + property,
+            "element vertex 1", "property float x", "property float y", "property float z",
+            "element trailing 1", "property float a", "property float b", "property float c", "end_header",
+        ], System.Text.Encoding.ASCII.GetBytes(face + "2 2.5 3.5\n7 8 9\n"));
+        using var doc = PlyDocument.Open(dir.Write("sample.ply", bytes));
+        var points = doc.Scans[0].ReadPoints(new PclReadOptions { Strict = true, MaxPoints = 1 });
+        if (valid)
+            AssertNear(new PclVector3(2, 2.5, 3.5), Assert.Single(points).Position);
+        else
+            Assert.Throws<InvalidDataException>(() => points.ToArray());
+    }
+
     [Fact]
     public void Ply_Ascii_Large_Leading_List_Uses_Bounded_Allocations()
     {
