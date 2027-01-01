@@ -3794,6 +3794,50 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData("", "7 8 9")]
+    [InlineData("element tail 1\nproperty uchar a\nproperty uchar b\nproperty uchar c", "7 8 9\n6")]
+    [InlineData("element tail 1\nproperty list uchar uchar values", "7 8 9\n2 6")]
+    public void Ply_Ascii_List_Checks_All_Widths_Before_First_Point(string tail, string incomplete)
+    {
+        using var dir = new TempDirectory();
+        var header = new List<string>
+        {
+            "ply", "format ascii 1.0", "element face 1", "property list uchar uchar indices",
+            tail.Length == 0 ? "element vertex 2" : "element vertex 1",
+            "property uchar x", "property uchar y", "property uchar z",
+        };
+        if (tail.Length != 0) header.AddRange(tail.Split('\n'));
+        header.Add("end_header");
+        using var missing = Open("missing.ply", "2 2 3\n" + incomplete);
+        using var complete = Open("complete.ply", "0\n2 2 3\n" + (tail.Contains("list") ? "2 8 9" : "7 8 9"));
+        foreach (long? limit in new long?[] { null, 1 })
+        {
+            var options = new PclReadOptions { Strict = true, MaxPoints = limit };
+            using var points = missing.ReadAllPoints(options).GetEnumerator();
+            Assert.Throws<InvalidDataException>(() => points.MoveNext());
+            var actual = complete.ReadAllPoints(options).ToArray();
+            Assert.Equal(tail.Length == 0 && limit == null ? 2 : 1, actual.Length);
+            Assert.Equal(new PclVector3(2, 2, 3), actual[0].Position);
+        }
+
+        PlyDocument Open(string name, string body) => PlyDocument.Open(dir.Write(name,
+            SyntheticFixtures.CreatePlyFile(header.ToArray(), System.Text.Encoding.ASCII.GetBytes(body))));
+    }
+
+    [Fact]
+    public void Ply_Ascii_Long_Scalar_Prefix_Still_Streams()
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format ascii 1.0", "element camera 1", "property float scale",
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z", "end_header",
+        ], System.Text.Encoding.ASCII.GetBytes("0.5" + new string('0', 70000) + "\r\n2 3 4"));
+        using var doc = PlyDocument.Open(dir.Write("camera.ply", bytes));
+        Assert.Equal(new PclVector3(2, 3, 4), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Theory]
     [InlineData("property uchar id", "1\n2 3 4\n")]
     [InlineData("property list uchar int ids", "0\n2 3 4\n\n1 0\n")]
     public void Ply_Ascii_Scalar_Prefix_Streams_And_Propertyless_Rows_Need_No_Value(string property, string body)
@@ -3842,10 +3886,11 @@ public sealed class FormatTests
         using var dir = new TempDirectory();
         byte[] bytes = SyntheticFixtures.CreatePlyFile(
         [
-            "ply", "format ascii 1.0", "element face 1", "property " + property,
+            "ply", "format ascii 1.0", "element prefix 1", "property list uchar int ids",
+            "element face 1", "property " + property,
             "element vertex 1", "property float x", "property float y", "property float z",
             "element trailing 1", "property float a", "property float b", "property float c", "end_header",
-        ], System.Text.Encoding.ASCII.GetBytes(face + "2 2.5 3.5\n7 8 9\n"));
+        ], System.Text.Encoding.ASCII.GetBytes("0\n" + face + "2 2.5 3.5\n7 8 9\n"));
         using var doc = PlyDocument.Open(dir.Write("sample.ply", bytes));
         var points = doc.Scans[0].ReadPoints(new PclReadOptions { Strict = true, MaxPoints = 1 });
         if (valid)
