@@ -3815,6 +3815,38 @@ public sealed class FormatTests
             Assert.Throws<InvalidDataException>(() => points.ToArray());
     }
 
+    [Theory]
+    [InlineData("1\n", false)]
+    [InlineData("0\n", true)]
+    public void Ply_Ascii_Validates_Leading_Lists_With_No_Vertices(string body, bool valid)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", "format ascii 1.0", "element face 1", "property list uchar int indices",
+            "element vertex 0", "property uchar x", "property uchar y", "property uchar z", "end_header",
+        ];
+        using var doc = PlyDocument.Open(dir.Write("sample.ply",
+            SyntheticFixtures.CreatePlyFile(header, System.Text.Encoding.ASCII.GetBytes(body))));
+        var scan = Assert.Single(doc.Scans);
+        Assert.Equal(0, scan.PointCount);
+        var strict = new PclReadOptions { Strict = true };
+        Assert.Empty(scan.ReadPoints(strict with { MaxPoints = 0 }));
+        var unlimited = doc.ReadAllPoints(strict);
+        var limited = scan.ReadPoints(strict with { MaxPoints = 1 });
+        if (valid)
+        {
+            Assert.Empty(unlimited);
+            Assert.Empty(limited);
+            Assert.Empty(doc.Warnings);
+        }
+        else
+        {
+            Assert.Throws<InvalidDataException>(() => limited.ToArray());
+            Assert.Throws<InvalidDataException>(() => unlimited.ToArray());
+        }
+    }
+
     [Fact]
     public void Ply_Ascii_Large_Leading_List_Uses_Bounded_Allocations()
     {

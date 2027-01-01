@@ -485,9 +485,10 @@ public sealed class PlyScan : PclScan
     private IEnumerable<PclPoint> ReadPointsCore(PclReadOptions? options)
     {
         options ??= PclReadOptions.Default;
-        long targetCount = options.MaxPoints ?? PointCount;
-        if (targetCount <= 0) yield break;
-        targetCount = Math.Min(targetCount, PointCount);
+        if (options.MaxPoints == 0) yield break;
+        // Unlike binary lists, leading ASCII records have not yet been checked on an empty scan.
+        if (PointCount == 0 && _header.Data != PlyDocument.PlyData.Ascii) yield break;
+        long targetCount = Math.Min(options.MaxPoints ?? PointCount, PointCount);
         int step = Math.Max(1, options.SubsampleStep);
 
         using var fs = File.OpenRead(FilePath);
