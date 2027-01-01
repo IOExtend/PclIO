@@ -84,6 +84,7 @@ public sealed class PlyDocument : PclDocument
         if (binary) vertexDataLimit = ReserveBinaryRecords(vertexDataLimit, vertex);
         bool reservedTrailingBytes = false;
         long leadingAsciiRows = 0;
+        bool hasLeadingAsciiList = false;
         foreach (var element in header.Elements.AsSpan(0, vertexIndex))
         {
             if (element.Count == 0) continue;
@@ -106,7 +107,11 @@ public sealed class PlyDocument : PclDocument
             {
                 checked
                 {
-                    if (header.Data == PlyData.Ascii) leadingAsciiRows += element.Count;
+                    if (!binary)
+                    {
+                        if (element.Properties.Length > 0) leadingAsciiRows += element.Count;
+                        hasLeadingAsciiList |= element.Properties.Any(p => p.IsList);
+                    }
                     else vertexDataOffset += element.Count * (long)element.Stride;
                 }
             }
@@ -117,13 +122,30 @@ public sealed class PlyDocument : PclDocument
         }
 
         if (binary && vertexDataOffset > vertexDataLimit) throw FormatError.Truncated("vertex data");
+        if (reservedTrailingBytes)
+        {
+            // A suffix can have room for its count prefixes but not for their payloads.
+            fs.Position = vertexDataOffset + vertex.Count * vertex.Stride;
+            foreach (var trailing in header.Elements.AsSpan(vertexIndex + 1))
+            {
+                if (trailing.Properties.Any(p => p.IsList))
+                    SkipBinaryElement(fs, trailing, fs.Length, header.Data == PlyData.LittleEndian);
+                else
+                {
+                    if (fs.Position > ReserveBinaryRecords(fs.Length, trailing))
+                        throw FormatError.Truncated("PLY trailing records");
+                    fs.Position += trailing.Count * trailing.Stride;
+                }
+            }
+        }
+
         long requiredAsciiRows = 0;
-        if (leadingAsciiRows > 0 && vertex.Count > 0)
+        if (hasLeadingAsciiList && vertex.Count > 0)
         {
             try
             {
                 foreach (var trailing in header.Elements.AsSpan(vertexIndex + 1))
-                    requiredAsciiRows = checked(requiredAsciiRows + trailing.Count);
+                    if (trailing.Properties.Length > 0) requiredAsciiRows = checked(requiredAsciiRows + trailing.Count);
                 if (requiredAsciiRows > 0)
                     requiredAsciiRows = checked(requiredAsciiRows + vertex.Count + leadingAsciiRows);
             }
@@ -174,7 +196,7 @@ public sealed class PlyDocument : PclDocument
                 }
 
                 long bytes = count * property.Size;
-                if (bytes > limit - fs.Position) throw FormatError.Truncated("PLY element before vertices");
+                if (bytes > limit - fs.Position) throw FormatError.Truncated("PLY binary element");
                 if (bytes <= scratch.Length) fs.ReadExactly(scratch[..(int)bytes]);
                 else fs.Position += bytes;
             }
@@ -566,25 +588,25 @@ public sealed class PlyScan : PclScan
         if (remaining > fs.Length - fs.Position) throw FormatError.Truncated("PLY ASCII records");
 
         Span<byte> buffer = stackalloc byte[4096];
-        byte last = (byte)'\n';
+        bool hasValue = false;
         int read;
         while ((read = fs.Read(buffer)) != 0)
         {
             var data = buffer[..read];
-            if (last == '\r' && data[0] == '\n') data = data[1..];
-            last = buffer[read - 1];
-            int end;
-            while ((end = data.IndexOfAny((byte)'\r', (byte)'\n')) >= 0)
+            while (!data.IsEmpty)
             {
-                bool cr = data[end] == '\r';
+                int end = data.IndexOfAny((byte)'\r', (byte)'\n');
+                var part = end < 0 ? data : data[..end];
+                hasValue |= part.ContainsAnyExcept((byte)' ', (byte)'\t');
+                if (end < 0) break;
+                if (hasValue && --remaining == 0) return;
+                hasValue = false;
                 data = data[(end + 1)..];
-                if (cr && !data.IsEmpty && data[0] == '\n') data = data[1..];
-                if (--remaining == 0) return;
             }
         }
 
-        // The last record need not have a line terminator.
-        if (remaining != 1 || last is (byte)'\r' or (byte)'\n') throw FormatError.Truncated("PLY ASCII records");
+        // CRLF contributes only one nonblank row, even across buffer boundaries.
+        if (remaining != 1 || !hasValue) throw FormatError.Truncated("PLY ASCII records");
     }
 
     // Stay on the current record and consume through the reader's fixed buffer, not a row-sized string.
