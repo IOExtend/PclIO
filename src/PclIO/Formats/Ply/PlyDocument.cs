@@ -109,7 +109,7 @@ public sealed class PlyDocument : PclDocument
                 {
                     if (!binary)
                     {
-                        if (element.Properties.Length > 0) leadingAsciiRows += element.Count;
+                        leadingAsciiRows += element.Count;
                         hasLeadingAsciiList |= element.Properties.Any(p => p.IsList);
                     }
                     else vertexDataOffset += element.Count * (long)element.Stride;
@@ -139,22 +139,6 @@ public sealed class PlyDocument : PclDocument
             }
         }
 
-        long requiredAsciiRows = 0;
-        if (hasLeadingAsciiList && vertex.Count > 0)
-        {
-            try
-            {
-                foreach (var trailing in header.Elements.AsSpan(vertexIndex + 1))
-                    if (trailing.Properties.Length > 0) requiredAsciiRows = checked(requiredAsciiRows + trailing.Count);
-                if (requiredAsciiRows > 0)
-                    requiredAsciiRows = checked(requiredAsciiRows + vertex.Count + leadingAsciiRows);
-            }
-            catch (OverflowException)
-            {
-                throw FormatError.Corrupted("PLY ASCII record counts overflow.");
-            }
-        }
-
         var document = new PlyDocument(path, fs.Length, header.Version, header.Data switch
         {
             PlyData.Ascii => "ascii",
@@ -163,7 +147,7 @@ public sealed class PlyDocument : PclDocument
         });
 
         string name = Path.GetFileNameWithoutExtension(path);
-        document._scans.Add(new PlyScan("0", name, vertex.Count, path, header, vertex, vertexDataOffset, requiredAsciiRows, document));
+        document._scans.Add(new PlyScan("0", name, vertex.Count, path, header, vertex, vertexDataOffset, hasLeadingAsciiList, document));
         return document;
     }
 
@@ -436,7 +420,7 @@ public sealed class PlyScan : PclScan
     private readonly PlyDocument.PlyHeader _header;
     private readonly PlyDocument.PlyElement _vertex;
     private readonly long _vertexDataOffset;
-    private readonly long _requiredAsciiRows;
+    private readonly bool _hasLeadingAsciiList;
     private readonly int _x;
     private readonly int _y;
     private readonly int _z;
@@ -450,7 +434,7 @@ public sealed class PlyScan : PclScan
     private readonly int _normalZ;
 
     internal PlyScan(string id, string name, long pointCount, string filePath,
-        PlyDocument.PlyHeader header, PlyDocument.PlyElement vertex, long vertexDataOffset, long requiredAsciiRows,
+        PlyDocument.PlyHeader header, PlyDocument.PlyElement vertex, long vertexDataOffset, bool hasLeadingAsciiList,
         PlyDocument? document = null)
     {
         Id = id;
@@ -460,7 +444,7 @@ public sealed class PlyScan : PclScan
         _header = header;
         _vertex = vertex;
         _vertexDataOffset = vertexDataOffset;
-        _requiredAsciiRows = requiredAsciiRows;
+        _hasLeadingAsciiList = hasLeadingAsciiList;
         _x = Find("x");
         _y = Find("y");
         _z = Find("z");
@@ -520,14 +504,17 @@ public sealed class PlyScan : PclScan
         if (_header.Data == PlyDocument.PlyData.Ascii)
         {
             fs.Position = _header.DataStart;
-            if (_requiredAsciiRows > 0)
-            {
-                CheckAsciiRecordCount(fs, _requiredAsciiRows);
-                fs.Position = _header.DataStart;
-            }
             using var reader = new StreamReader(fs, System.Text.Encoding.ASCII, detectEncodingFromByteOrderMarks: false,
                 bufferSize: 65536, leaveOpen: true);
-            SkipAsciiLeadingRecords(reader);
+            if (_hasLeadingAsciiList)
+            {
+                // A vertex may itself be a valid list. Check the entire layout before even a
+                // limited read can mistake the next vertex or a suffix record for point zero.
+                CheckAsciiLayout(reader);
+                reader.DiscardBufferedData();
+                fs.Position = _header.DataStart;
+            }
+            SkipAsciiPrefix(reader);
             // The limit counts returned points, so a step or skipped vertices read past it.
             for (long i = 0; i < PointCount; i++)
             {
@@ -581,66 +568,56 @@ public sealed class PlyScan : PclScan
         }
     }
 
-    // A vertex can match the leading record's schema. Before returning points, check that
-    // all declared rows fit when there are records on both sides of the vertices.
-    private static void CheckAsciiRecordCount(FileStream fs, long remaining)
+    // Preserve the scalar-only fast path: ignored rows need neither parsing nor a line-sized string.
+    private void SkipAsciiPrefix(StreamReader reader)
     {
-        if (remaining > fs.Length - fs.Position) throw FormatError.Truncated("PLY ASCII records");
-
-        Span<byte> buffer = stackalloc byte[4096];
-        bool hasValue = false;
-        int read;
-        while ((read = fs.Read(buffer)) != 0)
-        {
-            var data = buffer[..read];
-            while (!data.IsEmpty)
-            {
-                int end = data.IndexOfAny((byte)'\r', (byte)'\n');
-                var part = end < 0 ? data : data[..end];
-                hasValue |= part.ContainsAnyExcept((byte)' ', (byte)'\t');
-                if (end < 0) break;
-                if (hasValue && --remaining == 0) return;
-                hasValue = false;
-                data = data[(end + 1)..];
-            }
-        }
-
-        // CRLF contributes only one nonblank row, even across buffer boundaries.
-        if (remaining != 1 || !hasValue) throw FormatError.Truncated("PLY ASCII records");
-    }
-
-    // Stay on the current record and consume through the reader's fixed buffer, not a row-sized string.
-    private void SkipAsciiLeadingRecords(StreamReader reader)
-    {
-        Span<char> token = stackalloc char[4096];
         foreach (var element in _header.Elements)
         {
             if (element == _vertex) break;
             for (long row = 0; row < element.Count; row++)
             {
-                if (reader.Peek() < 0) throw FormatError.Truncated("PLY element before vertices");
+                int next = reader.Read();
+                if (next < 0) throw FormatError.Truncated("PLY element before vertices");
+                while (!IsAsciiRecordEnd(next)) next = reader.Read();
+                if (next == '\r' && reader.Peek() == '\n') reader.Read();
+            }
+        }
+    }
+
+    // Stay on the current record and consume through the reader's fixed buffer, not a row-sized string.
+    private void CheckAsciiLayout(StreamReader reader)
+    {
+        bool leading = true;
+        Span<char> token = stackalloc char[4096];
+        foreach (var element in _header.Elements)
+        {
+            if (element == _vertex) leading = false;
+            for (long row = 0; row < element.Count; row++)
+            {
+                if (reader.Peek() < 0) throw FormatError.Truncated("PLY ASCII record");
                 foreach (var property in element.Properties)
                 {
                     long count = property.ListCount is { } prefix ? ReadAsciiListCount(reader, prefix) : 1;
                     for (long i = 0; i < count; i++)
                     {
                         int next = SkipAsciiSeparators(reader);
-                        if (IsAsciiRecordEnd(next)) throw WrongLeadingValueCount();
+                        if (IsAsciiRecordEnd(next)) throw WrongAsciiValueCount();
                         int length = 0;
                         do
                         {
-                            if (length == token.Length)
+                            if (leading && length == token.Length)
                                 throw FormatError.Corrupted("PLY value before vertices exceeds 4096 characters.");
-                            token[length++] = (char)reader.Read();
+                            if (leading) token[length++] = (char)next;
+                            reader.Read();
                             next = reader.Peek();
                         }
                         while (next is not (' ' or '\t') && !IsAsciiRecordEnd(next));
-                        _ = ParseNumber(token[..length], property);
+                        if (leading) _ = ParseNumber(token[..length], property);
                     }
                 }
 
                 int end = SkipAsciiSeparators(reader);
-                if (!IsAsciiRecordEnd(end)) throw WrongLeadingValueCount();
+                if (!IsAsciiRecordEnd(end)) throw WrongAsciiValueCount();
                 if (end >= 0) reader.Read();
                 if (end == '\r' && reader.Peek() == '\n') reader.Read();
             }
@@ -687,8 +664,8 @@ public sealed class PlyScan : PclScan
 
     private static bool IsAsciiRecordEnd(int next) => next is -1 or '\r' or '\n';
 
-    private static InvalidDataException WrongLeadingValueCount() =>
-        FormatError.Corrupted("PLY line before vertices holds the wrong number of values.");
+    private static InvalidDataException WrongAsciiValueCount() =>
+        FormatError.Corrupted("PLY ASCII line holds the wrong number of values.");
 
     // Parses one ASCII vertex line with exactly one value per property.
     private PclPoint ParseAsciiVertex(ReadOnlySpan<char> line, double[] numbers, out bool valid)
