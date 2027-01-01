@@ -3710,7 +3710,7 @@ public sealed class FormatTests
     }
 
     [Fact]
-    public void Ply_Variable_Element_Before_Vertices_Is_Not_Read()
+    public void Ply_Ascii_List_Before_Vertices_Is_Skipped()
     {
         using var dir = new TempDirectory();
         byte[] bytes = SyntheticFixtures.CreatePlyFile(
@@ -3728,7 +3728,47 @@ public sealed class FormatTests
             "1 2 3",
         ], []);
 
-        Assert.Throws<NotSupportedException>(() => PlyDocument.Open(dir.Write("sample.ply", bytes)));
+        var scan = PlyDocument.Open(dir.Write("sample.ply", bytes)).Scans[0];
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(scan.ReadPoints(NoTransform)).Position);
+    }
+
+    [Theory]
+    [InlineData("binary_little_endian", true)]
+    [InlineData("binary_big_endian", false)]
+    public void Ply_Skips_Mixed_Binary_Lists_Before_Vertices(string format, bool littleEndian)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", $"format {format} 1.0", "element camera 1", "property double focal",
+            "element face 2", "property uchar tag", "property list ushort int indices",
+            "property list char float weights", "property uchar end",
+            "element vertex 2", "property uchar x", "property uchar y", "property uchar z", "end_header",
+        ];
+        // Camera, 65 indices (larger than the scratch buffer), empty weights,
+        // then no indices and one weight. Counts and payloads are interleaved.
+        byte[] body = new byte[8 + 5 + 65 * 4 + 5 + 4 + 6];
+        body[littleEndian ? 9 : 10] = 65;
+        body[^12] = 1;
+        new byte[] { 1, 2, 3, 4, 5, 6 }.CopyTo(body, body.Length - 6);
+        var scan = PlyDocument.Open(dir.Write("sample.ply", SyntheticFixtures.CreatePlyFile(header, body))).Scans[0];
+        AssertNear(new PclVector3(1, 2, 3), Assert.Single(scan.ReadPoints(new PclReadOptions { MaxPoints = 1 })).Position);
+        AssertNear(new PclVector3(4, 5, 6), scan.ReadPoints(NoTransform).Last().Position);
+    }
+
+    [Theory]
+    [InlineData("char", 255)]
+    [InlineData("uchar", 3)]
+    [InlineData("uint", 1)]
+    public void Ply_Rejects_Negative_Or_Truncated_Binary_List_Prefix(string type, byte first)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format binary_little_endian 1.0", "element face 1", $"property list {type} int indices",
+            "element vertex 0", "property uchar x", "property uchar y", "property uchar z", "end_header",
+        ], [first]);
+        Assert.Throws<InvalidDataException>(() => PlyDocument.Open(dir.Write("sample.ply", bytes)));
     }
 
     [Theory]
