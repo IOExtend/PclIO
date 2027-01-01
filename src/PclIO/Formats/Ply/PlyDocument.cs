@@ -64,8 +64,9 @@ public sealed class PlyDocument : PclDocument
         using var fs = File.OpenRead(path);
         var header = ReadHeader(fs);
 
-        var vertex = header.Elements.FirstOrDefault(e => e.Name.Equals("vertex", StringComparison.Ordinal));
-        if (vertex == null) throw FormatError.Unsupported("PLY file has no vertex element.");
+        int vertexIndex = Array.FindIndex(header.Elements, e => e.Name.Equals("vertex", StringComparison.Ordinal));
+        if (vertexIndex < 0) throw FormatError.Unsupported("PLY file has no vertex element.");
+        var vertex = header.Elements[vertexIndex];
 
         int x = Find(vertex, "x");
         int y = Find(vertex, "y");
@@ -78,16 +79,26 @@ public sealed class PlyDocument : PclDocument
 
         // ASCII leading records are checked when read. Binary lists must be scanned to locate the vertices.
         long vertexDataOffset = header.DataStart;
+        long vertexDataLimit = fs.Length;
+        bool binary = header.Data != PlyData.Ascii;
+        if (binary) vertexDataLimit = ReserveBinaryRecords(vertexDataLimit, vertex);
+        bool reservedTrailingBytes = false;
         long leadingAsciiRows = 0;
-        foreach (var element in header.Elements)
+        foreach (var element in header.Elements.AsSpan(0, vertexIndex))
         {
-            if (element == vertex) break;
             if (element.Count == 0) continue;
-            if (header.Data != PlyData.Ascii && element.Properties.Any(p => p.IsList))
+            if (binary && element.Properties.Any(p => p.IsList))
             {
-                if (vertexDataOffset > fs.Length) throw FormatError.Truncated("PLY element before vertices");
+                if (!reservedTrailingBytes)
+                {
+                    // A corrupt list must not borrow space from the vertices or the declared suffix.
+                    foreach (var trailing in header.Elements.AsSpan(vertexIndex + 1))
+                        vertexDataLimit = ReserveBinaryRecords(vertexDataLimit, trailing);
+                    reservedTrailingBytes = true;
+                }
+                if (vertexDataOffset > vertexDataLimit) throw FormatError.Truncated("PLY element before vertices");
                 fs.Position = vertexDataOffset;
-                SkipBinaryElement(fs, element, header.Data == PlyData.LittleEndian);
+                SkipBinaryElement(fs, element, vertexDataLimit, header.Data == PlyData.LittleEndian);
                 vertexDataOffset = fs.Position;
                 continue;
             }
@@ -105,20 +116,7 @@ public sealed class PlyDocument : PclDocument
             }
         }
 
-        if (header.Data != PlyData.Ascii)
-        {
-            if (vertexDataOffset > fs.Length) throw FormatError.Truncated("vertex data");
-            long need;
-            try
-            {
-                checked { need = vertex.Count * (long)vertex.Stride; }
-            }
-            catch (OverflowException)
-            {
-                throw FormatError.Corrupted("PLY vertices declare more bytes than can be counted.");
-            }
-            if (need > fs.Length - vertexDataOffset) throw FormatError.Truncated("vertex data");
-        }
+        if (binary && vertexDataOffset > vertexDataLimit) throw FormatError.Truncated("vertex data");
 
         var document = new PlyDocument(path, fs.Length, header.Version, header.Data switch
         {
@@ -132,11 +130,20 @@ public sealed class PlyDocument : PclDocument
         return document;
     }
 
+    private static long ReserveBinaryRecords(long limit, PlyElement element)
+    {
+        int minimumStride = element.Stride;
+        foreach (var property in element.Properties)
+            minimumStride += property.ListCount?.Size ?? 0;
+        if (minimumStride == 0) return limit;
+        if (element.Count > limit / minimumStride) throw FormatError.Truncated("PLY binary records");
+        return limit - element.Count * minimumStride;
+    }
+
     // Consume short fields through the stream buffer; seek over large lists without allocating their payload.
-    private static void SkipBinaryElement(FileStream fs, PlyElement element, bool littleEndian)
+    private static void SkipBinaryElement(FileStream fs, PlyElement element, long limit, bool littleEndian)
     {
         Span<byte> scratch = stackalloc byte[256];
-        long length = fs.Length;
         for (long i = 0; i < element.Count; i++)
         {
             foreach (var property in element.Properties)
@@ -145,14 +152,14 @@ public sealed class PlyDocument : PclDocument
                 if (property.ListCount is { } prefix)
                 {
                     if (prefix.IsFloat) throw FormatError.Unsupported("PLY list counts must be integers.");
-                    if (length - fs.Position < prefix.Size) throw FormatError.Truncated("PLY list count");
+                    if (limit - fs.Position < prefix.Size) throw FormatError.Truncated("PLY list count");
                     fs.ReadExactly(scratch[..prefix.Size]);
                     count = (long)PlyScan.ReadValue(scratch[..prefix.Size], prefix, littleEndian);
                     if (count < 0) throw FormatError.Corrupted("PLY list count is negative.");
                 }
 
                 long bytes = count * property.Size;
-                if (bytes > length - fs.Position) throw FormatError.Truncated("PLY element before vertices");
+                if (bytes > limit - fs.Position) throw FormatError.Truncated("PLY element before vertices");
                 if (bytes <= scratch.Length) fs.ReadExactly(scratch[..(int)bytes]);
                 else fs.Position += bytes;
             }

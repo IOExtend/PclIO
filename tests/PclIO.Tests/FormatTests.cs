@@ -3843,6 +3843,30 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData("binary_little_endian", 1, 0, false)]
+    [InlineData("binary_big_endian", 0, 1, false)]
+    [InlineData("binary_little_endian", 1, 0, true)]
+    [InlineData("binary_big_endian", 0, 1, true)]
+    public void Ply_Binary_Leading_List_Leaves_Room_For_Trailing_Records(string format, byte x, byte y, bool trailingList)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", $"format {format} 1.0", "element face 1", "property list ushort uchar indices",
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z",
+            "element trailing 1", "property uchar a", "property uchar b",
+            trailingList ? "property list uchar uchar c" : "property uchar c", "end_header",
+        ];
+        byte[] records = [x, y, 3, 7, 8, trailingList ? (byte)0 : (byte)9];
+        string missing = dir.Write("missing.ply", SyntheticFixtures.CreatePlyFile(header, records));
+        string complete = dir.Write("complete.ply", SyntheticFixtures.CreatePlyFile(header, [0, 0, .. records]));
+        using var doc = PlyDocument.Open(complete);
+        Assert.Equal(new PclVector3(x, y, 3), Assert.Single(doc.ReadAllPoints()).Position);
+        Assert.Empty(doc.Warnings);
+        Assert.Throws<InvalidDataException>(() => PlyDocument.Open(missing));
+    }
+
+    [Theory]
     [InlineData("char", 255)]
     [InlineData("uchar", 3)]
     [InlineData("uint", 1)]
