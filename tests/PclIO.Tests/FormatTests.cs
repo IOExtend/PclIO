@@ -3775,19 +3775,58 @@ public sealed class FormatTests
             "element trailing 1", "property uchar a", "property uchar b", "property uchar c", "end_header",
         ];
         string records = "2 2 3" + new string(' ', padding) + newline + "7 8 9";
-        using var missing = Open("missing.ply", records);
-        using var complete = Open("complete.ply", "1 0" + newline + records);
-        foreach (long? limit in new long?[] { null, 1 })
+        foreach (string suffix in new[] { "", newline + newline, newline + " \t ", newline + " \t " + newline })
         {
-            var options = new PclReadOptions { Strict = true, MaxPoints = limit };
-            Assert.Equal(new PclVector3(2, 2, 3), Assert.Single(complete.ReadAllPoints(options)).Position);
-            Assert.Empty(complete.Warnings);
-            using var points = missing.ReadAllPoints(options).GetEnumerator();
-            Assert.Throws<InvalidDataException>(() => points.MoveNext());
+            using var missing = Open("missing.ply", records + suffix);
+            using var complete = Open("complete.ply", "1 0" + newline + records + suffix);
+            foreach (long? limit in new long?[] { null, 1 })
+            {
+                var options = new PclReadOptions { Strict = true, MaxPoints = limit };
+                Assert.Equal(new PclVector3(2, 2, 3), Assert.Single(complete.ReadAllPoints(options)).Position);
+                Assert.Empty(complete.Warnings);
+                using var points = missing.ReadAllPoints(options).GetEnumerator();
+                Assert.Throws<InvalidDataException>(() => points.MoveNext());
+            }
         }
 
         PlyDocument Open(string name, string body) => PlyDocument.Open(dir.Write(name,
             SyntheticFixtures.CreatePlyFile(header, System.Text.Encoding.ASCII.GetBytes(body))));
+    }
+
+    [Theory]
+    [InlineData("property uchar id", "1\n2 3 4\n")]
+    [InlineData("property list uchar int ids", "0\n2 3 4\n\n1 0\n")]
+    public void Ply_Ascii_Scalar_Prefix_Streams_And_Propertyless_Rows_Need_No_Value(string property, string body)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format ascii 1.0", "element prefix 1", property,
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z",
+            "element empty 1", "element face 1", "property list uchar int indices", "end_header",
+        ], System.Text.Encoding.ASCII.GetBytes(body));
+        using var doc = PlyDocument.Open(dir.Write("sample.ply", bytes));
+        Assert.Equal(new PclVector3(2, 3, 4), Assert.Single(doc.ReadAllPoints()).Position);
+    }
+
+    [Theory]
+    [InlineData("binary_little_endian", 1, 0)]
+    [InlineData("binary_big_endian", 0, 1)]
+    public void Ply_Binary_Leading_List_Leaves_Room_For_Actual_Trailing_List_Items(string format, byte x, byte y)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", $"format {format} 1.0", "element face 1", "property list ushort uchar indices",
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z",
+            "element tail 1", "property list uchar uchar data", "end_header",
+        ];
+        // Without the face, the apparent vertex is (3,7,8). The count byte fits but its nine items do not.
+        byte[] records = [x, y, 3, 3, 7, 8, 9];
+        using var doc = PlyDocument.Open(dir.Write("complete.ply", SyntheticFixtures.CreatePlyFile(header, [x, y, 0, .. records])));
+        Assert.Equal(new PclVector3(x, y, 3), Assert.Single(doc.ReadAllPoints()).Position);
+        string missing = dir.Write("missing.ply", SyntheticFixtures.CreatePlyFile(header, records));
+        Assert.Throws<InvalidDataException>(() => PlyDocument.Open(missing));
     }
 
     [Theory]
