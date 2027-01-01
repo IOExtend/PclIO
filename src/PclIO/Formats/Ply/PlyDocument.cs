@@ -15,7 +15,7 @@ namespace PclIO.Formats.Ply;
 /// <para>
 /// Not read (reported with <see cref="NotSupportedException"/> when the file is opened): files without a vertex
 /// element or without x, y and z properties, and vertex elements with list properties.
-/// Binary lists preceding the vertices require integer counts.
+/// Lists preceding the vertices require integer counts, checked at open for binary files and during ASCII reads.
 /// </para>
 /// </remarks>
 public sealed class PlyDocument : PclDocument
@@ -76,9 +76,9 @@ public sealed class PlyDocument : PclDocument
         if (vertex.Properties.Any(p => p.IsList))
             throw FormatError.Unsupported("PLY vertex element has list properties.");
 
-        // ASCII records occupy one line each. Binary lists require reading their counts once.
+        // ASCII leading records are checked when read. Binary lists must be scanned to locate the vertices.
         long vertexDataOffset = header.DataStart;
-        long vertexLineSkip = 0;
+        long leadingAsciiRows = 0;
         foreach (var element in header.Elements)
         {
             if (element == vertex) break;
@@ -95,16 +95,14 @@ public sealed class PlyDocument : PclDocument
             {
                 checked
                 {
-                    if (header.Data == PlyData.Ascii) vertexLineSkip += element.Count;
+                    if (header.Data == PlyData.Ascii) leadingAsciiRows += element.Count;
                     else vertexDataOffset += element.Count * (long)element.Stride;
                 }
             }
             catch (OverflowException)
             {
-                throw FormatError.Corrupted("PLY elements declare more bytes than can be counted.");
+                throw FormatError.Corrupted("PLY element sizes before vertices overflow.");
             }
-            if (vertexDataOffset < 0 || vertexLineSkip < 0)
-                throw FormatError.Corrupted("PLY elements declare more bytes than can be counted.");
         }
 
         if (header.Data != PlyData.Ascii)
@@ -130,7 +128,7 @@ public sealed class PlyDocument : PclDocument
         });
 
         string name = Path.GetFileNameWithoutExtension(path);
-        document._scans.Add(new PlyScan("0", name, vertex.Count, path, header, vertex, vertexDataOffset, vertexLineSkip, document));
+        document._scans.Add(new PlyScan("0", name, vertex.Count, path, header, vertex, vertexDataOffset, document));
         return document;
     }
 
@@ -394,7 +392,6 @@ public sealed class PlyScan : PclScan
     private readonly PlyDocument.PlyHeader _header;
     private readonly PlyDocument.PlyElement _vertex;
     private readonly long _vertexDataOffset;
-    private readonly long _vertexLineSkip;
     private readonly int _x;
     private readonly int _y;
     private readonly int _z;
@@ -408,7 +405,7 @@ public sealed class PlyScan : PclScan
     private readonly int _normalZ;
 
     internal PlyScan(string id, string name, long pointCount, string filePath,
-        PlyDocument.PlyHeader header, PlyDocument.PlyElement vertex, long vertexDataOffset, long vertexLineSkip,
+        PlyDocument.PlyHeader header, PlyDocument.PlyElement vertex, long vertexDataOffset,
         PlyDocument? document = null)
     {
         Id = id;
@@ -418,7 +415,6 @@ public sealed class PlyScan : PclScan
         _header = header;
         _vertex = vertex;
         _vertexDataOffset = vertexDataOffset;
-        _vertexLineSkip = vertexLineSkip;
         _x = Find("x");
         _y = Find("y");
         _z = Find("z");
@@ -457,7 +453,8 @@ public sealed class PlyScan : PclScan
     /// <see cref="PclReadOptions.Blocks"/> and <see cref="PclReadOptions.MaxDegreeOfParallelism"/> are ignored:
     /// the vertex stream has no independent blocks to select or decode in parallel.
     /// </remarks>
-    /// <exception cref="InvalidDataException">The vertex data is truncated or malformed.</exception>
+    /// <exception cref="InvalidDataException">The vertex data or a preceding ASCII record is truncated or malformed.</exception>
+    /// <exception cref="NotSupportedException">A preceding ASCII list declares a non-integer count type.</exception>
     public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null) =>
         PclReadOptions.ReadFiltered(options, ReadPointsCore);
 
@@ -478,8 +475,7 @@ public sealed class PlyScan : PclScan
             fs.Position = _header.DataStart;
             using var reader = new StreamReader(fs, System.Text.Encoding.ASCII, detectEncodingFromByteOrderMarks: false,
                 bufferSize: 65536, leaveOpen: true);
-            for (long s = 0; s < _vertexLineSkip; s++)
-                if (reader.ReadLine() == null) throw FormatError.Truncated("vertex data");
+            SkipAsciiLeadingRecords(reader);
             // The limit counts returned points, so a step or skipped vertices read past it.
             for (long i = 0; i < PointCount; i++)
             {
@@ -532,6 +528,82 @@ public sealed class PlyScan : PclScan
             }
         }
     }
+
+    // Stay on the current record and consume through the reader's fixed buffer, not a row-sized string.
+    private void SkipAsciiLeadingRecords(StreamReader reader)
+    {
+        foreach (var element in _header.Elements)
+        {
+            if (element == _vertex) break;
+            for (long row = 0; row < element.Count; row++)
+            {
+                if (reader.Peek() < 0) throw FormatError.Truncated("PLY element before vertices");
+                foreach (var property in element.Properties)
+                {
+                    long count = property.ListCount is { } prefix ? ReadAsciiListCount(reader, prefix) : 1;
+                    for (long i = 0; i < count; i++)
+                    {
+                        int next = SkipAsciiSeparators(reader);
+                        if (IsAsciiRecordEnd(next)) throw WrongLeadingValueCount();
+                        do
+                        {
+                            reader.Read();
+                            next = reader.Peek();
+                        }
+                        while (next is not (' ' or '\t') && !IsAsciiRecordEnd(next));
+                    }
+                }
+
+                int end = SkipAsciiSeparators(reader);
+                if (!IsAsciiRecordEnd(end)) throw WrongLeadingValueCount();
+                if (end >= 0) reader.Read();
+                if (end == '\r' && reader.Peek() == '\n') reader.Read();
+            }
+        }
+    }
+
+    private static long ReadAsciiListCount(StreamReader reader, PlyDocument.PlyProperty prefix)
+    {
+        if (prefix.IsFloat) throw FormatError.Unsupported("PLY list counts must be integers.");
+        int next = SkipAsciiSeparators(reader);
+        bool negative = next == '-';
+        if (next is '+' or '-')
+        {
+            reader.Read();
+            next = reader.Peek();
+        }
+        if (next is < '0' or > '9') throw InvalidCount();
+
+        long count = 0;
+        long max = IntegerRange(prefix).Max; // PLY count types are at most 32 bits.
+        do
+        {
+            count = count * 10 + (next - '0');
+            if (count > max) throw InvalidCount();
+            reader.Read();
+            next = reader.Peek();
+        }
+        while (next is >= '0' and <= '9');
+
+        if ((negative && count != 0) || (next is not (' ' or '\t') && !IsAsciiRecordEnd(next)))
+            throw InvalidCount();
+        return count;
+
+        static InvalidDataException InvalidCount() =>
+            FormatError.Corrupted("PLY list count is not a nonnegative integer in its declared range.");
+    }
+
+    private static int SkipAsciiSeparators(StreamReader reader)
+    {
+        int next;
+        while ((next = reader.Peek()) is ' ' or '\t') reader.Read();
+        return next;
+    }
+
+    private static bool IsAsciiRecordEnd(int next) => next is -1 or '\r' or '\n';
+
+    private static InvalidDataException WrongLeadingValueCount() =>
+        FormatError.Corrupted("PLY line before vertices holds the wrong number of values.");
 
     // Parses one ASCII vertex line with exactly one value per property.
     private PclPoint ParseAsciiVertex(ReadOnlySpan<char> line, double[] numbers, out bool valid)

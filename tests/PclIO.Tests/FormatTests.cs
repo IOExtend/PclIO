@@ -3733,6 +3733,67 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData("1 0\n", true)]
+    [InlineData("", false)]
+    [InlineData("3 0 1\n", false)]
+    [InlineData("256\n", false)]
+    [InlineData("-1\n", false)]
+    [InlineData("1.0 0\n", false)]
+    public void Ply_Ascii_Leading_List_Cannot_Shift_Vertices_Into_Trailing_Element(string face, bool valid)
+    {
+        using var dir = new TempDirectory();
+        byte[] bytes = SyntheticFixtures.CreatePlyFile(
+        [
+            "ply", "format ascii 1.0", "element face 1", "property list uchar int indices",
+            "element vertex 1", "property float x", "property float y", "property float z",
+            "element trailing 1", "property float a", "property float b", "property float c", "end_header",
+        ], System.Text.Encoding.ASCII.GetBytes(face + "1 2 3\n7 8 9\n"));
+        using var doc = PlyDocument.Open(dir.Write("sample.ply", bytes));
+        var points = doc.Scans[0].ReadPoints(new PclReadOptions { Strict = true, MaxPoints = 1 });
+        if (valid)
+        {
+            AssertNear(new PclVector3(1, 2, 3), Assert.Single(points).Position);
+            Assert.Empty(doc.Warnings);
+        }
+        else
+        {
+            Assert.Throws<InvalidDataException>(() => points.ToArray());
+        }
+    }
+
+    [Fact]
+    public void Ply_Ascii_Large_Leading_List_Uses_Bounded_Allocations()
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", "format ascii 1.0", "element face 1", "property list uint int indices",
+            "element vertex 1", "property float x", "property float y", "property float z", "end_header",
+        ];
+        const int itemCount = 1 << 20;
+        string large = FormattableString.Invariant($"{itemCount} ") + string.Concat(Enumerable.Repeat("0 ", itemCount));
+        using var shortDoc = PlyDocument.Open(Write("short.ply", "1 0"));
+        using var largeDoc = PlyDocument.Open(Write("large.ply", large));
+        var options = new PclReadOptions { MaxPoints = 1 };
+        _ = shortDoc.Scans[0].ReadPoints(options).Single();
+        _ = largeDoc.Scans[0].ReadPoints(options).Single();
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var shortPoint = shortDoc.Scans[0].ReadPoints(options).Single();
+        long shortBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var largePoint = largeDoc.Scans[0].ReadPoints(options).Single();
+        long largeBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        AssertNear(new PclVector3(1, 2, 3), shortPoint.Position);
+        Assert.Equal(shortPoint, largePoint);
+        Assert.True(largeBytes <= shortBytes + 64 * 1024, $"Short list: {shortBytes} bytes; large list: {largeBytes} bytes.");
+
+        string Write(string name, string face) => dir.Write(name, SyntheticFixtures.CreatePlyFile(header,
+            System.Text.Encoding.ASCII.GetBytes(face + "\r\n1 2 3")));
+    }
+
+    [Theory]
     [InlineData("binary_little_endian", true)]
     [InlineData("binary_big_endian", false)]
     public void Ply_Skips_Mixed_Binary_Lists_Before_Vertices(string format, bool littleEndian)
