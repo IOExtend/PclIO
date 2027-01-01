@@ -16,6 +16,7 @@ namespace PclIO.Formats.Ply;
 /// Not read (reported with <see cref="NotSupportedException"/> when the file is opened): files without a vertex
 /// element or without x, y and z properties, and vertex elements with list properties.
 /// Lists preceding the vertices require integer counts, checked at open for binary files and during ASCII reads.
+/// A binary layout with a leading list must account for every byte after the header.
 /// </para>
 /// </remarks>
 public sealed class PlyDocument : PclDocument
@@ -137,6 +138,9 @@ public sealed class PlyDocument : PclDocument
                     fs.Position += trailing.Count * trailing.Stride;
                 }
             }
+            // A shifted vertex offset can still make the trailing lists fit while leaving bytes unclaimed.
+            if (fs.Position != fs.Length)
+                throw FormatError.Corrupted("PLY binary records do not reach the end of the file.");
         }
 
         var document = new PlyDocument(path, fs.Length, header.Version, header.Data switch

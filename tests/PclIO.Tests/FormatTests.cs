@@ -4012,6 +4012,33 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData("binary_little_endian", 1, 0)]
+    [InlineData("binary_big_endian", 0, 1)]
+    public void Ply_Binary_Leading_List_Rejects_Shifted_Tail_With_Unclaimed_Bytes(string format, byte x, byte y)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", $"format {format} 1.0", "element face 1", "property list ushort uchar indices",
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z",
+            "element trailing 1", "property list uchar uchar values", "end_header",
+        ];
+        // Without the empty face, the vertex looks like a one-item face, and the shifted tail
+        // looks like an empty list even though two bytes remain.
+        byte[] records = [x, y, 3, 5, 7, 8, 0, 6, 9];
+        string complete = dir.Write("complete.ply", SyntheticFixtures.CreatePlyFile(header, [0, 0, .. records]));
+        string missing = dir.Write("missing.ply", SyntheticFixtures.CreatePlyFile(header, records));
+        using var doc = PlyDocument.Open(complete);
+        foreach (long? maxPoints in new long?[] { null, 1 })
+        {
+            var options = new PclReadOptions { Strict = true, MaxPoints = maxPoints };
+            Assert.Equal(new PclVector3(x, y, 3), Assert.Single(doc.ReadAllPoints(options)).Position);
+        }
+        Assert.Empty(doc.Warnings);
+        Assert.Throws<InvalidDataException>(() => PlyDocument.Open(missing));
+    }
+
+    [Theory]
     [InlineData("char", 255)]
     [InlineData("uchar", 3)]
     [InlineData("uint", 1)]
