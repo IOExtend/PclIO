@@ -3762,6 +3762,35 @@ public sealed class FormatTests
     }
 
     [Theory]
+    [InlineData("\n", 0)]
+    [InlineData("\r", 0)]
+    [InlineData("\r\n", 4090)]
+    public void Ply_Ascii_Matching_Leading_List_Leaves_Room_For_Trailing_Records(string newline, int padding)
+    {
+        using var dir = new TempDirectory();
+        string[] header =
+        [
+            "ply", "format ascii 1.0", "element face 1", "property list uchar uchar indices",
+            "element vertex 1", "property uchar x", "property uchar y", "property uchar z",
+            "element trailing 1", "property uchar a", "property uchar b", "property uchar c", "end_header",
+        ];
+        string records = "2 2 3" + new string(' ', padding) + newline + "7 8 9";
+        using var missing = Open("missing.ply", records);
+        using var complete = Open("complete.ply", "1 0" + newline + records);
+        foreach (long? limit in new long?[] { null, 1 })
+        {
+            var options = new PclReadOptions { Strict = true, MaxPoints = limit };
+            Assert.Equal(new PclVector3(2, 2, 3), Assert.Single(complete.ReadAllPoints(options)).Position);
+            Assert.Empty(complete.Warnings);
+            using var points = missing.ReadAllPoints(options).GetEnumerator();
+            Assert.Throws<InvalidDataException>(() => points.MoveNext());
+        }
+
+        PlyDocument Open(string name, string body) => PlyDocument.Open(dir.Write(name,
+            SyntheticFixtures.CreatePlyFile(header, System.Text.Encoding.ASCII.GetBytes(body))));
+    }
+
+    [Theory]
     [InlineData("list uchar int indices", "", false)]
     [InlineData("list uchar int indices", "2 -1 0\n", true)]
     [InlineData("list uchar float weights", "2 1e-2 -3.5\n", true)]

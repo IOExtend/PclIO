@@ -117,6 +117,21 @@ public sealed class PlyDocument : PclDocument
         }
 
         if (binary && vertexDataOffset > vertexDataLimit) throw FormatError.Truncated("vertex data");
+        long requiredAsciiRows = 0;
+        if (leadingAsciiRows > 0 && vertex.Count > 0)
+        {
+            try
+            {
+                foreach (var trailing in header.Elements.AsSpan(vertexIndex + 1))
+                    requiredAsciiRows = checked(requiredAsciiRows + trailing.Count);
+                if (requiredAsciiRows > 0)
+                    requiredAsciiRows = checked(requiredAsciiRows + vertex.Count + leadingAsciiRows);
+            }
+            catch (OverflowException)
+            {
+                throw FormatError.Corrupted("PLY ASCII record counts overflow.");
+            }
+        }
 
         var document = new PlyDocument(path, fs.Length, header.Version, header.Data switch
         {
@@ -126,7 +141,7 @@ public sealed class PlyDocument : PclDocument
         });
 
         string name = Path.GetFileNameWithoutExtension(path);
-        document._scans.Add(new PlyScan("0", name, vertex.Count, path, header, vertex, vertexDataOffset, document));
+        document._scans.Add(new PlyScan("0", name, vertex.Count, path, header, vertex, vertexDataOffset, requiredAsciiRows, document));
         return document;
     }
 
@@ -399,6 +414,7 @@ public sealed class PlyScan : PclScan
     private readonly PlyDocument.PlyHeader _header;
     private readonly PlyDocument.PlyElement _vertex;
     private readonly long _vertexDataOffset;
+    private readonly long _requiredAsciiRows;
     private readonly int _x;
     private readonly int _y;
     private readonly int _z;
@@ -412,7 +428,7 @@ public sealed class PlyScan : PclScan
     private readonly int _normalZ;
 
     internal PlyScan(string id, string name, long pointCount, string filePath,
-        PlyDocument.PlyHeader header, PlyDocument.PlyElement vertex, long vertexDataOffset,
+        PlyDocument.PlyHeader header, PlyDocument.PlyElement vertex, long vertexDataOffset, long requiredAsciiRows,
         PlyDocument? document = null)
     {
         Id = id;
@@ -422,6 +438,7 @@ public sealed class PlyScan : PclScan
         _header = header;
         _vertex = vertex;
         _vertexDataOffset = vertexDataOffset;
+        _requiredAsciiRows = requiredAsciiRows;
         _x = Find("x");
         _y = Find("y");
         _z = Find("z");
@@ -480,6 +497,11 @@ public sealed class PlyScan : PclScan
         if (_header.Data == PlyDocument.PlyData.Ascii)
         {
             fs.Position = _header.DataStart;
+            if (_requiredAsciiRows > 0)
+            {
+                CheckAsciiRecordCount(fs, _requiredAsciiRows);
+                fs.Position = _header.DataStart;
+            }
             using var reader = new StreamReader(fs, System.Text.Encoding.ASCII, detectEncodingFromByteOrderMarks: false,
                 bufferSize: 65536, leaveOpen: true);
             SkipAsciiLeadingRecords(reader);
@@ -534,6 +556,34 @@ public sealed class PlyScan : PclScan
                 if (yielded >= targetCount) yield break;
             }
         }
+    }
+
+    // A vertex can match the leading record's schema. Before returning points, check that
+    // all declared rows fit when there are records on both sides of the vertices.
+    private static void CheckAsciiRecordCount(FileStream fs, long remaining)
+    {
+        if (remaining > fs.Length - fs.Position) throw FormatError.Truncated("PLY ASCII records");
+
+        Span<byte> buffer = stackalloc byte[4096];
+        byte last = (byte)'\n';
+        int read;
+        while ((read = fs.Read(buffer)) != 0)
+        {
+            var data = buffer[..read];
+            if (last == '\r' && data[0] == '\n') data = data[1..];
+            last = buffer[read - 1];
+            int end;
+            while ((end = data.IndexOfAny((byte)'\r', (byte)'\n')) >= 0)
+            {
+                bool cr = data[end] == '\r';
+                data = data[(end + 1)..];
+                if (cr && !data.IsEmpty && data[0] == '\n') data = data[1..];
+                if (--remaining == 0) return;
+            }
+        }
+
+        // The last record need not have a line terminator.
+        if (remaining != 1 || last is (byte)'\r' or (byte)'\n') throw FormatError.Truncated("PLY ASCII records");
     }
 
     // Stay on the current record and consume through the reader's fixed buffer, not a row-sized string.
