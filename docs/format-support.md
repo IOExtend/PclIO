@@ -50,6 +50,25 @@ The CLI writes LAS 1.2 point format 2 by default. Use `--las14` to write LAS 1.4
 `--format laz`, or an output ending in `.laz`, writes the same records LASzip compressed with `PclLazExporter`; everything
 in this section holds for LAZ too. The CLI rejects `.copc.laz` output names because it writes ordinary LAZ, not COPC, and
 requires a `.laz` file name for `--format laz`, since readers choose the LAZ decoder from the name.
+Use `--las-scale <s>` (finite and positive, default 0.001) and/or `--las-offset <x,y,z>` (three finite
+values separated by commas, default per-axis minima of retained points). Use a decimal point.
+Both values are in the units of the coordinates being exported, which are the source's coordinate units
+(after the scan transform unless `--no-transform` is given). The CLI does not convert units: for a cloud in
+feet, the default scale is 0.001 ft, and `--las-scale 0.3048` stores 0.3048 ft steps (0.09290304 m).
+For metre-based input, the default scale is 0.001 m (1 mm), and `--las-offset 1500000,0,0` fits X coordinates
+from 0 to 3,000,000 m.
+The stored integer on each axis is the rounded difference from its offset divided by the scale, in those units. It must fit
+a signed 32-bit integer. A common origin aligns the grids of separate exports; a larger scale trades precision
+for range.
+`--las-rounding` selects one of two rules; the rule never depends on whether the scale or offset is the default.
+`historical` (the default) rounds the double quotient `(value - offset) / scale` half to even, as earlier releases did.
+`exact` rounds the exact quotient of the stored double values half to even, so a value just below a half step rounds
+down even when its double quotient is exactly half. An explicit `--las-offset` equal to the inferred origin writes the
+same indices as no offset under the same rule. With either rule, export fails if the rounded index
+does not fit a signed 32-bit integer or if decoding it as `index * scale + offset` produces a non-finite double.
+Even a small index can overflow when multiplied by a very large scale, before the offset is added.
+The library exposes the same choice as `PclLasOptions.Rounding`. These options also work with `--las14` and do not change input units or scan transforms.
+
 LAS 1.2 has a five-bit classification field; export rejects retained points with codes above 31 instead of
 turning them into different classes. LAS 1.4 retains the full 0–255 code. It writes the source's OGC WKT1 coordinate
 system (`LASF_Projection`, record 2112) and sets the WKT bit in Global Encoding. Export checks the WKT1 structure

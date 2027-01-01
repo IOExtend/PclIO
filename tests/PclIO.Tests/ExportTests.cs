@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -295,6 +296,67 @@ public sealed class ExportTests
 
     private const int LasHeaderSize = 227;
     private const int LasRecordSize = 26;
+
+    [Theory]
+    [InlineData("las", false)]
+    [InlineData("las", true)]
+    [InlineData("laz", false)]
+    [InlineData("laz", true)]
+    public void Cli_LasGrid_Uses_The_Selected_Origin_And_Scale(string format, bool extended)
+    {
+        using var dir = new TempDirectory();
+        using var source = FakeDocument.WithCoordinateSystem(SampleWkt, At(-12.125, 4.25, 11), At(-9.25, 5, 12.125));
+        string input = dir.Write("input.las", Las(source, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7 }));
+        string output = dir.PathOf("output." + format);
+        string[] args = ["export", input, output, "--las-scale", "1.25e-1", "--las-offset", "-10,5,12"];
+        if (extended) args = [.. args, "--las14"];
+        Assert.Equal(Program.ExitOk, Program.Run(args, TextWriter.Null, TextWriter.Null));
+
+        byte[] bytes = File.ReadAllBytes(output);
+        Assert.Equal(extended ? 7 : 2, bytes[104] & 63);
+        for (int i = 0; i < 3; i++)
+            Assert.Equal(0.125, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(131 + 8 * i)));
+        Assert.Equal(-10, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(155)));
+        Assert.Equal(5, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(163)));
+        Assert.Equal(12, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(171)));
+        using var reopened = PclFile.Open(output);
+        Assert.Equal(source.ReadAllPoints().Select(p => p.Position), reopened.ReadAllPoints().Select(p => p.Position));
+    }
+
+    [Theory]
+    [InlineData("--las-scale", "0.01")]
+    [InlineData("--las-offset", "1500000,0,0")]
+    public void Cli_LasGrid_Can_Fit_A_Wide_Survey_Without_Changing_Defaults(string option, string value)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("wide.xyz", "0 0 0\n3000000 0 0\n"u8.ToArray());
+        string output = dir.PathOf("wide.las");
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", input, output], TextWriter.Null, TextWriter.Null));
+        Assert.False(File.Exists(output));
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output, option, value], TextWriter.Null, TextWriter.Null));
+        using var reopened = PclFile.Open(output);
+        Assert.Equal(new[] { 0d, 3_000_000d }, reopened.ReadAllPoints().Select(p => p.Position.X));
+    }
+
+    [Theory]
+    [InlineData("las", "--las-scale", "0")]
+    [InlineData("laz", "--las-scale", "-1")]
+    [InlineData("las", "--las-scale", "1e999")]
+    [InlineData("las", "--las-scale", "0,01")]
+    [InlineData("las", "--las-offset", "1,2")]
+    [InlineData("laz", "--las-offset", "1,2,NaN")]
+    [InlineData("las", "--las-offset", "1,2,3,4")]
+    [InlineData("ply", "--las-scale", "0.1")]
+    [InlineData("xyz", "--las-offset", "1,2,3")]
+    public void Cli_LasGrid_Rejects_Invalid_Options_Before_Opening_Input(string format, string option, string value)
+    {
+        using var dir = new TempDirectory();
+        using var error = new StringWriter();
+        string[] args = ["export", dir.PathOf("missing.xyz"), dir.PathOf("out." + format), option, value];
+        Assert.Equal(Program.ExitUsage, Program.Run(args, TextWriter.Null, error));
+        Assert.Contains(option, error.ToString());
+        Assert.Empty(Directory.GetFiles(dir.Root));
+    }
 
     private static byte[] Las(PclDocument doc, PclReadOptions? options = null)
     {
@@ -803,6 +865,336 @@ public sealed class ExportTests
     }
 
     [Theory]
+    [InlineData(LasVersion.V12, 2)]
+    [InlineData(LasVersion.V14, 7)]
+    public void Las_Quantizes_A_Coordinate_Whose_Offset_Difference_Overflows(LasVersion version, int format)
+    {
+        // 9.1e307 - (-9.1e307) overflows to infinity; the grid point 1 still fits int32 and decodes to a finite value.
+        using var doc = FakeDocument.WithCoordinateSystem(SampleWkt, At(9.1e307, 0, 0));
+        var options = new PclLasOptions { Version = version, PointFormat = format, Scale = 1.7e308, Offset = new PclVector3(-9.1e307, 0, 0), Rounding = LasGridRounding.Exact };
+        byte[] bytes = Las(doc, options);
+
+        int start = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4)));
+        int x = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(start, 4));
+        Assert.Equal(1, x);
+        double decoded = options.Offset!.Value.X + x * options.Scale;
+        Assert.True(double.IsFinite(decoded));
+        Assert.InRange(decoded, 7.89e307, 7.91e307);
+    }
+
+    // Every difference below overflows. In turn: just below index 1.5 and its mirror, just below 2.5 although the rounded
+    // operands give 2.5000000000000004, and exactly 2.5.
+    [Theory]
+    [InlineData(5.1e307, 1.2e308, -1.2899999999999998e308, 1)]
+    [InlineData(-5.1e307, 1.2e308, 1.2899999999999998e308, -1)]
+    [InlineData(5.735199132217728e307, 7.730010411246852e307, -1.3589826895899401e308, 2)]
+    [InlineData(9.83113433127829e307, 7.864907465022632e307, -9.83113433127829e307, 2)]
+    public void Las_Rounds_An_Overflowing_Difference_Toward_Its_Nearest_Index(double x, double scale, double offset, int index)
+    {
+        using var doc = FakeDocument.Of(At(x, 0, 0));
+        byte[] bytes = Las(doc, new PclLasOptions { Scale = scale, Offset = new PclVector3(offset, 0, 0), Rounding = LasGridRounding.Exact });
+
+        int start = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4)));
+        Assert.Equal(index, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(start, 4)));
+        Assert.True(double.IsFinite(offset + index * scale));
+    }
+
+    // The nearest index is 3 (or -3), although dividing the terms first gives 2.5; that bin has no finite coordinate.
+    [Theory]
+    [InlineData(1e307, -1.7000000000000001e308)]
+    [InlineData(-1e307, 1.7000000000000001e308)]
+    public void Las_Rejects_An_Overflowing_Difference_Above_The_Midpoint_Of_A_Non_Finite_Bin(double x, double offset)
+    {
+        using var doc = FakeDocument.Of(At(x, 0, 0));
+        using var output = new NonSeekableOutput();
+        var options = new PclLasOptions { Scale = 7.2e307, Offset = new PclVector3(offset, 0, 0), Rounding = LasGridRounding.Exact };
+
+        var error = Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output, null, options));
+        Assert.Contains("not finite", error.Message);
+        Assert.Equal(0, output.Length);
+    }
+
+    [Theory]
+    [InlineData("las")]
+    [InlineData("laz")]
+    public void Cli_LasGrid_Rounds_Both_Sides_Of_An_Overflowing_Midpoint(string format)
+    {
+        using var dir = new TempDirectory();
+        string below = dir.Write("below.xyz", "5.1e307 0 0\n"u8.ToArray());
+        string output = dir.PathOf("below." + format);
+        Assert.Equal(Program.ExitOk, Program.Run(["export", below, output, "--las-scale", "1.2e308", "--las-offset", "-1.2899999999999998e308,0,0", "--las-rounding", "exact"],
+            TextWriter.Null, TextWriter.Null));
+        using (var reopened = PclFile.Open(output))
+            Assert.InRange(Assert.Single(reopened.ReadAllPoints()).Position.X, -9.1e306, -8.9e306);
+
+        string above = dir.Write("above.xyz", "1e307 0 0\n"u8.ToArray());
+        string rejected = dir.PathOf("above." + format);
+        Assert.Equal(Program.ExitFormatError, Program.Run(["export", above, rejected, "--las-scale", "7.2e307", "--las-offset", "-1.7000000000000001e308,0,0", "--las-rounding", "exact"],
+            TextWriter.Null, TextWriter.Null));
+        Assert.False(File.Exists(rejected));
+    }
+
+    [Fact]
+    public void Las_Still_Rejects_A_Grid_Point_Outside_Int32_After_The_Overflow_Fix()
+    {
+        // The difference overflows, and the quotient (about 6e9) is outside int32, so the export must still fail.
+        using var doc = FakeDocument.Of(At(1e308, 0, 0));
+        using var output = new NonSeekableOutput();
+        var options = new PclLasOptions { Scale = 3.3333e298, Offset = new PclVector3(-1e308, 0, 0) };
+
+        Assert.Throws<NotSupportedException>(() => PclLasExporter.Export(doc, output, null, options));
+        Assert.Equal(0, output.Length);
+    }
+
+    [Theory]
+    [InlineData("las")]
+    [InlineData("laz")]
+    public void Cli_LasGrid_Quantizes_An_Overflowing_Offset_Difference(string format)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("huge.xyz", "9.1e307 0 0\n"u8.ToArray());
+        string output = dir.PathOf("huge." + format);
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output, "--las-scale", "1.7e308", "--las-offset", "-9.1e307,0,0", "--las-rounding", "exact"],
+            TextWriter.Null, TextWriter.Null));
+
+        using var reopened = PclFile.Open(output);
+        double x = Assert.Single(reopened.ReadAllPoints()).Position.X;
+        Assert.InRange(x, 7.89e307, 7.91e307);
+    }
+
+    [Theory]
+    [InlineData("las")]
+    [InlineData("laz")]
+    public void Cli_LasGrid_Keeps_Interior_Points_When_Only_One_Extreme_Overflows(string format)
+    {
+        using var dir = new TempDirectory();
+        string input = dir.Write("mixed.xyz", "-2e292 0 0\n0 0 0\n1.2e292 0 0\n"u8.ToArray());
+        string output = dir.PathOf("mixed." + format);
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, output, "--las-scale", "1.0272532199213233e307",
+            "--las-offset", "-1.7976931348623157e308,0,0", "--las-rounding", "exact"], TextWriter.Null, TextWriter.Null));
+
+        // The middle quotient rounds to a false 17.5 in double arithmetic. Index 18 would decode to infinity.
+        double expected = 17 * 1.0272532199213233e307 - double.MaxValue;
+        using var reopened = PclFile.Open(output);
+        Assert.Equal(new[] { expected, expected, expected }, reopened.ReadAllPoints().Select(point => point.Position.X));
+        byte[] bytes = File.ReadAllBytes(output);
+        Assert.Equal(expected, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(179)));
+        Assert.Equal(expected, BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(187)));
+    }
+
+    [Theory]
+    [InlineData("las", false)]
+    [InlineData("las", true)]
+    [InlineData("laz", false)]
+    [InlineData("laz", true)]
+    public void Cli_LasGrid_Preserves_Default_Double_Midpoints(string format, bool extended)
+    {
+        using var dir = new TempDirectory();
+        using var source = FakeDocument.WithCoordinateSystem(SampleWkt, At(0, 0, 0), At(0.1875, 0, 0));
+        string input = dir.Write("input.las", Las(source, new PclLasOptions
+        {
+            Version = LasVersion.V14,
+            PointFormat = 7,
+            Scale = 0.0625,
+        }));
+        string output = dir.PathOf("default." + format);
+        string[] args = ["export", input, output];
+        if (extended) args = [.. args, "--las14"];
+        Assert.Equal(Program.ExitOk, Program.Run(args, TextWriter.Null, TextWriter.Null));
+
+        // The historical double quotient is exactly 187.5, even though the exact ratio is slightly smaller.
+        using var reopened = PclFile.Open(output);
+        Assert.Equal(new[] { 0.0, 188 * 0.001 }, reopened.ReadAllPoints().Select(p => p.Position.X));
+        Assert.Equal(188 * 0.001, BinaryPrimitives.ReadDoubleLittleEndian(File.ReadAllBytes(output).AsSpan(179)));
+    }
+
+    // Historical rounding keeps the double quotient of earlier releases for every grid; exact rounding follows the stored
+    // double values. Both are selected by Rounding alone, so a custom scale does not change the rule.
+    [Fact]
+    public void Las_Rounding_Mode_Selects_The_Rule_Whatever_The_Grid()
+    {
+        using var doc = FakeDocument.Of(At(0, 0, 0), At(0.1875, 0, 0));
+        var grid = new PclLasOptions { Scale = 0.005 };
+
+        Assert.Equal(new[] { 0, 38 }, LasXIndices(Las(doc, grid)));
+        Assert.Equal(new[] { 0, 37 }, LasXIndices(Las(doc, grid with { Rounding = LasGridRounding.Exact })));
+    }
+
+    [Fact]
+    public void Las_Historical_Rounding_Writes_Int_Min_And_Exact_Rounding_Rejects_The_Same_Request()
+    {
+        using var doc = FakeDocument.Of(At(-2147483.6485, 0, 0));
+        var historical = new PclLasOptions { Scale = 0.001, Offset = new PclVector3(0, 0, 0) };
+
+        Assert.Equal(new[] { int.MinValue }, LasXIndices(Las(doc, historical)));
+        Assert.Throws<NotSupportedException>(() => Las(doc, historical with { Rounding = LasGridRounding.Exact }));
+    }
+
+    [Theory]
+    [InlineData(LasGridRounding.Historical, 188)]
+    [InlineData(LasGridRounding.Exact, 187)]
+    public void Las_Explicit_Restatement_Of_The_Inferred_Origin_Writes_The_Same_File(LasGridRounding rounding, int index)
+    {
+        using var doc = FakeDocument.Of(At(0, 0, 0), At(0.1875, 0, 0));
+        byte[] inferred = Las(doc, new PclLasOptions { Rounding = rounding });
+        byte[] restated = Las(doc, new PclLasOptions { Rounding = rounding, Offset = new PclVector3(0, 0, 0) });
+
+        Assert.Equal(inferred, restated);
+        Assert.Equal(new[] { 0, index }, LasXIndices(restated));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cli_LasRounding_Selects_The_Rule_And_Restating_The_Origin_Keeps_It(bool exact)
+    {
+        using var dir = new TempDirectory();
+        using var source = FakeDocument.WithCoordinateSystem(SampleWkt, At(0, 0, 0), At(0.1875, 0, 0));
+        string input = dir.Write("input.las", Las(source, new PclLasOptions { Version = LasVersion.V14, PointFormat = 7, Scale = 0.0625 }));
+        string rounding = exact ? "exact" : "historical";
+        int index = exact ? 187 : 188;
+
+        string implicitOutput = dir.PathOf("implicit.las");
+        string restatedOutput = dir.PathOf("restated.las");
+        string selectedOutput = dir.PathOf("selected.las");
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, implicitOutput], TextWriter.Null, TextWriter.Null));
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, restatedOutput, "--las-offset", "0,0,0"], TextWriter.Null, TextWriter.Null));
+        Assert.Equal(Program.ExitOk, Program.Run(["export", input, selectedOutput, "--las-offset", "0,0,0", "--las-rounding", rounding],
+            TextWriter.Null, TextWriter.Null));
+
+        byte[] implicitBytes = File.ReadAllBytes(implicitOutput);
+        Assert.Equal(new[] { 0, 188 }, LasXIndices(implicitBytes));
+        Assert.Equal(implicitBytes, File.ReadAllBytes(restatedOutput));
+        Assert.Equal(new[] { 0, index }, LasXIndices(File.ReadAllBytes(selectedOutput)));
+    }
+
+    [Theory]
+    [InlineData("--las-rounding", "nearest", "--las-rounding")]
+    [InlineData("--las-rounding", "Exact", "--las-rounding")]
+    public void Cli_LasRounding_Rejects_Unknown_Values_Before_Opening_Input(string option, string value, string expectedText)
+    {
+        using var dir = new TempDirectory();
+        using var error = new StringWriter();
+        Assert.Equal(Program.ExitUsage, Program.Run(["export", dir.PathOf("missing.xyz"), dir.PathOf("out.las"), option, value],
+            TextWriter.Null, error));
+        Assert.Contains(expectedText, error.ToString());
+        Assert.Empty(Directory.GetFiles(dir.Root));
+    }
+
+    // Near-tie points at a tiny nonzero origin: the exact decision must not allocate per coordinate. The output buffer is
+    // allocated before the measurement, so only the exporter's own allocations count.
+    [Fact]
+    public void Las_Exact_Rounding_Near_Ties_With_Tiny_Origin_Does_Not_Allocate_Per_Point()
+    {
+        const int count = 240_000;
+        var points = new PclPoint[count];
+        for (int i = 0; i < count; i++)
+        {
+            double value = 65536 + (2 * (i % 8192) + 1) / 16.0;
+            points[i] = At(value, value, value);
+        }
+
+        using var doc = FakeDocument.Of(points);
+        var las = new PclLasOptions { Scale = 0.125, Offset = new PclVector3(1e-17, 1e-17, 1e-17), Rounding = LasGridRounding.Exact };
+        using var output = new MemoryStream(new byte[LasHeaderSize + count * LasRecordSize]);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        long written = PclLasExporter.Export(doc, output, null, las);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(count, written);
+        Assert.True(allocated < 4 * 1024 * 1024, $"Export allocated {allocated} bytes.");
+        // Each value lies a little above a half step, but the origin moves it just below, so it rounds down.
+        Assert.Equal(Enumerable.Range(0, count).Select(i => 524288 + i % 8192), LasXIndices(output.ToArray()));
+    }
+
+    // Exact rounding against an independent BigInteger reference over values at and around half steps, with tiny,
+    // ordinary and negative origins.
+    [Fact]
+    public void Las_Exact_Rounding_Matches_A_Rational_Reference_Near_Half_Steps()
+    {
+        double[] scales = [0.125, 0.0625, 0.001, 0.005, 0.1875, 3.0e-4];
+        double[] offsets = [0, 1e-17, -1e-17, 3.3e-12, -0.7, 1234.5678, 65536.0009];
+        var random = new Random(20261231);
+        foreach (var (scale, offset) in scales.SelectMany(s => offsets.Select(o => (s, o))))
+        {
+            var points = new PclPoint[400];
+            var expected = new int[points.Length];
+            for (int i = 0; i < points.Length; i++)
+            {
+                long k = random.NextInt64(-200_000, 200_000);
+                double value = offset + (k + 0.5) * scale;
+                for (int steps = random.Next(-3, 4); steps != 0; steps += steps > 0 ? -1 : 1)
+                    value = steps > 0 ? Math.BitIncrement(value) : Math.BitDecrement(value);
+                points[i] = At(value, 0, 0);
+                expected[i] = (int)ReferenceRound(value, offset, scale);
+            }
+
+            using var doc = FakeDocument.Of(points);
+            var las = new PclLasOptions { Scale = scale, Offset = new PclVector3(offset, 0, 0), Rounding = LasGridRounding.Exact };
+            Assert.Equal(expected, LasXIndices(Las(doc, las)).Take(points.Length));
+        }
+    }
+
+    // Half to even of (value - offset) / scale from the exact binary values, with no shortcut for near ties.
+    private static BigInteger ReferenceRound(double value, double offset, double scale)
+    {
+        var (valueMantissa, valueExponent) = Dyadic(value);
+        var (offsetMantissa, offsetExponent) = Dyadic(offset);
+        var (scaleMantissa, scaleExponent) = Dyadic(scale);
+        int unit = Math.Min(Math.Min(valueExponent, offsetExponent), scaleExponent);
+        BigInteger numerator = (valueMantissa << (valueExponent - unit)) - (offsetMantissa << (offsetExponent - unit));
+        BigInteger denominator = scaleMantissa << (scaleExponent - unit);
+        BigInteger quotient = BigInteger.DivRem(numerator, denominator, out BigInteger remainder);
+        if (remainder.Sign < 0)
+        {
+            quotient -= 1;
+            remainder += denominator;
+        }
+        int half = (remainder * 2).CompareTo(denominator);
+        if (half > 0 || (half == 0 && !quotient.IsEven)) quotient += 1;
+        return quotient;
+    }
+
+    // A finite double as mantissa * 2^exponent.
+    private static (BigInteger Mantissa, int Exponent) Dyadic(double number)
+    {
+        long bits = BitConverter.DoubleToInt64Bits(number);
+        int biased = (int)((bits >> 52) & 0x7FF);
+        long fraction = bits & 0xF_FFFF_FFFF_FFFF;
+        long mantissa = biased == 0 ? fraction : fraction | (1L << 52);
+        return (bits < 0 ? -mantissa : mantissa, (biased == 0 ? 1 : biased) - 1075);
+    }
+
+    // A point gets the same index whether or not another point that overflows the offset difference is exported with it, and
+    // whatever the order of the points. The first grid is the review's case (the probe is at the midpoint of index 1 and 2 in
+    // double arithmetic; its exact quotient is below 1.5); the second is the three-point regression, with the probe at 0.
+    [Theory]
+    [InlineData(3.9999999999999984e307, 1.1e308, 8e307, -8e307, 1)]
+    [InlineData(0.0, 1.2e292, 1.0272532199213233e307, -1.7976931348623157e308, 17)]
+    [InlineData(0.0, -2e292, 1.0272532199213233e307, -1.7976931348623157e308, 17)]
+    public void Las_Index_Of_A_Point_Does_Not_Depend_On_Other_Retained_Points(double probe, double other, double scale, double offset, int index)
+    {
+        var las = new PclLasOptions { Scale = scale, Offset = new PclVector3(offset, 0, 0), Rounding = LasGridRounding.Exact };
+        using var alone = FakeDocument.Of(At(probe, 0, 0));
+        using var probeFirst = FakeDocument.Of(At(probe, 0, 0), At(other, 0, 0));
+        using var otherFirst = FakeDocument.Of(At(other, 0, 0), At(probe, 0, 0));
+
+        Assert.Equal(new[] { index }, LasXIndices(Las(alone, las)));
+        Assert.Equal(index, LasXIndices(Las(probeFirst, las))[0]);
+        Assert.Equal(index, LasXIndices(Las(otherFirst, las))[1]);
+    }
+
+    // The X index of every point record, read from the header's point data offset, record length and point count.
+    private static int[] LasXIndices(byte[] bytes)
+    {
+        int start = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(96, 4)));
+        int size = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(105, 2));
+        int count = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(107, 4)));
+        return Enumerable.Range(0, count).Select(i => BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(start + i * size, 4))).ToArray();
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Las_Bounds_Use_Selected_Offset(bool explicitOffset)
@@ -1185,6 +1577,25 @@ public sealed class ExportTests
 
         Assert.Throws<NotSupportedException>(() =>
             PclLasExporter.Export(doc, new MemoryStream(), null, new PclLasOptions { Version = version, PointFormat = format }));
+    }
+
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    [InlineData(false, 255)]
+    [InlineData(true, 255)]
+    public void Las_Rejects_Unknown_Rounding_Before_Reading_Or_Writing(bool compressed, int code)
+    {
+        using var doc = new FakeDocument(() => throw new InvalidOperationException("Unexpected point read."), declaredCount: 1);
+        using var output = new MemoryStream();
+        var grid = new PclLasOptions { Rounding = (LasGridRounding)code };
+
+        var error = Assert.Throws<NotSupportedException>(() => compressed
+            ? PclLazExporter.Export(doc, output, null, grid)
+            : PclLasExporter.Export(doc, output, null, grid));
+
+        Assert.Contains("rounding", error.Message);
+        Assert.Equal(0, output.Length);
     }
 
     [Fact]

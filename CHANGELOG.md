@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Set the LAS and LAZ coordinate grid from the export CLI with `--las-scale` and `--las-offset`, including LAS 1.4. `--las-rounding exact` selects exact grid rounding; the default keeps the earlier rule.
+
 ### Fixed
 
 - Detect and read a PLY file with spaces or tabs at the end of its header lines, such as `ply ` in the first one. It was reported as unrecognised.

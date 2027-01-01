@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Text;
 using PclIO.Formats.Copc;
 using PclIO.Formats.E57;
@@ -92,6 +93,12 @@ public static class PclLasExporter
         if (lasOptions.Version is not (LasVersion.V12 or LasVersion.V14))
             throw new NotSupportedException($"LAS version {lasOptions.Version:d} is not supported.");
 
+        bool exact = lasOptions.Rounding switch
+        {
+            LasGridRounding.Historical => false,
+            LasGridRounding.Exact => true,
+            _ => throw new NotSupportedException($"LAS grid rounding mode {lasOptions.Rounding:d} is not supported."),
+        };
         double scale = lasOptions.Scale;
         int headerSize = is14 ? HeaderSize14 : HeaderSize12;
         int recordSize = format switch { 2 => 26, 6 => 30, 7 => 36, _ => 38 };
@@ -120,15 +127,19 @@ public static class PclLasExporter
         double offsetY = lasOptions.Offset?.Y ?? bounds.Min.Y;
         double offsetZ = lasOptions.Offset?.Z ?? bounds.Min.Z;
 
-        // LAS bounds describe the decoded point records, not the unquantized source positions.
-        // Positive scale makes quantization monotonic, so only the six extrema need to be rounded.
+        // The rounding rule is chosen by the caller, never inferred from the scale or offset values.
+        int GridIndex(double value, double offset) => Quantize(value, offset, scale, exact);
+
+        // A coordinate is rounded by the same rule whatever other points are exported (see Quantize), so a point keeps its
+        // index for a given scale and offset. LAS bounds describe the decoded point records, not the unquantized source
+        // positions. Positive scale makes the rule monotonic, so only the six extrema need to be rounded.
         PclBounds encodedBounds = count == 0 ? bounds : new PclBounds(
-            new PclVector3(Decode(Quantize(bounds.Min.X, offsetX, scale), offsetX, scale),
-                Decode(Quantize(bounds.Min.Y, offsetY, scale), offsetY, scale),
-                Decode(Quantize(bounds.Min.Z, offsetZ, scale), offsetZ, scale)),
-            new PclVector3(Decode(Quantize(bounds.Max.X, offsetX, scale), offsetX, scale),
-                Decode(Quantize(bounds.Max.Y, offsetY, scale), offsetY, scale),
-                Decode(Quantize(bounds.Max.Z, offsetZ, scale), offsetZ, scale)));
+            new PclVector3(Decode(GridIndex(bounds.Min.X, offsetX), offsetX, scale),
+                Decode(GridIndex(bounds.Min.Y, offsetY), offsetY, scale),
+                Decode(GridIndex(bounds.Min.Z, offsetZ), offsetZ, scale)),
+            new PclVector3(Decode(GridIndex(bounds.Max.X, offsetX), offsetX, scale),
+                Decode(GridIndex(bounds.Max.Y, offsetY), offsetY, scale),
+                Decode(GridIndex(bounds.Max.Z, offsetZ), offsetZ, scale)));
         if (!ExportValues.IsFinite(encodedBounds.Min) || !ExportValues.IsFinite(encodedBounds.Max))
             throw new NotSupportedException("The quantized LAS coordinates are not finite with the configured scale and offset.");
 
@@ -206,9 +217,9 @@ public static class PclLasExporter
                 throw new InvalidOperationException("The point source changed between the two export passes.");
 
             var rec = buf.AsSpan(used, recordSize);
-            BinaryPrimitives.WriteInt32LittleEndian(rec[..4], Quantize(pt.Position.X, offsetX, scale));
-            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(4, 4), Quantize(pt.Position.Y, offsetY, scale));
-            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(8, 4), Quantize(pt.Position.Z, offsetZ, scale));
+            BinaryPrimitives.WriteInt32LittleEndian(rec[..4], GridIndex(pt.Position.X, offsetX));
+            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(4, 4), GridIndex(pt.Position.Y, offsetY));
+            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(8, 4), GridIndex(pt.Position.Z, offsetZ));
 
             float intensity = ExportValues.Intensity01(pt.Intensity) ?? 1.0f;
             BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(12, 2), (ushort)MathF.Round(intensity * 65535f));
@@ -335,12 +346,121 @@ public static class PclLasExporter
         return vlr;
     }
 
-    private static int Quantize(double value, double offset, double scale)
+    private static int Quantize(double value, double offset, double scale, bool exact)
     {
-        double rounded = Math.Round((value - offset) / scale);
+        double rounded = exact ? RoundQuotient(value, offset, scale) : Math.Round((value - offset) / scale);
         if (!(rounded >= int.MinValue && rounded <= int.MaxValue))
             throw new NotSupportedException("The rounded coordinates do not fit int32 with the configured LAS scale and offset.");
         return (int)rounded;
+    }
+
+    // The double quotient is used only when it lies on the same side of every half-integer as the exact quotient. Its
+    // error is at most about |quotient| * 2^-51 for a normal difference and scale, so a margin of (|quotient| + 1) * 2^-50
+    // is safe. Inside the margin, or outside the range checked here, the exact quotient is rounded instead.
+    private const double FastQuotientLimit = 1L << 40;
+    private const double FastQuotientMargin = 1.0 / (1L << 50);
+
+    // A near tie is resolved with three exact products and a short expansion sum, which needs k * scale and scale / 2
+    // to stay normal and finite. Scales outside this range take the wide path.
+    private static readonly double NearTieMinScale = Math.ScaleB(1.0, -900);
+    private static readonly double NearTieMaxScale = Math.ScaleB(1.0, 900);
+
+    private static double RoundQuotient(double value, double offset, double scale)
+    {
+        double difference = value - offset;
+        double quotient = difference / scale;
+        if (double.IsFinite(quotient) && Math.Abs(quotient) < FastQuotientLimit && double.IsNormal(scale)
+            && (difference == 0 || double.IsNormal(difference)))
+        {
+            double tolerance = (Math.Abs(quotient) + 1) * FastQuotientMargin;
+            double lower = Math.Floor(quotient);
+            if (Math.Abs(quotient - lower - 0.5) > tolerance) return Math.Round(quotient);
+            // Near a half step, the floor of the quotient is the floor of the exact quotient, so only the side
+            // of the half step is open.
+            if (scale >= NearTieMinScale && scale <= NearTieMaxScale) return RoundNearTie(value, offset, scale, lower);
+        }
+        return RoundExactly(value, offset, scale);
+    }
+
+    // Half to even of (value - offset) / scale, given that the exact quotient lies in [lower, lower + 1) and close to
+    // lower + 0.5. The side is the sign of value - offset - (lower + 0.5) * scale, computed exactly from doubles.
+    private static double RoundNearTie(double value, double offset, double scale, double lower)
+    {
+        // lower * scale = product + productError exactly (FMA error term; no underflow with the scale range above).
+        double product = lower * scale;
+        double productError = Math.FusedMultiplyAdd(lower, scale, -product);
+        ReadOnlySpan<double> terms = [value, -offset, -product, -productError, -(scale / 2)];
+        int side = SignOfSum(terms);
+        if (side < 0) return lower;
+        if (side > 0) return lower + 1;
+        return lower % 2 == 0 ? lower : lower + 1;
+    }
+
+    // Sign of the exact sum of doubles, by Shewchuk's grow-expansion: the components stay non-overlapping in increasing
+    // magnitude, so the sign of the sum is the sign of the largest one. A sum of n terms has at most n components.
+    private static int SignOfSum(ReadOnlySpan<double> terms)
+    {
+        Span<double> expansion = stackalloc double[terms.Length];
+        int length = 0;
+        foreach (double term in terms)
+        {
+            double carry = term;
+            int kept = 0;
+            for (int i = 0; i < length; i++)
+            {
+                double sum = carry + expansion[i];
+                double virtualPart = sum - carry;
+                double roundingError = (carry - (sum - virtualPart)) + (expansion[i] - virtualPart);
+                carry = sum;
+                if (roundingError != 0) expansion[kept++] = roundingError;
+            }
+            if (carry != 0) expansion[kept++] = carry;
+            length = kept;
+        }
+        return length == 0 ? 0 : Math.Sign(expansion[length - 1]);
+    }
+
+    // Wide path for the exact quotient: out-of-range or overflowing differences, subnormal values and extreme scales.
+    // (value - offset) / scale rounded half to even: all three are whole numbers of the smallest power of two among them.
+    private static double RoundExactly(double value, double offset, double scale)
+    {
+        var (v, ve) = Split(value);
+        var (o, oe) = Split(offset);
+        var (s, se) = Split(scale);
+        // Zero can use any exponent. Do not shift ordinary values down to the subnormal
+        // exponent just because the origin (or the coordinate) is zero.
+        if (v == 0) ve = se;
+        if (o == 0) oe = se;
+        int unit = Math.Min(Math.Min(ve, oe), se);
+        // 53 mantissa bits + 72 shift bits leave room for subtraction and twice the remainder.
+        if (Math.Max(Math.Max(ve, oe), se) - unit <= 72)
+        {
+            Int128 delta = ((Int128)v << (ve - unit)) - ((Int128)o << (oe - unit));
+            Int128 divisor = (Int128)s << (se - unit);
+            var (index, remainder) = Int128.DivRem(Int128.Abs(delta), divisor);
+            Int128 twice = remainder << 1;
+            if (twice > divisor || (twice == divisor && Int128.IsOddInteger(index))) index++;
+            return (double)(delta < 0 ? -index : index);
+        }
+
+
+        BigInteger difference = ((BigInteger)v << (ve - unit)) - ((BigInteger)o << (oe - unit));
+        BigInteger step = (BigInteger)s << (se - unit);
+        BigInteger steps = BigInteger.DivRem(BigInteger.Abs(difference), step, out BigInteger rest);
+        int half = (rest << 1).CompareTo(step);
+        if (half > 0 || (half == 0 && !steps.IsEven)) steps++;
+        return (double)(difference.Sign < 0 ? -steps : steps);
+    }
+
+    // A finite double as mantissa * 2^exponent, with an exponent bias that cancels between operands.
+    private static (long Mantissa, int Exponent) Split(double number)
+    {
+        long bits = BitConverter.DoubleToInt64Bits(number);
+        int exponent = (int)(bits >> 52) & 0x7FF;
+        long mantissa = bits & 0xF_FFFF_FFFF_FFFF;
+        if (exponent == 0) exponent = 1; // subnormal
+        else mantissa |= 1L << 52;
+        return (bits < 0 ? -mantissa : mantissa, exponent);
     }
 
     private static double Decode(int value, double offset, double scale) => offset + value * scale;
